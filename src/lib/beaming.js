@@ -90,6 +90,8 @@ function getElementBeats(element) {
  * - Break beams at beat boundaries
  * - Max 4 notes per beam group
  * - Rests break beams
+ * - A chord beams like a note of its value (stem direction and beam line:
+ *   the renderer counts all its heads)
  * - Unmetered mode (null timeSignature) = no beaming
  *
  * Pickup (SPEC-pickup-and-barline-lyrics.md JOB B): pass
@@ -121,14 +123,21 @@ export function computeBeamGroups(notes, timeSignature, opts = {}) {
     const element = notes[i];
 
     if (Array.isArray(element)) {
-      // Chord — not beamable yet, but advance beat
+      // Chord: beams like a single note of its (first sounding head's)
+      // value; a chord of rests only advances the beat
       const length = element[0]?.length;
+      const head = element.find((n) => n && n.pitch && n.length);
+      const beamable = Boolean(head) && getDurationInfo(head.length).beams >= 1;
+      annotated.push({
+        index: i,
+        beamable,
+        beatGroup: beamable ? Math.floor((currentBeat + 0.001) / beatLength) : -1,
+      });
       if (length) {
         let beats = fractionToBeats(length);
         beats *= dotFactor(element[0].dotted);
         currentBeat += beats;
       }
-      annotated.push({ index: i, beamable: false });
       continue;
     }
 

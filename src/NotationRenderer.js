@@ -488,6 +488,29 @@ function topExtentOf(element, clef, forcedStemDown) {
 }
 
 /**
+ * Staff y of every sounding head of a beam-group entry: a note's one, each
+ * pitched member of a chord, the middle line for anything else. A beamed
+ * chord counts ALL its heads for the group's stem direction (the head
+ * farthest from the middle line governs, as for single notes).
+ */
+function beamEntryYs(el, clef) {
+  if (Array.isArray(el)) {
+    const ys = el.filter((n) => n && n.pitch).map((n) => pitchToStaffY(n.pitch, clef));
+    return ys.length > 0 ? ys : [MIDDLE_LINE_Y];
+  }
+  return el && el.pitch ? [pitchToStaffY(el.pitch, clef)] : [MIDDLE_LINE_Y];
+}
+
+/**
+ * The head a beamed entry's stem is measured from at the beam end: the top
+ * head of a stem-up chord, the bottom of a stem-down one (the beam slopes
+ * with the outer entries' beam-side heads; the stem starts at the far head).
+ */
+function beamSideY(ys, stemDown) {
+  return stemDown ? Math.max(...ys) : Math.min(...ys);
+}
+
+/**
  * Per-voice intrinsic vertical skyline, used to make inter-staff spacing
  * content-aware (Gould "Behind Bars", staff-to-staff distance; LilyPond
  * `staff-staff-spacing`).
@@ -551,10 +574,8 @@ function voiceSkyline(notes, clef, opts = {}) {
   // per-note lowestExtentOf/topExtentOf estimate misses this because it
   // classifies each note's stem independently of the group direction.
   for (const group of beamGroups) {
-    const yValues = group.map((idx) => {
-      const el = notes[idx];
-      return el && el.pitch ? pitchToStaffY(el.pitch, clef) : MIDDLE_LINE_Y;
-    });
+    const headYs = group.map((idx) => beamEntryYs(notes[idx], clef));
+    const yValues = headYs.flat();
     const stemDown =
       forcedStemDown !== undefined
         ? forcedStemDown
@@ -562,7 +583,8 @@ function voiceSkyline(notes, clef, opts = {}) {
     // x-spacing here is nominal (uniform); the beam-line ENDPOINT y values
     // are what bound the reach, and computeBeamLine's slope cap / shift
     // logic depends only on relative x, so uniform spacing is faithful.
-    const beamNotes = yValues.map((y, k) => ({ x: k * 70, y, beams: 1 }));
+    // A chord's stem reaches the beam from its beam-side head.
+    const beamNotes = headYs.map((ys, k) => ({ x: k * 70, y: beamSideY(ys, stemDown), beams: 1 }));
     const line = computeBeamLine(beamNotes, stemDown);
     const beamLo = Math.max(line.y1, line.y2);
     const beamHi = Math.min(line.y1, line.y2);
@@ -2794,10 +2816,7 @@ export class NotationRenderer {
         // Shared staff: beams follow the voice's forced direction (spec
         // rule 1) — the middle-line rule is overridden.
         if (forcedStemDown !== undefined) return forcedStemDown;
-        const yValues = group.map((idx) => {
-          const el = voice.notes[idx];
-          return el.pitch ? pitchToStaffY(el.pitch, clef) : MIDDLE_LINE_Y;
-        });
+        const yValues = group.flatMap((idx) => beamEntryYs(voice.notes[idx], clef));
         return beamGroupStemDown(yValues, {
           voiceIndex: index,
           voiceCount: voices.length,
@@ -2807,6 +2826,36 @@ export class NotationRenderer {
       let activeBeamGroupEl = null;
       let activeBeamNoteData = [];
       let activeBeamGroupIdx = -1;
+
+      // Close the open beam group: land every stem (notes' and chords')
+      // on the slope-capped beam line createBeams draws, then draw it.
+      const closeBeamGroup = () => {
+        const beamStemDownClose = beamGroupStemDownArr[activeBeamGroupIdx];
+        if (activeBeamNoteData.length >= 2) {
+          const line = computeBeamLine(activeBeamNoteData, beamStemDownClose);
+          for (const noteData of activeBeamNoteData) {
+            if (!noteData.noteGroup) continue;
+            const stem = noteData.noteGroup.querySelector('.note-stem');
+            if (!stem) continue;
+            const stemAbsX = beamStemDownClose
+              ? noteData.x - HEAD_TIP_X
+              : noteData.x + HEAD_TIP_X;
+            const targetAbsY = beamLineYAt(line, stemAbsX);
+            // A note's group is translated to (x, noteY), a chord's to
+            // (x, 0): local y2 = absY - the group's own y.
+            stem.setAttribute('y2', targetAbsY - noteData.groupY);
+          }
+        }
+        const beamPaths = createBeams({
+          notes: activeBeamNoteData,
+          stemDown: beamStemDownClose,
+        });
+        activeBeamGroupEl.appendChild(beamPaths);
+        staffGroup.appendChild(activeBeamGroupEl);
+        activeBeamGroupEl = null;
+        activeBeamNoteData = [];
+        activeBeamGroupIdx = -1;
+      };
 
       // Track note X positions for tie rendering
       const noteXPositions = new Map();
@@ -3508,14 +3557,24 @@ export class NotationRenderer {
               staffGroup.appendChild(graceResult.element);
             }
 
-            // Stem direction: note furthest from middle line (shared
-            // staff: the voice's forced direction overrides).
+            // A chord in a beam group joins it like a single note
+            const chordBeamInfo = beamLookup.get(i);
+            if (chordBeamInfo && chordBeamInfo.isFirst) {
+              activeBeamGroupEl = createGroup('beam-group');
+              activeBeamNoteData = [];
+              activeBeamGroupIdx = chordBeamInfo.groupIndex;
+            }
+            const chordTarget = (chordBeamInfo && activeBeamGroupEl) || staffGroup;
+
+            // Stem direction: the beam group's when beamed; else the note
+            // furthest from middle line (shared staff: the voice's forced
+            // direction overrides).
             const distances = yPositions.map((y) => Math.abs(y - MIDDLE_LINE_Y));
             const maxDistIdx = distances.indexOf(Math.max(...distances));
-            const stemDown =
-              forcedStemDown !== undefined
-                ? forcedStemDown
-                : yPositions[maxDistIdx] <= MIDDLE_LINE_Y;
+            let stemDown;
+            if (chordBeamInfo) stemDown = beamGroupStemDownArr[chordBeamInfo.groupIndex];
+            else if (forcedStemDown !== undefined) stemDown = forcedStemDown;
+            else stemDown = yPositions[maxDistIdx] <= MIDDLE_LINE_Y;
 
             const currentBeatChord = beatPosition;
 
@@ -3606,13 +3665,12 @@ export class NotationRenderer {
               }
             }
 
-            staffGroup.appendChild(chordGroup);
+            chordTarget.appendChild(chordGroup);
 
             // Accidentals (on staffGroup with absolute coords). Use the
             // wider beamed-prior offset when this chord is the non-first
             // member of a beam group — same rationale as the single-note
             // path below.
-            const chordBeamInfo = beamLookup.get(i);
             const chordPriorBeamedX =
               chordBeamInfo && !chordBeamInfo.isFirst && activeBeamNoteData.length
                 ? activeBeamNoteData[activeBeamNoteData.length - 1].x
@@ -3663,6 +3721,18 @@ export class NotationRenderer {
             // Record positions for ties
             noteXPositions.set(i, chordRenderX);
 
+            // Track position for beam rendering: the beam end is measured
+            // from the beam-side head (its stem starts at the far one)
+            if (chordBeamInfo) {
+              activeBeamNoteData.push({
+                x: chordRenderX,
+                y: beamSideY(yPositions, stemDown),
+                beams: info.beams,
+                noteGroup: chordGroup,
+                groupY: 0,
+              });
+            }
+
             // Store note data for playback
             const chordBeats = fractionToBeats(chordLength) * dotFactor(chordNotes[0].dotted);
             this._noteData.push({
@@ -3676,6 +3746,8 @@ export class NotationRenderer {
             const chordElementBeats = fractionToBeats(chordLength);
             const chordAdjBeats = chordElementBeats * dotFactor(chordNotes[0].dotted);
             beatPosition += chordAdjBeats;
+
+            if (chordBeamInfo && chordBeamInfo.isLast && activeBeamGroupEl) closeBeamGroup();
 
             // Record the chord's rightmost notehead edge so a
             // coincident repeat-end barline can verify dot clearance.
@@ -4038,6 +4110,7 @@ export class NotationRenderer {
               y: noteY,
               beams: info.beams,
               noteGroup,
+              groupY: noteY,
             });
           }
 
@@ -4060,34 +4133,7 @@ export class NotationRenderer {
         beatPosition += elementBeats;
 
         // Close beam group
-        if (beamInfo && beamInfo.isLast && activeBeamGroupEl) {
-          const beamStemDownClose = beamGroupStemDownArr[activeBeamGroupIdx];
-          // Compute slope-capped beam line and update each note's stem
-          // y2 to land on it. Uses the same line createBeams will draw.
-          if (activeBeamNoteData.length >= 2) {
-            const line = computeBeamLine(activeBeamNoteData, beamStemDownClose);
-            for (const noteData of activeBeamNoteData) {
-              if (!noteData.noteGroup) continue;
-              const stem = noteData.noteGroup.querySelector('.note-stem');
-              if (!stem) continue;
-              const stemAbsX = beamStemDownClose
-                ? noteData.x - HEAD_TIP_X
-                : noteData.x + HEAD_TIP_X;
-              const targetAbsY = beamLineYAt(line, stemAbsX);
-              // Note group has translate(x, noteY), so local y2 = absY - noteY.
-              stem.setAttribute('y2', targetAbsY - noteData.y);
-            }
-          }
-          const beamPaths = createBeams({
-            notes: activeBeamNoteData,
-            stemDown: beamStemDownClose,
-          });
-          activeBeamGroupEl.appendChild(beamPaths);
-          staffGroup.appendChild(activeBeamGroupEl);
-          activeBeamGroupEl = null;
-          activeBeamNoteData = [];
-          activeBeamGroupIdx = -1;
-        }
+        if (beamInfo && beamInfo.isLast && activeBeamGroupEl) closeBeamGroup();
 
         // Record the just-rendered note's rightmost edge so a coincident
         // repeat-end barline can verify dot clearance (see pendingAutoBarline).
@@ -4139,7 +4185,10 @@ export class NotationRenderer {
           if (startX === undefined || endX === undefined) continue;
 
           const noteY = pitchToStaffY(pair.pitch, clef);
-          const beamInfoStart = beamLookup.get(pair.startIndex);
+          // (a chord tone's tie keeps its own head's side, beamed or not)
+          const beamInfoStart = Array.isArray(voice.notes[pair.startIndex])
+            ? null
+            : beamLookup.get(pair.startIndex);
           const stemDown = beamInfoStart
             ? beamGroupStemDownArr[beamInfoStart.groupIndex]
             : noteY <= MIDDLE_LINE_Y;

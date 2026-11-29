@@ -41,6 +41,15 @@
 
 ### Fixed
 
+- **Chords beam.** A chord of eighths (or shorter) inside a beamable group
+  joins the beam like a single note; before, `computeBeamGroups` treated
+  every chord as unbeamable, so one added head broke its beat's beam (the
+  chord drew a bare stem, its partner a flag). The group's stem direction
+  counts every chord head (the head farthest from the middle line
+  governs), a chord's stem runs from its far head to the beam, and the
+  beam slopes from the outer entries' beam-side heads. The staff skyline
+  reserves the same reach. Chords inside tuplets still don't beam, and a
+  chord tone's tie keeps its own head's side.
 - A melody over an empty or shorter second staff no longer piles up: a
   voice that has run out of notes no longer stops a barline from pushing
   the notes after it, so each downbeat lands in its place instead of on
