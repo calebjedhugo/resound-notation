@@ -13,6 +13,7 @@ import {
   NOTEHEAD_WHOLE_GLYPH,
   NOTEHEAD_X_BLACK_GLYPH,
   SMUFL_SCALE,
+  FLAG_GLYPHS,
 } from './assets/glyphs.js';
 import { appendAugmentationDots, DOT_DIAMETER } from './components/AugmentationDots.js';
 import { parseNoteData } from './lib/dataParser.js';
@@ -25,7 +26,8 @@ import { createStaffLines } from './components/Staff.js';
 import { createNote } from './components/Note.js';
 import { createClef } from './components/Clef.js';
 import { createRest } from './components/Rest.js';
-import { createLedgerLines } from './components/LedgerLine.js';
+import { createLedgerLines, createChordLedgerLines } from './components/LedgerLine.js';
+import { chordHeadOffsets, chordHasSecond } from './lib/chordHeads.js';
 import { createAccidental, accidentalWidth } from './components/Accidental.js';
 import { createKeySignature, keySignatureAdvance } from './components/KeySignature.js';
 import { createBarLine } from './components/BarLine.js';
@@ -613,6 +615,111 @@ function voiceSkyline(notes, clef, opts = {}) {
 }
 
 /**
+ * The width a chord's second column adds (a head a second from another
+ * takes the stem's far side: lib/chordHeads.js), 0 for a chord without a
+ * second. Which side it lands on depends on the stem direction, which the
+ * spacing pass cannot know yet (beam groups, a shared staff's voice), so
+ * spacing reserves it on BOTH sides.
+ */
+function chordClusterWidth(chord, info) {
+  if (!chordHasSecond(chord.filter((n) => n && n.pitch).map((n) => n.pitch))) return 0;
+  const glyph = chordGlyphFor(info);
+  return (glyph.bbox.xMax - glyph.bbox.xMin) * SMUFL_SCALE;
+}
+
+// Daylight (px) kept between a chord's displaced column and the head of
+// the note before or after it in the voice.
+const CLUSTER_NOTE_CLEARANCE = LINE_SPACING / 2;
+// A black notehead's full width (HEAD_TIP_X is the stem's attach x, a hair
+// inside the head's edge)
+const BLACK_HEAD_WIDTH =
+  (NOTEHEAD_BLACK_GLYPH.bbox.xMax - NOTEHEAD_BLACK_GLYPH.bbox.xMin) * SMUFL_SCALE;
+
+/**
+ * Widen the natural beat->x map so a chord with a second column never
+ * crowds its neighbours in the voice: consecutive onsets in one measure
+ * are at least a head + CLUSTER_NOTE_CLEARANCE apart, plus each side's
+ * second column. (Across a barline the pads carry it instead:
+ * chordClusterBarlineFloors.) Applied to the NATURAL map, the single
+ * shared metric, so the breaker sees the wider measure and justification
+ * (which only stretches) keeps it. Only chords with a second add
+ * constraints: any other input leaves the map untouched.
+ *
+ * @param {Map<number, number>} beatToX - natural map (mutated)
+ * @param {Array<{notes: Array}>} voices
+ * @param {(beat: number) => boolean} isBoundary - a measure boundary
+ */
+function applyChordClusterSpacing(beatToX, voices, isBoundary) {
+  const constraints = [];
+  for (const voice of voices) {
+    const events = collectVoiceEvents(voice.notes);
+    for (let k = 0; k < events.length - 1; k += 1) {
+      const a = events[k];
+      const b = events[k + 1];
+      if (!a.cluster && !b.cluster) continue;
+      if (isBoundary(b.startBeat)) continue;
+      constraints.push({
+        fromBeat: a.startBeat,
+        toBeat: b.startBeat,
+        minAdvance:
+          BLACK_HEAD_WIDTH + CLUSTER_NOTE_CLEARANCE + (a.cluster || 0) + (b.cluster || 0),
+      });
+    }
+  }
+  if (constraints.length === 0) return;
+  const beats = [...beatToX.keys()].sort((p, q) => p - q);
+  const indexOf = (beat) => beats.findIndex((x) => Math.abs(x - beat) < 1e-6);
+  const gaps = [];
+  for (let i = 0; i < beats.length - 1; i += 1) {
+    gaps.push(beatToX.get(beats[i + 1]) - beatToX.get(beats[i]));
+  }
+  let changed = false;
+  for (const c of constraints) {
+    const i0 = indexOf(c.fromBeat);
+    const i1 = indexOf(c.toBeat);
+    if (i0 < 0 || i1 <= i0) continue;
+    let sum = 0;
+    for (let i = i0; i < i1; i += 1) sum += gaps[i];
+    if (sum >= c.minAdvance - 1e-9) continue;
+    changed = true;
+    if (sum > 1e-9) {
+      const factor = c.minAdvance / sum;
+      for (let i = i0; i < i1; i += 1) gaps[i] *= factor;
+    } else {
+      for (let i = i0; i < i1; i += 1) gaps[i] += c.minAdvance / (i1 - i0);
+    }
+  }
+  if (!changed) return;
+  let x = beatToX.get(beats[0]);
+  for (let i = 1; i < beats.length; i += 1) {
+    x += gaps[i - 1];
+    beatToX.set(beats[i], x);
+  }
+}
+
+/**
+ * Barline pad floors for chords with a second column: the barline keeps
+ * its usual MIN_BARLINE_PADDING daylight from the column too — the pre
+ * floor at the chord's end beat (it is the last thing before the bar),
+ * the post floor at its start (the first thing after). Same shape as the
+ * lyric floors (lib/lyricSpacing computeBarlineLyricFloors), merged with
+ * them by max. Empty without such a chord.
+ */
+function chordClusterBarlineFloors(voices) {
+  const pre = new Map();
+  const post = new Map();
+  for (const voice of voices) {
+    for (const e of collectVoiceEvents(voice.notes)) {
+      if (!e.cluster) continue;
+      const floor = MIN_BARLINE_PADDING + e.cluster;
+      pre.set(e.endBeat, Math.max(pre.get(e.endBeat) || 0, floor));
+      post.set(e.startBeat, Math.max(post.get(e.startBeat) || 0, floor));
+    }
+  }
+  return { pre, post };
+}
+
+/**
  * Walk a voice's notes, emitting (startBeat, endBeat, spacing) events for
  * every note/rest/chord/tuplet element. Used to build a shared beat→x
  * map across voices so notes at the same beat align vertically.
@@ -630,7 +737,9 @@ function collectVoiceEvents(voiceNotes) {
       const info = getDurationInfo(first.length);
       const dur = fractionToBeats(first.length) * dotFactor(first.dotted);
       const spacing = info.spacing * dotFactor(first.dotted);
-      events.push({ startBeat: beat, endBeat: beat + dur, spacing });
+      events.push({
+        startBeat: beat, endBeat: beat + dur, spacing, cluster: chordClusterWidth(element, info),
+      });
       beat += dur;
       continue;
     }
@@ -642,12 +751,14 @@ function collectVoiceEvents(voiceNotes) {
       for (const tEl of element.notes) {
         let length;
         let dotted;
+        let chord = null;
         if (Array.isArray(tEl)) {
           // Chord inside tuplet
           const first = tEl.find((e) => e && e.length);
           if (!first) continue;
           length = first.length;
           dotted = first.dotted;
+          chord = tEl;
         } else if (tEl && tEl.length) {
           length = tEl.length;
           dotted = tEl.dotted;
@@ -657,7 +768,12 @@ function collectVoiceEvents(voiceNotes) {
         const info = getDurationInfo(length);
         const dur = fractionToBeats(length) * dotFactor(dotted) * (normal / actual);
         const spacing = info.spacing * dotFactor(dotted) * (normal / actual);
-        events.push({ startBeat: beat, endBeat: beat + dur, spacing });
+        events.push({
+          startBeat: beat,
+          endBeat: beat + dur,
+          spacing,
+          cluster: chord ? chordClusterWidth(chord, info) : 0,
+        });
         beat += dur;
       }
       continue;
@@ -738,6 +854,65 @@ function chordGlyphFor(info) {
   if (info.name === 'whole') return NOTEHEAD_WHOLE_GLYPH;
   if (info.name === 'half') return NOTEHEAD_HALF_GLYPH;
   return NOTEHEAD_BLACK_GLYPH;
+}
+
+/**
+ * A chord's noteheads, into its group (translated to (x, 0)). Heads a
+ * second apart take the stem's far side (lib/chordHeads.js), so a cluster
+ * reads as two columns meeting at the stem instead of overlapping.
+ * @returns {{ offsets: number[], minOffset: number, maxOffset: number,
+ *   headWidth: number }} each head's x offset (order of yPositions)
+ */
+function appendChordHeads(chordGroup, yPositions, info, stemDown) {
+  const glyph = chordGlyphFor(info);
+  const headWidth = (glyph.bbox.xMax - glyph.bbox.xMin) * SMUFL_SCALE;
+  const layout = chordHeadOffsets(yPositions, stemDown, headWidth);
+  yPositions.forEach((noteY, k) => {
+    const head = createSmuflGlyph(glyph, 'note-head');
+    head.setAttribute('transform', `translate(${layout.offsets[k]}, ${noteY})`);
+    chordGroup.appendChild(head);
+  });
+  return { ...layout, headWidth };
+}
+
+/**
+ * A chord's single stem from its anchor head, and, unless it is beamed,
+ * its flag(s) at the stem tip — on the stem's right for stem up and stem
+ * down alike (the SMuFL flag glyphs are drawn from the stem), as a single
+ * note's (components/Note). Nothing for a stemless (whole) chord.
+ */
+function appendChordStem(chordGroup, yPositions, info, stemDown, beamed) {
+  if (!info.hasStem) return;
+  const minY = Math.min(...yPositions);
+  const maxY = Math.max(...yPositions);
+  const stemX = stemDown ? -HEAD_TIP_X : HEAD_TIP_X;
+  const stemY1 = stemDown ? minY - HEAD_TIP_Y : maxY + HEAD_TIP_Y;
+  // Stem tip's head end: bottom head (maxY) for stem-down, top head (minY)
+  // for stem-up.
+  const stemAttachY = stemDown ? maxY - HEAD_TIP_Y : minY + HEAD_TIP_Y;
+  const stemLen = effectiveStemLength({
+    attachY: stemAttachY,
+    stemDown,
+    baseLength: STEM_LENGTH,
+    middleLineY: MIDDLE_LINE_Y,
+  });
+  const stemY2 = stemDown ? stemAttachY + stemLen : stemAttachY - stemLen;
+  chordGroup.appendChild(
+    createLine(stemX, stemY1, stemX, stemY2, {
+      class: 'note-stem',
+      stroke: 'currentColor',
+      'stroke-width': STEM_THICKNESS,
+    })
+  );
+  if (beamed || !(info.flags > 0)) return;
+  const dir = stemDown ? 'Down' : 'Up';
+  const name = info.flags === 1 ? 'flag8th' : info.flags === 2 ? 'flag16th' : 'flag32nd';
+  const flagGlyph = FLAG_GLYPHS[`${name}${dir}`];
+  if (!flagGlyph) return;
+  const flag = createSmuflGlyph(flagGlyph, 'note-flag');
+  // Same anchor and trim as a single note's flag (components/Note).
+  flag.setAttribute('transform', `translate(${stemX}, ${stemY2}) scale(0.85)`);
+  chordGroup.appendChild(flag);
 }
 
 // --- Multi-verse lyrics — SPEC-multi-verse-lyrics.md ----------------------
@@ -1131,6 +1306,13 @@ function computeSystemSpringLayout(
   // and justification (which only stretches from natural) preserves the
   // minima. No-op (map untouched) for lyric-free input.
   applyLyricSpacing(naturalBeatToX, sliceVoices);
+  // A chord's second column (heads across the stem) widens it the same way
+  applyChordClusterSpacing(
+    naturalBeatToX,
+    sliceVoices,
+    (beat) => Boolean(sharedMeasureLength) && beat > 0 &&
+      isMeasureBoundary(beat, sharedMeasureLength, opts.pickupBeats || 0),
+  );
 
   // Last beat across all voices (system end).
   let systemEndBeat = 0;
@@ -1183,6 +1365,17 @@ function computeSystemSpringLayout(
     opts.voiceVerseCounts || null
   );
 
+  // A chord opening the system with a second column (it may land left of
+  // the stem) keeps the prelude's daylight from that column.
+  let leadingCluster = 0;
+  for (const v of sliceVoices) {
+    const first = collectVoiceEvents(v.notes)[0];
+    if (first && first.startBeat === 0 && first.cluster > leadingCluster) {
+      leadingCluster = first.cluster;
+    }
+  }
+  leadingMusicOffset += leadingCluster;
+
   // Per-boundary natural pre/post (last-note duration before the bar, first-
   // note duration after) for duration-proportional gap splits.
   let interiorBoundaryCount = 0;
@@ -1220,6 +1413,14 @@ function computeSystemSpringLayout(
     naturalBeatToX,
     HEAD_TIP_X,
   );
+  // A chord's second column keeps the barline's daylight too (merged by max)
+  const clusterFloors = chordClusterBarlineFloors(sliceVoices);
+  for (const side of ['pre', 'post']) {
+    for (const [b, floor] of clusterFloors[side]) {
+      const lyric = lyricBarlineFloors[side].get(b) || 0;
+      if (floor > lyric) lyricBarlineFloors[side].set(b, floor);
+    }
+  }
   // Fold the floors into the boundary NATURALS so the spring solver budgets
   // for them: pads are paid out of each boundary spring's stretched length
   // (split preNat:postNat), so a pad floor above its share would otherwise
@@ -2859,6 +3060,9 @@ export class NotationRenderer {
 
       // Track note X positions for tie rendering
       const noteXPositions = new Map();
+      // A chord's heads' x offsets from its position, by pitch (a displaced
+      // head's tie starts and ends at that head)
+      const chordHeadDx = new Map();
       let beatPosition = 0;
 
       // In-measure accidental memory for this voice, reset at each barline.
@@ -3034,38 +3238,18 @@ export class NotationRenderer {
                 });
                 chordGroup.setAttribute('data-beat', String(beatPosition));
 
-                for (const noteY of yPositions) {
-                  const head = createSmuflGlyph(chordGlyphFor(info), 'note-head');
-                  head.setAttribute('transform', `translate(0, ${noteY})`);
-                  chordGroup.appendChild(head);
-                  tupletYPositions.push(noteY);
-                }
-
-                if (info.hasStem) {
-                  const minY = Math.min(...yPositions);
-                  const maxY = Math.max(...yPositions);
-                  const stemX = stemDown ? -HEAD_TIP_X : HEAD_TIP_X;
-                  const stemY1 = stemDown ? minY - HEAD_TIP_Y : maxY + HEAD_TIP_Y;
-                  // Stem tip's head end: bottom head (maxY) for stem-down,
-                  // top head (minY) for stem-up.
-                  const stemAttachY = stemDown ? maxY - HEAD_TIP_Y : minY + HEAD_TIP_Y;
-                  const stemLen = effectiveStemLength({
-                    attachY: stemAttachY,
-                    stemDown,
-                    baseLength: STEM_LENGTH,
-                    middleLineY: MIDDLE_LINE_Y,
-                  });
-                  const stemY2 = stemDown ? stemAttachY + stemLen : stemAttachY - stemLen;
-                  chordGroup.appendChild(
-                    createLine(stemX, stemY1, stemX, stemY2, {
-                      class: 'note-stem',
-                      stroke: 'currentColor',
-                      'stroke-width': STEM_THICKNESS,
-                    })
-                  );
-                }
+                const tupletChordHeads = appendChordHeads(chordGroup, yPositions, info, stemDown);
+                tupletYPositions.push(...yPositions);
+                // Chords never beam in a tuplet: an eighth or shorter flags
+                appendChordStem(chordGroup, yPositions, info, stemDown, false);
 
                 tupletGroup.appendChild(chordGroup);
+
+                const tupletChordLedgers = createChordLedgerLines({
+                  x: cursorX,
+                  heads: yPositions.map((y, k) => ({ y, dx: tupletChordHeads.offsets[k] })),
+                });
+                if (tupletChordLedgers) tupletGroup.appendChild(tupletChordLedgers);
 
                 const effectiveBeats = getTupletNoteDuration(
                   chordLength,
@@ -3594,12 +3778,12 @@ export class NotationRenderer {
             });
             chordGroup.setAttribute('data-beat', String(currentBeatChord));
 
-            // Note heads
-            for (const noteY of yPositions) {
-              const head = createSmuflGlyph(chordGlyphFor(info), 'note-head');
-              head.setAttribute('transform', `translate(0, ${noteY})`);
-              chordGroup.appendChild(head);
-            }
+            // Note heads (a second's upper/lower head across the stem)
+            const chordHeads = appendChordHeads(chordGroup, yPositions, info, stemDown);
+            chordHeadDx.set(
+              i,
+              new Map(chordNotes.map((n, k) => [n.pitch, chordHeads.offsets[k]]))
+            );
 
             // Augmentation dots (one per head, a double dot two): as a
             // single note's (components/Note), each in a SPACE — an on-line
@@ -3610,7 +3794,9 @@ export class NotationRenderer {
             if (chordDots > 0) {
               const glyph = chordGlyphFor(info);
               const headHalfWidth = ((glyph.bbox.xMax - glyph.bbox.xMin) / 2) * SMUFL_SCALE;
-              const dotX = headHalfWidth + LINE_SPACING / 4 + DOT_DIAMETER / 2;
+              // One column, right of the rightmost head (a displaced one)
+              const dotX =
+                chordHeads.maxOffset + headHalfWidth + LINE_SPACING / 4 + DOT_DIAMETER / 2;
               const halfSpace = LINE_SPACING / 2;
               const dotted = new Set();
               for (const noteY of yPositions) {
@@ -3625,31 +3811,8 @@ export class NotationRenderer {
               }
             }
 
-            // Single shared stem
-            if (info.hasStem) {
-              const minY = Math.min(...yPositions);
-              const maxY = Math.max(...yPositions);
-              const stemX = stemDown ? -HEAD_TIP_X : HEAD_TIP_X;
-              const stemY1 = stemDown ? minY - HEAD_TIP_Y : maxY + HEAD_TIP_Y;
-              // Stem tip's head end: bottom head (maxY) for stem-down, top
-              // head (minY) for stem-up.
-              const stemAttachY = stemDown ? maxY - HEAD_TIP_Y : minY + HEAD_TIP_Y;
-              const stemLen = effectiveStemLength({
-                attachY: stemAttachY,
-                stemDown,
-                baseLength: STEM_LENGTH,
-                middleLineY: MIDDLE_LINE_Y,
-              });
-              const stemY2 = stemDown ? stemAttachY + stemLen : stemAttachY - stemLen;
-
-              chordGroup.appendChild(
-                createLine(stemX, stemY1, stemX, stemY2, {
-                  class: 'note-stem',
-                  stroke: 'currentColor',
-                  'stroke-width': STEM_THICKNESS,
-                })
-              );
-            }
+            // Single shared stem; an unbeamed chord's flag(s) at its tip
+            appendChordStem(chordGroup, yPositions, info, stemDown, Boolean(chordBeamInfo));
 
             // Articulations on chord (from first note that has the property)
             const chordArticulation = chordNotes.find((n) => n.articulation);
@@ -3694,12 +3857,14 @@ export class NotationRenderer {
               );
               if (accidentalType) {
                 const accGroup = createAccidental(accidentalType);
+                // Left of the chord's leftmost head (a stem-down chord's
+                // displaced column)
                 const accX = staggeredAccidentalX(
                   accidentalColumns,
                   `${staffIdx}|${cursorX.toFixed(1)}`,
                   yPositions[j],
                   accidentalWidth(accidentalType),
-                  cursorX,
+                  cursorX + chordHeads.minOffset,
                   chordAccOffset
                 );
                 accGroup.setAttribute(
@@ -3710,13 +3875,14 @@ export class NotationRenderer {
               }
             }
 
-            // Ledger lines for each note (on staffGroup with absolute coords)
-            for (const noteY of yPositions) {
-              const ledgerGroup = createLedgerLines({ x: chordRenderX, y: noteY });
-              if (ledgerGroup) {
-                staffGroup.appendChild(ledgerGroup);
-              }
-            }
+            // Ledger lines (on staffGroup with absolute coords): one per
+            // line, wide enough for every head that needs it, displaced
+            // heads included
+            const chordLedgers = createChordLedgerLines({
+              x: chordRenderX,
+              heads: yPositions.map((y, k) => ({ y, dx: chordHeads.offsets[k] })),
+            });
+            if (chordLedgers) staffGroup.appendChild(chordLedgers);
 
             // Record positions for ties
             noteXPositions.set(i, chordRenderX);
@@ -3751,7 +3917,7 @@ export class NotationRenderer {
 
             // Record the chord's rightmost notehead edge so a
             // coincident repeat-end barline can verify dot clearance.
-            lastNoteRightEdge = chordRenderX + HEAD_TIP_X;
+            lastNoteRightEdge = chordRenderX + chordHeads.maxOffset + HEAD_TIP_X;
 
             // Bar line insertion for chords (shared layout: barline x =
             // beatToX(measureEndBeat) + accumulated barlineOffset + padding).
@@ -4180,9 +4346,15 @@ export class NotationRenderer {
       if (tiePairs.length > 0) {
         const tiesGroup = createGroup('ties');
         for (const pair of tiePairs) {
-          const startX = noteXPositions.get(pair.startIndex);
-          const endX = noteXPositions.get(pair.endIndex);
-          if (startX === undefined || endX === undefined) continue;
+          const startBaseX = noteXPositions.get(pair.startIndex);
+          const endBaseX = noteXPositions.get(pair.endIndex);
+          if (startBaseX === undefined || endBaseX === undefined) continue;
+          const headDx = (index) => {
+            const dx = chordHeadDx.get(index);
+            return (dx && dx.get(pair.pitch)) || 0;
+          };
+          const startX = startBaseX + headDx(pair.startIndex);
+          const endX = endBaseX + headDx(pair.endIndex);
 
           const noteY = pitchToStaffY(pair.pitch, clef);
           // (a chord tone's tie keeps its own head's side, beamed or not)

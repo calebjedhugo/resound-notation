@@ -68,3 +68,54 @@ export function createLedgerLines({ x, y }) {
 
   return group;
 }
+
+/**
+ * Ledger lines for a chord: ONE line per ledger position (never a stack of
+ * coincident copies, one per head), each spanning every head that needs it
+ * — a head on or beyond that line. A head displaced across the stem (a
+ * second: lib/chordHeads.js) widens the lines it needs to cover it too,
+ * with the same extension past its edge.
+ * Returns null if no head needs a ledger line.
+ *
+ * @param {Object} params
+ * @param {number} params.x - the chord's normal-column center
+ * @param {Array<{y: number, dx?: number}>} params.heads - each head's
+ *   absolute staff y and x offset from the normal column
+ * @returns {SVGGElement|null}
+ */
+export function createChordLedgerLines({ x, heads }) {
+  const spans = new Map(); // ledger y -> { left, right }
+  const claim = (lineY, dx) => {
+    const span = spans.get(lineY);
+    const left = x + dx - LEDGER_HALF_WIDTH;
+    const right = x + dx + LEDGER_HALF_WIDTH;
+    if (!span) spans.set(lineY, { left, right });
+    else {
+      span.left = Math.min(span.left, left);
+      span.right = Math.max(span.right, right);
+    }
+  };
+  for (const { y, dx = 0 } of heads) {
+    if (y <= FIRST_LEDGER_ABOVE) {
+      for (let lineY = FIRST_LEDGER_ABOVE; lineY >= y; lineY -= LINE_STEP) claim(lineY, dx);
+    } else if (y >= FIRST_LEDGER_BELOW) {
+      for (let lineY = FIRST_LEDGER_BELOW; lineY <= y; lineY += LINE_STEP) claim(lineY, dx);
+    }
+  }
+  if (spans.size === 0) return null;
+
+  const group = createGroup('ledger-lines');
+  // Nearest the staff first, as createLedgerLines draws them
+  const ys = [...spans.keys()].sort((a, b) => Math.abs(a - 50) - Math.abs(b - 50));
+  for (const lineY of ys) {
+    const { left, right } = spans.get(lineY);
+    group.appendChild(
+      createLine(left, lineY, right, lineY, {
+        class: 'ledger-line',
+        stroke: 'currentColor',
+        'stroke-width': LEDGER_THICKNESS,
+      })
+    );
+  }
+  return group;
+}

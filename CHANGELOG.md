@@ -41,6 +41,26 @@
 
 ### Fixed
 
+- **Seconds in a chord take both sides of the stem.** Heads a second (or
+  a unison) apart used to stack in one column and overlap. Walking from
+  the stem's anchor end (the lowest head stem up, the highest stem down),
+  each head a second from a head on the normal side goes to the stem's far
+  side, so a run of seconds alternates: stem up the lower note of a second
+  is on the left, stem down mirrored (new `lib/chordHeads`:
+  `displacedChordHeads`, `chordHeadOffsets`, `chordHasSecond`). Ledger
+  lines widen over a displaced head and are drawn once per position (new
+  `components/LedgerLine` `createChordLedgerLines`; before, each head drew
+  its own coincident copies, and a chord in a tuplet drew none), accidentals
+  clear the leftmost head, dots sit right of the rightmost, and a tie leaves
+  from its own head. Spacing reserves the second column on both sides
+  (stem direction isn't known to the spacing pass): neighbours in the
+  measure keep half a space of daylight, barlines their
+  `MIN_BARLINE_PADDING`, a system-opening chord the prelude's. Scores
+  without such a chord lay out exactly as before.
+- **Unbeamed chords draw their flags.** An eighth, 16th or 32nd chord
+  outside a beam group (and every flagged chord in a tuplet, where chords
+  never beam) drew a bare stem and read as a quarter; it now draws the same
+  flag glyph at its stem tip as a single note.
 - **Chords beam.** A chord of eighths (or shorter) inside a beamable group
   joins the beam like a single note; before, `computeBeamGroups` treated
   every chord as unbeamable, so one added head broke its beat's beam (the
