@@ -724,6 +724,11 @@ function chordClusterBarlineFloors(voices) {
  * every note/rest/chord/tuplet element. Used to build a shared beat→x
  * map across voices so notes at the same beat align vertically.
  */
+// Horizontal duration-spacing multiplier for the render in progress (the
+// `spacingScale` constructor option). render() is synchronous and sets/restores
+// it around the layout, so every collectVoiceEvents caller sees the same value.
+let activeSpacingScale = 1;
+
 function collectVoiceEvents(voiceNotes) {
   const events = [];
   let beat = 0;
@@ -736,7 +741,7 @@ function collectVoiceEvents(voiceNotes) {
       const first = lengths[0];
       const info = getDurationInfo(first.length);
       const dur = fractionToBeats(first.length) * dotFactor(first.dotted);
-      const spacing = info.spacing * dotFactor(first.dotted);
+      const spacing = info.spacing * activeSpacingScale * dotFactor(first.dotted);
       events.push({
         startBeat: beat, endBeat: beat + dur, spacing, cluster: chordClusterWidth(element, info),
       });
@@ -767,7 +772,7 @@ function collectVoiceEvents(voiceNotes) {
         }
         const info = getDurationInfo(length);
         const dur = fractionToBeats(length) * dotFactor(dotted) * (normal / actual);
-        const spacing = info.spacing * dotFactor(dotted) * (normal / actual);
+        const spacing = info.spacing * activeSpacingScale * dotFactor(dotted) * (normal / actual);
         events.push({
           startBeat: beat,
           endBeat: beat + dur,
@@ -796,7 +801,7 @@ function collectVoiceEvents(voiceNotes) {
 
     const info = getDurationInfo(element.length);
     const dur = fractionToBeats(element.length) * dotFactor(element.dotted);
-    const spacing = info.spacing * dotFactor(element.dotted);
+    const spacing = info.spacing * activeSpacingScale * dotFactor(element.dotted);
     events.push({ startBeat: beat, endBeat: beat + dur, spacing });
     beat += dur;
   }
@@ -1747,6 +1752,10 @@ export class NotationRenderer {
    *   the construction-time ResizeObserver. When omitted, auto-observe
    *   defaults ON if a container is present and no explicit width was given
    *   ("container owns width"), and OFF otherwise (explicit width = fixed).
+   * @param {number} [options.spacingScale=1] - Multiplier on the horizontal
+   *   space each duration gets (a quarter is 5 staff spaces at 1). Below 1
+   *   packs more measures per system without shrinking glyphs or lyrics, for
+   *   print layouts; lyric and accidental minima still apply.
    * @param {'reflow'|'zoom-to-fit'} [options.responsiveMode='reflow'] -
    *   how the ResizeObserver callback maps container width to render
    *   state. `'reflow'` updates width (more/fewer measures per system);
@@ -1760,7 +1769,9 @@ export class NotationRenderer {
     observeContainer,
     responsiveMode = 'reflow',
     breakingStrategy = 'optimal',
+    spacingScale = 1,
   } = {}) {
+    this._spacingScale = spacingScale > 0 ? spacingScale : 1;
     this._container = container || null;
     // Record whether the caller pinned an explicit width BEFORE defaulting.
     // Explicit width means "fixed layout" (no auto-observe); a bare
@@ -1840,6 +1851,16 @@ export class NotationRenderer {
    * @returns {SVGElement}
    */
   render(songData) {
+    const previous = activeSpacingScale;
+    activeSpacingScale = this._spacingScale;
+    try {
+      return this._renderSong(songData);
+    } finally {
+      activeSpacingScale = previous;
+    }
+  }
+
+  _renderSong(songData) {
     this._removeSvg();
     this._song = songData;
     // Container-owns-width: when no explicit width was given and we're in
@@ -3264,7 +3285,7 @@ export class NotationRenderer {
                   voiceId: voice.id,
                 });
                 beatPosition += effectiveBeats;
-                cursorX += info.spacing * (normal / actual);
+                cursorX += info.spacing * activeSpacingScale * (normal / actual);
               }
             } else if (!tEl.pitch && tEl.length) {
               // Rest inside tuplet
@@ -3292,7 +3313,7 @@ export class NotationRenderer {
                 voiceId: voice.id,
               });
               beatPosition += effectiveBeats;
-              cursorX += info.spacing * (normal / actual);
+              cursorX += info.spacing * activeSpacingScale * (normal / actual);
             } else if (tEl.pitch) {
               // Note inside tuplet
               const noteY = pitchToStaffY(tEl.pitch, clef);
@@ -3347,7 +3368,7 @@ export class NotationRenderer {
                 voiceId: voice.id,
               });
               beatPosition += effectiveBeats;
-              cursorX += info.spacing * (normal / actual);
+              cursorX += info.spacing * activeSpacingScale * (normal / actual);
             }
           }
 
