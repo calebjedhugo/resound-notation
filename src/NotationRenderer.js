@@ -1815,8 +1815,10 @@ export class NotationRenderer {
     responsiveMode = 'reflow',
     breakingStrategy = 'optimal',
     spacingScale = 1,
+    systemGap = SYSTEM_GAP,
   } = {}) {
     this._spacingScale = spacingScale > 0 ? spacingScale : 1;
+    this._systemGap = systemGap >= 0 ? systemGap : SYSTEM_GAP;
     this._container = container || null;
     // Record whether the caller pinned an explicit width BEFORE defaulting.
     // Explicit width means "fixed layout" (no auto-observe); a bare
@@ -2779,7 +2781,7 @@ export class NotationRenderer {
           );
         }
         systemYOffset +=
-          (systemBandBottom - systemBandTop) + SYSTEM_GAP + bottomStaffLyricExcess;
+          (systemBandBottom - systemBandTop) + this._systemGap + bottomStaffLyricExcess;
       }
     }
 

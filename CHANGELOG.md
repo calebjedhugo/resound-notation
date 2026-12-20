@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `systemGap` constructor option: vertical space between systems (default 120, unchanged). Print layouts that cut a score into per-system SVGs need more room for marks above and below the staves.
+
 ### Added
 
 - **Mid-piece time-signature changes** — an inline `{ timeSignature: [b, t] }`
