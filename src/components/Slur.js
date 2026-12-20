@@ -47,12 +47,20 @@ const THICKNESS = SLUR_MIDPOINT_THICKNESS / 0.75;
  * @param {number} params.y2 - End note Y
  * @param {string} params.direction - "above" or "below"
  * @param {number} [params.depth] - Nesting depth (0 = outer, 1 = inner)
+ * @param {number} [params.startY] - Exact start endpoint y (overrides the head offset)
+ * @param {number} [params.endY] - Exact end endpoint y
+ * @param {number} [params.minArcHeight] - Lower bound on the control-point height
  * @returns {SVGPathElement}
  */
-export function createSlurArc({ x1, y1, x2, y2, direction, depth = 0 }) {
+export function createSlurArc({
+  x1, y1, x2, y2, direction, depth = 0, startY: startYIn, endY: endYIn, minArcHeight = 0,
+}) {
   const dir = direction === 'below' ? 1 : -1;
-  const startY = y1 + NOTEHEAD_OFFSET * dir;
-  const endY = y2 + NOTEHEAD_OFFSET * dir;
+  // startY/endY (optional) are the exact endpoint heights a caller has
+  // already cleared of the end notes (stem tips, articulations); otherwise
+  // the slur hovers NOTEHEAD_OFFSET off the heads.
+  const startY = startYIn !== undefined ? startYIn : y1 + NOTEHEAD_OFFSET * dir;
+  const endY = endYIn !== undefined ? endYIn : y2 + NOTEHEAD_OFFSET * dir;
 
   const horizontalDistance = Math.abs(x2 - x1);
   let arcHeight = Math.min(
@@ -64,6 +72,9 @@ export function createSlurArc({ x1, y1, x2, y2, direction, depth = 0 }) {
   if (depth > 0) {
     arcHeight *= 0.6;
   }
+  // A caller that measured the notes under the slur may need more height
+  // to clear them (Gould: a slur never cuts through a note, stem or beam).
+  arcHeight = Math.max(arcHeight, minArcHeight);
 
   const cp1x = x1 + (x2 - x1) * 0.33;
   const cp2x = x1 + (x2 - x1) * 0.67;

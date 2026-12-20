@@ -19,3 +19,21 @@ describe('systemGap option', () => {
     expect((wide[1] - wide[0]) - (base[1] - base[0])).toBeCloseTo(100);
   });
 });
+
+describe('minStaffGap option', () => {
+  it('sets the floor between the staves of one system', () => {
+    const tops = (opt) => {
+      const notes = [{ pitch: 'B4', length: '1/1' }];
+      const r = new NotationRenderer({ width: 500, ...opt });
+      const svg = r.render({
+        timeSignature: [4, 4],
+        voices: [{ id: 'a', clef: 'treble', notes }, { id: 'b', clef: 'treble', notes }],
+        staffGroups: [{ type: 'bracket', voiceIds: ['a', 'b'] }],
+      });
+      return [...svg.querySelectorAll('.staff[data-system-index]')].map(ty);
+    };
+    const base = tops({});
+    const wide = tops({ minStaffGap: 140 });
+    expect((wide[1] - wide[0]) - (base[1] - base[0])).toBeCloseTo(60);
+  });
+});

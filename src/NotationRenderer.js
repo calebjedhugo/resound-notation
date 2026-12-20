@@ -467,6 +467,173 @@ function lowestExtentOf(element, clef, forcedStemDown) {
 }
 
 /**
+ * Where a slur goes (Gould, "Behind Bars", Slurs): its side, its two
+ * endpoints and the arc height that clears every note, stem, beam and
+ * articulation under it. Returns the createSlurArc parameters.
+ *
+ * - Side: opposite the stems when they agree; above when they are mixed
+ *   (shared staves: voice 1 above, voice 2 below).
+ * - Endpoints: just off the notehead, or, when the end note's stem points
+ *   toward the slur, at the stem tip; outside an articulation on that side.
+ * - Height: the arc rises until it clears each interior note's extent on
+ *   the slur's side by SLUR_CLEARANCE; past SLUR_MAX_RISE the whole slur
+ *   moves out instead, so long slurs stay flat.
+ */
+const SLUR_CLEARANCE = 9;
+const SLUR_MAX_RISE = 44;
+const SLUR_HEAD_OFFSET = 14;
+const ARTICULATION_ROOM = 16;
+function placeSlur({
+  notes, startIndex, stopIndex, depth, xOf, clef, forcedStemDown, isSharedStaff, voiceSlot,
+  beamLookup, beamGroups, beamGroupStemDownArr,
+}) {
+  const HEAD_HALF = ONE_SPACE / 2;
+  const beamLines = new Map();
+  const beamLineFor = (gi) => {
+    if (beamLines.has(gi)) return beamLines.get(gi);
+    const stemDown = beamGroupStemDownArr[gi];
+    const pts = [];
+    let maxBeams = 1;
+    for (const idx of beamGroups[gi]) {
+      const x = xOf(idx);
+      const el = notes[idx];
+      if (x === undefined || !el) continue;
+      const ps = Array.isArray(el) ? el.filter((n) => n && n.pitch).map((n) => n.pitch) : (el.pitch ? [el.pitch] : []);
+      if (!ps.length) continue;
+      const ys = ps.map((p) => pitchToStaffY(p, clef));
+      const len = Array.isArray(el) ? (el.find((n) => n && n.length) || {}).length : el.length;
+      const info = len ? getDurationInfo(len) : { beams: 1 };
+      maxBeams = Math.max(maxBeams, info.beams || 1);
+      pts.push({ x, y: stemDown ? Math.max(...ys) : Math.min(...ys), beams: Math.max(1, info.beams || 1) });
+    }
+    const line = pts.length >= 2 ? computeBeamLine(pts, stemDown) : null;
+    const v = line && { line, stemDown, stack: (maxBeams - 1) * (BEAM_THICKNESS + BEAM_GAP) + BEAM_THICKNESS };
+    beamLines.set(gi, v);
+    return v;
+  };
+  // Per element: head extents, stem direction and stem tip, articulation side.
+  const info = (i) => {
+    const el = notes[i];
+    const x = xOf(i);
+    if (!el || x === undefined || getMarkerType(el)) return null;
+    const members = Array.isArray(el) ? el.filter((n) => n && n.pitch) : (el.pitch ? [el] : []);
+    if (!members.length) {
+      // a rest: roughly the middle of the staff
+      return { x, rest: true, top: 30, bottom: 70 };
+    }
+    const ys = members.map((n) => pitchToStaffY(n.pitch, clef));
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const len = members[0].length || (Array.isArray(el) ? (el.find((n) => n.length) || {}).length : el.length);
+    const hasStem = len !== '1/1';
+    const beam = beamLookup.get(i);
+    let stemDown;
+    let tip;
+    if (beam) {
+      const bl = beamLineFor(beam.groupIndex);
+      stemDown = beamGroupStemDownArr[beam.groupIndex];
+      if (bl) {
+        const { x1, y1, x2, y2 } = bl.line;
+        const sx = stemDown ? x - HEAD_TIP_X : x + HEAD_TIP_X;
+        const t = x2 === x1 ? 0 : (sx - x1) / (x2 - x1);
+        const y = y1 + t * (y2 - y1);
+        tip = stemDown ? y + bl.stack : y - bl.stack;
+      }
+    } else {
+      const governing = Math.abs(maxY - MIDDLE_LINE_Y) >= Math.abs(minY - MIDDLE_LINE_Y) ? maxY : minY;
+      stemDown = forcedStemDown !== undefined ? forcedStemDown : governing <= MIDDLE_LINE_Y;
+    }
+    if (tip === undefined && hasStem) {
+      tip = stemDown ? lowestExtentOf(el, clef, forcedStemDown) : topExtentOf(el, clef, forcedStemDown);
+    }
+    const arts = members.flatMap((n) => (n.articulation ? [].concat(n.articulation) : []))
+      .filter((a) => a !== 'fermata');
+    let top = minY - HEAD_HALF;
+    let bottom = maxY + HEAD_HALF;
+    if (hasStem && tip !== undefined) {
+      if (stemDown) bottom = Math.max(bottom, tip);
+      else top = Math.min(top, tip);
+    }
+    // articulations sit on the head side, away from the stem
+    const artAbove = arts.length > 0 && stemDown;
+    const artBelow = arts.length > 0 && !stemDown;
+    return { x, minY, maxY, stemDown: hasStem ? stemDown : null, top, bottom, artAbove, artBelow };
+  };
+
+  const first = info(startIndex);
+  const last = info(stopIndex);
+  const inner = [];
+  let up = 0;
+  let down = 0;
+  for (let i = startIndex; i <= stopIndex; i += 1) {
+    const n = info(i);
+    if (!n) continue;
+    if (i !== startIndex && i !== stopIndex) inner.push(n);
+    if (n.stemDown === true) down += 1;
+    else if (n.stemDown === false) up += 1;
+  }
+  let direction;
+  if (isSharedStaff) direction = voiceSlot === 0 ? 'above' : 'below';
+  else if (up && !down) direction = 'below';
+  else direction = 'above';
+  const above = direction === 'above';
+  const dir = above ? -1 : 1;
+
+  const endpoint = (n, isStart) => {
+    if (!n || n.rest) return { x: n ? n.x : 0, y: above ? 0 : 100 };
+    let x = n.x;
+    let y;
+    const stemToward = n.stemDown !== null && (above ? n.stemDown === false : n.stemDown === true);
+    if (stemToward) {
+      // just beyond the stem's end (and its beam)
+      y = above ? n.top - 5 : n.bottom + 5;
+      x = n.stemDown ? x - HEAD_TIP_X : x + HEAD_TIP_X;
+      if (isStart && !n.stemDown) x -= 2;
+    } else {
+      y = above ? n.minY - SLUR_HEAD_OFFSET : n.maxY + SLUR_HEAD_OFFSET;
+      if (above && n.artAbove) y -= ARTICULATION_ROOM;
+      if (!above && n.artBelow) y += ARTICULATION_ROOM;
+    }
+    return { x, y };
+  };
+  const s = endpoint(first, true);
+  const e = endpoint(last, false);
+  // Never start inside the staff when the slur is outside the notes it
+  // spans: the endpoints may need to come out to meet a high interior.
+  const span = e.x - s.x;
+  let need = 0; // control-point height required
+  let lift = 0; // extra endpoint shift when the arc alone would be too tall
+  for (const n of inner) {
+    if (span <= 0) break;
+    const t = Math.min(0.95, Math.max(0.05, (n.x - s.x) / span));
+    const chord = s.y + (e.y - s.y) * t;
+    let edge = above ? n.top : n.bottom;
+    if (above && n.artAbove) edge -= ARTICULATION_ROOM;
+    if (!above && n.artBelow) edge += ARTICULATION_ROOM;
+    const gap = above ? chord - edge + SLUR_CLEARANCE : edge - chord + SLUR_CLEARANCE;
+    if (gap <= 0) continue;
+    const bulge = 3 * t * (1 - t); // cubic Bezier displacement factor
+    const h = gap / bulge;
+    if (h <= SLUR_MAX_RISE) need = Math.max(need, h);
+    else {
+      need = SLUR_MAX_RISE;
+      lift = Math.max(lift, gap - SLUR_MAX_RISE * bulge);
+    }
+  }
+  return {
+    x1: s.x,
+    x2: e.x,
+    y1: s.y,
+    y2: e.y,
+    startY: s.y + dir * lift,
+    endY: e.y + dir * lift,
+    direction,
+    depth,
+    minArcHeight: need,
+  };
+}
+
+/**
  * Topmost y of a single music element (note/chord) — mirror of
  * lowestExtentOf for above-staff layout work (Gould "Behind Bars",
  * Voltas: the volta bracket clears the highest visual element in its
@@ -1816,9 +1983,11 @@ export class NotationRenderer {
     breakingStrategy = 'optimal',
     spacingScale = 1,
     systemGap = SYSTEM_GAP,
+    minStaffGap = MIN_STAFF_GAP,
   } = {}) {
     this._spacingScale = spacingScale > 0 ? spacingScale : 1;
     this._systemGap = systemGap >= 0 ? systemGap : SYSTEM_GAP;
+    this._minStaffGap = minStaffGap >= 0 ? minStaffGap : MIN_STAFF_GAP;
     this._container = container || null;
     // Record whether the caller pinned an explicit width BEFORE defaulting.
     // Explicit width means "fixed layout" (no auto-observe); a bare
@@ -2090,7 +2259,7 @@ export class NotationRenderer {
         const upperDescent = staffSkylines[si - 1].descent;
         const lowerAscent = staffSkylines[si].ascent;
         const contentLineGap = Math.max(
-          MIN_STAFF_GAP,
+          this._minStaffGap,
           upperDescent + lowerAscent + STAFF_CLEARANCE_PADDING
         );
         // Same brace/bracket group: tight, content-aware grand-staff gap.
@@ -4596,47 +4765,21 @@ export class NotationRenderer {
           const endX = noteXPositions.get(slurPair.stopIndex);
           if (startX === undefined || endX === undefined) continue;
 
-          // Determine Y positions
-          const startEl = voice.notes[slurPair.startIndex];
-          const endEl = voice.notes[slurPair.stopIndex];
-          const startPitch = Array.isArray(startEl) ? startEl[0].pitch : startEl.pitch;
-          const endPitch = Array.isArray(endEl) ? endEl[0].pitch : endEl.pitch;
-          const startNoteY = startPitch ? pitchToStaffY(startPitch, clef) : MIDDLE_LINE_Y;
-          const endNoteY = endPitch ? pitchToStaffY(endPitch, clef) : MIDDLE_LINE_Y;
-
-          // Determine direction based on stem directions of spanned notes
-          let stemsDown = 0;
-          let stemsUp = 0;
-          for (let si = slurPair.startIndex; si <= slurPair.stopIndex; si += 1) {
-            const el = voice.notes[si];
-            if (!el || getMarkerType(el)) continue;
-            const y = Array.isArray(el)
-              ? pitchToStaffY(el[0].pitch, clef)
-              : el.pitch
-              ? pitchToStaffY(el.pitch, clef)
-              : MIDDLE_LINE_Y;
-            if (y <= MIDDLE_LINE_Y) stemsDown += 1;
-            else stemsUp += 1;
-          }
-          // Slur curves away from stems (opposite side). Shared staff
-          // (spec rule 7): up-voice slurs above, down-voice below.
-          const direction = isSharedStaff
-            ? voiceSlot === 0
-              ? 'above'
-              : 'below'
-            : stemsDown >= stemsUp
-              ? 'above'
-              : 'below';
-
           slursGroup.appendChild(
-            createSlurArc({
-              x1: startX,
-              y1: startNoteY,
-              x2: endX,
-              y2: endNoteY,
-              direction,
+            createSlurArc(placeSlur({
+              notes: voice.notes,
+              startIndex: slurPair.startIndex,
+              stopIndex: slurPair.stopIndex,
               depth: slurPair.depth,
-            })
+              xOf: (i) => noteXPositions.get(i),
+              clef,
+              forcedStemDown,
+              isSharedStaff,
+              voiceSlot,
+              beamLookup,
+              beamGroups,
+              beamGroupStemDownArr,
+            }))
           );
         }
         staffGroup.appendChild(slursGroup);

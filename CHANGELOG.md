@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Slurs clear the notes they span (Gould, Behind Bars): side from the actual stem directions (mixed = above), endpoints at the stem end/beam when a stem points toward the slur and outside articulations, and the arc rises (or, past a cap, the whole slur moves out) until every interior head, stem, beam and articulation is cleared.
+- `minStaffGap` constructor option: floor between the staves of one system (default 80, unchanged).
+- Tempo marks accept `beat: '3/8'` (dotted quarter).
+
 - `systemGap` constructor option: vertical space between systems (default 120, unchanged). Print layouts that cut a score into per-system SVGs need more room for marks above and below the staves.
 
 ### Added

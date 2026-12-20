@@ -11,6 +11,7 @@ const TEMPO_CHANGE_Y = -25;
 const BEAT_SYMBOL_MAP = {
   '1/4': '\u2669', // quarter note
   '1/8': '\u266A', // eighth note
+  '3/8': '\u2669.', // dotted quarter (compound meters)
   '1/2': '\uD834\uDD5E', // half note (fallback to text)
 };
 
