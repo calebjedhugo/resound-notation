@@ -197,7 +197,7 @@ function measureElement(element) {
 
 function measureVoice(voice) {
   const measures = [];
-  const measureLength = voice.timeSignature
+  let measureLength = voice.timeSignature
     ? voice.timeSignature[0] * (4 / voice.timeSignature[1])
     : null;
 
@@ -238,6 +238,11 @@ function measureVoice(voice) {
     // Explicit barline token splits a measure regardless of time signature.
     if (element && !Array.isArray(element) && element.barline !== undefined) {
       flush();
+      continue;
+    }
+    // Time-signature change marker: later measures fill at the new length.
+    if (element && !Array.isArray(element) && element.timeSignature !== undefined) {
+      measureLength = element.timeSignature[0] * (4 / element.timeSignature[1]);
       continue;
     }
 

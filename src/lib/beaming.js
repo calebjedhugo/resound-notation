@@ -101,6 +101,9 @@ function getElementBeats(element) {
  * pickup onto the tail of a virtual full measure; every later downbeat
  * still lands on a beat-group boundary, so full measures are unaffected.
  *
+ * Time-signature change markers (`{ timeSignature: [b, t] }`) switch the
+ * grouping to the new meter from that point on.
+ *
  * @param {Array} notes - Array of note/rest/chord elements
  * @param {[number, number]|null} timeSignature
  * @param {{pickupBeats?: number}} [opts]
@@ -110,7 +113,7 @@ export function computeBeamGroups(notes, timeSignature, opts = {}) {
   if (!timeSignature) return [];
   if (notes.length === 0) return [];
 
-  const beatLength = getBeatLength(timeSignature);
+  let beatLength = getBeatLength(timeSignature);
   const pickupBeats = opts.pickupBeats || 0;
 
   // First pass: annotate elements with metadata
@@ -121,6 +124,16 @@ export function computeBeamGroups(notes, timeSignature, opts = {}) {
 
   for (let i = 0; i < notes.length; i++) {
     const element = notes[i];
+
+    // Mid-piece time-signature change (SPEC-time-signature-changes.md): the
+    // marker sits on a barline, so the new meter's beat grid starts at 0
+    // here. A non-beamable entry keeps beams from crossing it.
+    if (element && !Array.isArray(element) && element.timeSignature !== undefined) {
+      beatLength = getBeatLength(element.timeSignature);
+      currentBeat = 0;
+      annotated.push({ index: i, beamable: false, beatGroup: -1 });
+      continue;
+    }
 
     if (Array.isArray(element)) {
       // Chord: beams like a single note of its (first sounding head's)

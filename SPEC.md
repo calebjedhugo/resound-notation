@@ -612,14 +612,15 @@ When iterating a `notes` array, elements must be detected in this order. The fir
 | 3 | Barline | Has `barline` property |
 | 4 | Ending | Has `ending` property |
 | 5 | Navigation | Has `navigation` property |
-| 6 | Tempo marker | Has `tempo` property (object with bpm) |
-| 7 | Tempo change | Has `tempoChange` property |
-| 8 | Expression | Has `expression` property |
-| 9 | Rehearsal | Has `rehearsal` property |
-| 10 | Dynamic | Has `dynamic` property |
-| 11 | Hairpin | Has `hairpin` property |
-| 12 | Note | Has `pitch` or `position` property |
-| 13 | Rest | Has `length` but none of the above properties |
+| 6 | Time-signature change | Has `timeSignature` property (`[beats, beatType]`; see [`SPEC-time-signature-changes.md`](SPEC-time-signature-changes.md)) |
+| 7 | Tempo marker | Has `tempo` property (object with bpm) |
+| 8 | Tempo change | Has `tempoChange` property |
+| 9 | Expression | Has `expression` property |
+| 10 | Rehearsal | Has `rehearsal` property |
+| 11 | Dynamic | Has `dynamic` property |
+| 12 | Hairpin | Has `hairpin` property |
+| 13 | Note | Has `pitch` or `position` property |
+| 14 | Rest | Has `length` but none of the above properties |
 
 **IMPORTANT:** All sub-specs that introduce new element types reference this canonical order. Do not define partial detection orders in individual specs -- always refer back to this table.
 

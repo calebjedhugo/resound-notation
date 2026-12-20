@@ -14,7 +14,7 @@ Published SVG notation package extracted from `resound-fe/src/notation/`. See `R
 ## Workflows
 
 ```bash
-npm test            # 965 jest tests across 54 suites (jsdom). Keep these green.
+npm test            # 987 jest tests across 56 suites (jsdom). Keep these green.
 npm run build       # babel CLI src→dist (per-file ESM) + tsc emit-only for .d.ts
 ```
 

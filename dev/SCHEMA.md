@@ -37,6 +37,15 @@ Optional top-level key on Level 2/3 input (quarter-note beats, same units as not
 - Auto-beaming groups the pickup against the measure's END (anacrusis beats count backwards from the barline).
 - Dev preset: `pickup-measure`.
 
+## `{ timeSignature: [b, t] }` — mid-piece meter change
+
+Inline marker in `notes`, on a measure boundary; applies from that measure on.
+Every voice carries the same changes at the same beats (validated, throws).
+The voice-level `timeSignature` is the opening meter. Mid-system the new
+signature follows its barline; at a system start it prints in the prelude and
+the previous system ends with a courtesy signature. Details:
+`SPEC-time-signature-changes.md`. Dev preset: `time-signature-changes`.
+
 ## `staff` — two voices per staff (close score)
 
 A Level-3 voice may declare an optional `staff` key. Voices with the same

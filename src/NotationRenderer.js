@@ -99,7 +99,15 @@ import { MARKER_KEYS, sliceVoiceByMeasure } from './lib/sliceVoiceByMeasure.js';
 import {
   isMeasureBoundary,
   measureIndexAt,
+  measureFillLength,
   validatePickup,
+  buildMeterMap,
+  rebaseMeterMap,
+  meterAtMeasure,
+  meterChangeAtMeasure,
+  meterMapMeasureCount,
+  isMeterMap,
+  timeSignatureLength,
 } from './lib/measureGrid.js';
 
 // Chromatic offsets for converting scientific pitch (C4 = MIDI 60) to MIDI.
@@ -337,6 +345,22 @@ function staggeredAccidentalX(columns, key, y, width, noteCenterX, accOffset) {
 // scroll sat almost ON the first notehead. Mirror of
 // KEY_SIG_TRAILING_PAD on the right side of the prelude.
 const TIME_SIG_PADDING = 51;
+// Mid-piece time-signature change (SPEC-time-signature-changes.md). The
+// glyph's left edge sits TIME_SIG_CHANGE_LEAD past its barline, and
+// TIME_SIG_CHANGE_TRAIL widens the daylight between its ink and the next
+// note's leading barline pad (accidentals live in that pad).
+// COURTESY_TIME_SIG_TAIL is the staff run past a courtesy signature's ink.
+const TIME_SIG_CHANGE_LEAD = 18;
+const TIME_SIG_CHANGE_TRAIL = 16;
+const COURTESY_TIME_SIG_TAIL = 8;
+/** Horizontal room a mid-system time-signature change adds after its barline. */
+function timeSigChangeWidth(ts) {
+  return TIME_SIG_CHANGE_LEAD + createTimeSignature(ts).width + TIME_SIG_CHANGE_TRAIL;
+}
+/** Room a courtesy time signature needs past a system's closing barline. */
+function courtesyTimeSigWidth(ts) {
+  return TIME_SIG_CHANGE_LEAD + createTimeSignature(ts).width + COURTESY_TIME_SIG_TAIL;
+}
 // Padding (px) before and after each barline. The cursor advance lands
 // at the next/previous note's CENTER, but stems sit ~10px to one side of
 // the head (HEAD_TIP_X for stem-up on the right; -HEAD_TIP_X for stem-down
@@ -1447,6 +1471,26 @@ function computeSystemSpringLayout(
     ? lyricBarlineFloors.pre.get(sortedBeats[sortedBeats.length - 1]) || 0
     : 0;
 
+  // Mid-system time-signature changes (SPEC-time-signature-changes.md): the
+  // new signature is drawn right after its barline, so the boundary's
+  // LEADING pad grows by the glyph's width. A fixed (unstretchable) extra,
+  // budgeted like the barline offsets so justification still lands on the
+  // target edge. Keyed by the layout's own boundary beat (float-tolerant).
+  // Empty without change markers — every pad keeps its legacy value.
+  const timeSigExtraByBeat = new Map();
+  if (opts.timeSigChanges && opts.timeSigChanges.length) {
+    for (const { beat, width } of opts.timeSigChanges) {
+      for (const b of preBarlineNatural.keys()) {
+        if (Math.abs(b - beat) < 1e-6) {
+          timeSigExtraByBeat.set(b, width);
+          break;
+        }
+      }
+    }
+  }
+  let timeSigExtraSum = 0;
+  for (const w of timeSigExtraByBeat.values()) timeSigExtraSum += w;
+
   // Build springs. Barline-crossing springs carry the FULL across-bar
   // daylight (pre + post gap) — the (possibly lyric-raised) boundary
   // naturals; the trailing spring's natural is floored at the trailing
@@ -1482,7 +1526,8 @@ function computeSystemSpringLayout(
     perSystemMusicStartX
     + leadingMusicOffset
     + trailingBarlineOffset
-    + interiorBarlineOffset;
+    + interiorBarlineOffset
+    + timeSigExtraSum;
   const stretchableBudget = targetRightX - fixedOffsetSum;
 
   // LAST-SYSTEM STRETCH CAP (Gould "Behind Bars", Systems; LilyPond/Dorico).
@@ -1581,7 +1626,7 @@ function computeSystemSpringLayout(
     // so the released amount is postShare − postPad.
     freedBarlineSlack += Math.max(0, postShare - postPad);
     prePadMap.set(z, prePad);
-    postPadMap.set(z, postPad);
+    postPadMap.set(z, postPad + (timeSigExtraByBeat.get(z) || 0));
   }
 
   const trailingSpringIdx = sortedBeats.length - 2;
@@ -1897,6 +1942,12 @@ export class NotationRenderer {
       );
     }
 
+    // Mid-piece time-signature changes (SPEC-time-signature-changes.md):
+    // validated (on a measure boundary, identical across voices) and folded
+    // into ONE piece-wide meter map. null without change markers, which
+    // keeps every measure computation on the legacy constant grid.
+    const meterMap = buildMeterMap(parsed.voices, pickupBeats);
+
     // Two-voices-per-staff (close score) model. Validates shared-staff
     // constraints (≤2 voices, clef agreement, equal duration) and maps
     // each voice to its staff. With no `staff` keys this is a 1:1 map and
@@ -2116,6 +2167,27 @@ export class NotationRenderer {
     const sharedMeasureLength = sharedTimeSignature
       ? sharedTimeSignature[0] * (4 / sharedTimeSignature[1])
       : null;
+    // The grid every measure computation runs on: the meter map when the
+    // piece changes meter, else the plain shared measure length.
+    const sharedGrid = meterMap || sharedMeasureLength;
+    // Per-system grid (beat 0 = the system's first downbeat): a plain
+    // number when the system sits in one meter, else a rebased map.
+    const systemGridFor = (startMeasure) => (
+      meterMap ? rebaseMeterMap(meterMap, startMeasure) : sharedMeasureLength
+    );
+    // Interior time-signature changes of a system, as spring-layout extras.
+    const systemTimeSigChanges = (systemGrid) => (
+      isMeterMap(systemGrid)
+        ? systemGrid.segments
+          .filter((seg) => seg.startMeasure > 0)
+          .map((seg) => ({ beat: seg.startBeat, width: timeSigChangeWidth(seg.timeSignature) }))
+        : []
+    );
+    // Courtesy signature owed at the end of a system ending at `endMeasure`.
+    const courtesyWidthAfter = (endMeasure) => {
+      const next = meterChangeAtMeasure(meterMap, endMeasure + 1);
+      return next ? courtesyTimeSigWidth(next) : 0;
+    };
 
     // Track per-voice barline X positions for shared barlines
     const voiceBarlineXPositions = new Map();
@@ -2158,6 +2230,16 @@ export class NotationRenderer {
     // natural-width metric (`systemNaturalWidth`) below.
     const measureCount = (() => {
       if (!rhythmVoice || !rhythmVoice.notes) return 0;
+      if (meterMap) {
+        // Meter-map grid: count measures from the longest voice's length.
+        let total = 0;
+        for (const v of parsed.voices) {
+          let b = 0;
+          for (const ev of collectVoiceEvents(v.notes)) b = Math.max(b, ev.endBeat);
+          total = Math.max(total, b);
+        }
+        return meterMapMeasureCount(meterMap, total);
+      }
       let count = 0;
       let beat = 0;
       let measureStartBeat = 0;
@@ -2215,16 +2297,26 @@ export class NotationRenderer {
     // jump here after their own header so notes at the same beat align
     // vertically across staves. The time sig only appears on system 0;
     // later systems keep the same cadence but omit the redundant glyph.
-    const musicStartXForSystem = (systemIndex) => {
+    // With a meter map, a system that OPENS on a change also prints its
+    // (new) time signature in the prelude.
+    const preludeTimeSigFor = (systemIndex, startMeasure, voice) => {
+      if (!meterMap) return systemIndex === 0 ? voice.timeSignature : null;
+      if (systemIndex === 0 || meterChangeAtMeasure(meterMap, startMeasure)) {
+        return meterAtMeasure(meterMap, startMeasure);
+      }
+      return null;
+    };
+    const musicStartXForSystem = (systemIndex, startMeasure = 0) => {
       let startX = STAFF_START_X + CLEF_WIDTH + CLEF_ONLY_EXTRA_PAD;
       for (const voice of parsed.voices) {
         let x = STAFF_START_X + CLEF_WIDTH;
         const keyInfo = getKeySignature(voice.keySignature || 'C');
         const hasKeySig = keyInfo.count > 0;
         if (hasKeySig) x += keySignatureAdvance(keyInfo.count);
-        const hasTimeSig = systemIndex === 0 && voice.timeSignature;
+        const preludeTs = preludeTimeSigFor(systemIndex, startMeasure, voice);
+        const hasTimeSig = preludeTs;
         if (hasTimeSig) {
-          const { width: tsWidth } = createTimeSignature(voice.timeSignature);
+          const { width: tsWidth } = createTimeSignature(preludeTs);
           x += tsWidth + TIME_SIG_PADDING;
         } else if (!hasKeySig) {
           x += CLEF_ONLY_EXTRA_PAD;
@@ -2255,20 +2347,32 @@ export class NotationRenderer {
       let width = naturalWidthCache.get(key);
       if (width !== undefined) return width;
       const slicedNotes = parsed.voices.map((v, vi) => sliceVoiceByMeasure(
-        shiftedVoiceNotes[vi], sharedMeasureLength, startMeasure, endMeasure, pickupBeats
+        shiftedVoiceNotes[vi], sharedGrid, startMeasure, endMeasure, pickupBeats
       ));
-      const sliceVoices = parsed.voices.map((v, vi) => ({ ...v, notes: slicedNotes[vi] }));
-      const startX = musicStartXForSystem(systemIndex);
+      const systemGrid = systemGridFor(startMeasure);
+      const sliceVoices = parsed.voices.map((v, vi) => ({
+        ...v,
+        notes: slicedNotes[vi],
+        ...(meterMap ? { timeSignature: meterAtMeasure(meterMap, startMeasure) } : {}),
+      }));
+      const startX = musicStartXForSystem(systemIndex, startMeasure);
       const { naturalRightX } = computeSystemSpringLayout(
-        sliceVoices, slicedNotes, startX, sharedMeasureLength, null,
+        sliceVoices, slicedNotes, startX, systemGrid, null,
         // Slice-relative grid: only the system containing measure 0 opens
         // with the (short) pickup measure; later systems start on a full-
         // measure boundary, so their slice-relative boundaries are plain
         // multiples of the measure length.
-        { voiceVerseCounts, pickupBeats: startMeasure === 0 ? pickupBeats : 0 }
+        {
+          voiceVerseCounts,
+          pickupBeats: startMeasure === 0 ? pickupBeats : 0,
+          timeSigChanges: systemTimeSigChanges(systemGrid),
+        }
       );
-      naturalWidthCache.set(key, naturalRightX);
-      return naturalRightX;
+      // A system followed by a meter change also carries the courtesy
+      // signature past its closing barline (0 without a meter map).
+      width = naturalRightX + courtesyWidthAfter(endMeasure);
+      naturalWidthCache.set(key, width);
+      return width;
     };
 
     // Single-system fast path: when the whole piece fits the container as
@@ -2324,7 +2428,7 @@ export class NotationRenderer {
 
     // Voice-level slicing prep: shared time-sig drives measure length used
     // by the slicer; voices without their own time sig fall back to this.
-    const sliceMeasureLength = sharedMeasureLength;
+    const sliceGrid = sharedGrid;
 
     let systemYOffset = 0;
     let lastSystemBottomY = totalHeight;
@@ -2364,8 +2468,18 @@ export class NotationRenderer {
         // length (driving the system break). The slicer assigns markers
         // to the next sounding note's measure.
         const slicedVoiceNotes = parsed.voices.map((v, vi) => sliceVoiceByMeasure(
-          shiftedVoiceNotes[vi], sliceMeasureLength, plan.startMeasure, plan.endMeasure, pickupBeats
+          shiftedVoiceNotes[vi], sliceGrid, plan.startMeasure, plan.endMeasure, pickupBeats
         ));
+        // Meter-map grid for this system (plain number when one meter, or
+        // no changes at all), its interior changes, the meter it opens in,
+        // and the courtesy signature owed at its end.
+        const systemGrid = systemGridFor(plan.startMeasure);
+        const timeSigChanges = systemTimeSigChanges(systemGrid);
+        const openingChange = meterChangeAtMeasure(meterMap, plan.startMeasure);
+        const courtesyTimeSignature = meterChangeAtMeasure(meterMap, plan.endMeasure + 1);
+        const courtesyWidth = courtesyWidthAfter(plan.endMeasure);
+        // The width the music (up to the closing barline) may use.
+        const musicWidth = this._width - courtesyWidth;
         // Slice-relative pickup: only the system that starts at measure 0
         // opens with the short pickup measure (see systemNaturalWidth).
         const systemPickupBeats = plan.startMeasure === 0 ? pickupBeats : 0;
@@ -2382,11 +2496,12 @@ export class NotationRenderer {
         const sliceVoices = parsed.voices.map((v, vi) => ({
           ...v,
           notes: slicedVoiceNotes[vi],
+          ...(meterMap ? { timeSignature: meterAtMeasure(meterMap, plan.startMeasure) } : {}),
         }));
 
         // Per-system music start: same musicStartX rule, but recompute
         // since later systems skip the time sig.
-        const perSystemMusicStartX = musicStartXForSystem(si);
+        const perSystemMusicStartX = musicStartXForSystem(si, plan.startMeasure);
 
         // ONE SHARED METRIC. Compute this system's TRUE natural extent via
         // the same helper the breaker used to decide breaks. Because the
@@ -2394,8 +2509,8 @@ export class NotationRenderer {
         // justification can only STRETCH from here — never compress below
         // natural — so the last note always keeps its proportional trailing.
         const naturalLayout = computeSystemSpringLayout(
-          sliceVoices, slicedVoiceNotes, perSystemMusicStartX, sharedMeasureLength, null,
-          { voiceVerseCounts, pickupBeats: systemPickupBeats }
+          sliceVoices, slicedVoiceNotes, perSystemMusicStartX, systemGrid, null,
+          { voiceVerseCounts, pickupBeats: systemPickupBeats, timeSigChanges }
         );
         const naturalRightX = naturalLayout.naturalRightX;
         // RAGGED RENDER edge: the proportional-trailing extent. The breaker
@@ -2446,8 +2561,8 @@ export class NotationRenderer {
         // renders it solo) keeps its full proportional extent as before:
         // clamping it would compress below natural (the cram-bug class).
         const raggedRenderEdge =
-          naturalRightX <= this._width + 1e-6
-            ? Math.min(naturalRenderRightX, this._width)
+          naturalRightX <= musicWidth + 1e-6
+            ? Math.min(naturalRenderRightX, musicWidth)
             : naturalRenderRightX;
         // The right edge the SPRINGS are solved toward (the justify target).
         let springTargetRightX;
@@ -2456,7 +2571,7 @@ export class NotationRenderer {
         // extent when ragged at natural).
         let systemRightX;
         let raggedAtNatural;
-        if (isLast && !soloFinal && naturalRightX < this._width - 1e-6) {
+        if (isLast && !soloFinal && naturalRightX < musicWidth - 1e-6) {
           // The container is wider than natural — the last MULTI-measure system
           // would otherwise justify. Cap it at cappedRightX (springs at 1.5×).
           // A solo-final (single-measure last/only) system is excluded here and
@@ -2469,7 +2584,7 @@ export class NotationRenderer {
           // "Behind Bars" (Spacing) the closing barline sits at the last note's
           // duration-proportional trailing regardless of container width, so a
           // solo final renders RAGGED at naturalRenderRightX.
-          const cappedTarget = Math.min(this._width, cappedRightX);
+          const cappedTarget = Math.min(musicWidth, cappedRightX);
           // Never pull the closing barline IN below naturalRenderRightX (the
           // proportional-trailing ragged extent). For a sparse final whose
           // natural render extent already exceeds cappedRightX — e.g. a solo
@@ -2491,10 +2606,10 @@ export class NotationRenderer {
             systemRightX = raggedRenderEdge;
             raggedAtNatural = true;
           }
-        } else if (!soloFinal && naturalRightX < this._width - 1e-6) {
+        } else if (!soloFinal && naturalRightX < musicWidth - 1e-6) {
           // Interior system with slack: justify fully to the container.
-          springTargetRightX = this._width;
-          systemRightX = this._width;
+          springTargetRightX = musicWidth;
+          systemRightX = musicWidth;
           raggedAtNatural = false;
         } else {
           // No slack (or solo final): ragged at the proportional-trailing
@@ -2515,8 +2630,8 @@ export class NotationRenderer {
         const layout = raggedAtNatural
           ? naturalLayout
           : computeSystemSpringLayout(
-              sliceVoices, slicedVoiceNotes, perSystemMusicStartX, sharedMeasureLength, springTargetRightX,
-              { voiceVerseCounts, pickupBeats: systemPickupBeats }
+              sliceVoices, slicedVoiceNotes, perSystemMusicStartX, systemGrid, springTargetRightX,
+              { voiceVerseCounts, pickupBeats: systemPickupBeats, timeSigChanges }
             );
         const {
           stretchedBeatToX,
@@ -2595,7 +2710,9 @@ export class NotationRenderer {
           }
         }
 
-        if (systemRightX > maxSystemEndX) maxSystemEndX = systemRightX;
+        if (systemRightX + courtesyWidth > maxSystemEndX) {
+          maxSystemEndX = systemRightX + courtesyWidth;
+        }
 
         this._renderSystem({
           voices: sliceVoices,
@@ -2611,7 +2728,7 @@ export class NotationRenderer {
           isLastSystem: isLast,
           systemYOffset,
           systemEndX: systemRightX,
-          renderTimeSignature: isFirst,
+          renderTimeSignature: isFirst || Boolean(openingChange),
           systemContext,
           braceGroups,
           systemIndex: si,
@@ -2623,6 +2740,9 @@ export class NotationRenderer {
           staffModel,
           voiceVerseCounts,
           pickupBeats: systemPickupBeats,
+          meterGrid: isMeterMap(systemGrid) ? systemGrid : null,
+          courtesyTimeSignature,
+          courtesyWidth,
         });
 
         // Advance Y for the next system. Use effectiveVoiceYPositions so
@@ -2775,6 +2895,9 @@ export class NotationRenderer {
     staffModel = null,
     voiceVerseCounts = null,
     pickupBeats = 0,
+    meterGrid = null,
+    courtesyTimeSignature = null,
+    courtesyWidth = 0,
   }) {
     let contentMinY = systemContext.contentMinY;
     let contentMaxY = systemContext.contentMaxY;
@@ -2817,6 +2940,22 @@ export class NotationRenderer {
       const mLen = tsig[0] * (4 / tsig[1]);
       const evs = collectVoiceEvents(shiftedVoiceNotes[voices.indexOf(v)]);
       let cum = 0;
+      if (meterGrid) {
+        // Meter changes inside this system: each measure fills at its own
+        // length on the (system-relative) meter map.
+        let m = 0;
+        let fill = measureFillLength(m, meterGrid);
+        for (const ev of evs) {
+          cum += ev.endBeat - ev.startBeat;
+          while (cum >= fill - 0.001) {
+            set.add(ev.endBeat - (cum - fill));
+            cum -= fill;
+            m += 1;
+            fill = measureFillLength(m, meterGrid);
+          }
+        }
+        return set;
+      }
       // First measure of a pickup system fills at the pickup length (JOB B).
       let fill = pickupBeats > 0 ? pickupBeats : mLen;
       for (const ev of evs) {
@@ -2942,11 +3081,24 @@ export class NotationRenderer {
 
       // Staff lines — stop at the system's right edge (barline x), not
       // the full SVG width. Per-system the right edge is `systemEndX`.
-      const staffLineWidth = systemEndX !== undefined ? systemEndX : this._width;
+      // A courtesy time signature (next system opens in a new meter) sits
+      // past the closing barline; the staff lines run on under it.
+      const staffLineWidth = (systemEndX !== undefined ? systemEndX : this._width)
+        + courtesyWidth;
       if (furnitureGroup) {
         const lines = createStaffLines(staffLineWidth);
         lines.setAttribute('transform', `translate(0, ${STAFF_TOP_OFFSET})`);
         furnitureGroup.appendChild(lines);
+
+        if (courtesyTimeSignature && systemEndX !== undefined) {
+          const { element: courtesyEl, width: cw } = createTimeSignature(courtesyTimeSignature);
+          courtesyEl.setAttribute('class', `${courtesyEl.getAttribute('class')} time-signature-courtesy`);
+          courtesyEl.setAttribute(
+            'transform',
+            `translate(${systemEndX + TIME_SIG_CHANGE_LEAD + cw / 2}, 0)`
+          );
+          furnitureGroup.appendChild(courtesyEl);
+        }
 
         // Clef
         const clefGroup = createClef(clef);
@@ -2984,7 +3136,8 @@ export class NotationRenderer {
       // Beat tracking for bar lines. With a pickup (JOB B) the FIRST
       // measure of the system fills at the pickup length; after its
       // barline flushes, every later measure fills at the full length.
-      const measureLength = timeSignature ? timeSignature[0] * (4 / timeSignature[1]) : null;
+      // `let`: a mid-system time-signature change marker swaps it.
+      let measureLength = timeSignature ? timeSignature[0] * (4 / timeSignature[1]) : null;
       let cumulativeBeats = 0;
       let measureFillTarget =
         pickupBeats > 0 && measureLength ? pickupBeats : measureLength;
@@ -3100,11 +3253,11 @@ export class NotationRenderer {
       const accidentalMemoryFor = (beat) => {
         if (!staffAccStore) {
           return measureAccidentalMemory(
-            beat, measureLength, accidentalState, pickupBeats
+            beat, meterGrid || measureLength, accidentalState, pickupBeats
           );
         }
         const marker = measureLength
-          ? measureIndexAt(beat, measureLength, pickupBeats)
+          ? measureIndexAt(beat, meterGrid || measureLength, pickupBeats)
           : beat;
         let mem = staffAccStore.get(marker);
         if (!mem) {
@@ -3198,6 +3351,30 @@ export class NotationRenderer {
 
         // Detect inline markers (dynamics, hairpins, etc.)
         const markerType = getMarkerType(element);
+        if (markerType === 'timeSignature') {
+          // Mid-piece meter change (SPEC-time-signature-changes.md). It sits
+          // on a barline (validated), so later measures fill at the new
+          // length. At the system's start the prelude already printed it;
+          // mid-system, draw it just right of the barline that precedes it
+          // — the spring layout widened that barline's leading pad by
+          // exactly this glyph's room.
+          const ts = element.timeSignature;
+          measureLength = timeSignatureLength(ts);
+          if (Math.abs(cumulativeBeats) < 0.001) measureFillTarget = measureLength;
+          if (beatPosition > 0 && furnitureGroup && barlineXs.length > 0) {
+            const { element: tsEl, width: tsW } = createTimeSignature(ts);
+            tsEl.setAttribute('class', `${tsEl.getAttribute('class')} time-signature-change`);
+            tsEl.setAttribute('data-change-beat', String(beatPosition));
+            const barX = barlineXs[barlineXs.length - 1];
+            tsEl.setAttribute(
+              'transform',
+              `translate(${barX + TIME_SIG_CHANGE_LEAD + tsW / 2}, 0)`
+            );
+            furnitureGroup.appendChild(tsEl);
+          }
+          // eslint-disable-next-line no-continue
+          continue;
+        }
         if (markerType === 'dynamic') {
           pendingDynamics.push({ dynamic: element.dynamic, noteIndex: i });
           // eslint-disable-next-line no-continue

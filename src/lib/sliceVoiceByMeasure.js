@@ -55,6 +55,7 @@ export const MARKER_KEYS = Object.freeze([
   'barline',
   'ending',
   'navigation',
+  'timeSignature',
   'tempo',
   'tempoChange',
   'expression',
@@ -106,10 +107,14 @@ export function sliceVoiceByMeasure(
     byGrid = new Map();
     measureOfCache.set(voiceNotes, byGrid);
   }
-  const gridKey = `${measureLength}|${pickupBeats}`;
+  const gridKey = isMeterMapLike(measureLength)
+    ? measureLength.key
+    : `${measureLength}|${pickupBeats}`;
   let measureOf = byGrid.get(gridKey);
   if (!measureOf) {
-    measureOf = assignMeasures(voiceNotes, measureLength, pickupBeats);
+    measureOf = isMeterMapLike(measureLength)
+      ? assignMeasuresOnMap(voiceNotes, measureLength)
+      : assignMeasures(voiceNotes, measureLength, pickupBeats);
     byGrid.set(gridKey, measureOf);
   }
 
@@ -122,6 +127,67 @@ export function sliceVoiceByMeasure(
 }
 
 const measureOfCache = new WeakMap();
+
+// Duck-typed (not imported) to keep this module free of a measureGrid.js
+// import cycle: measureGrid imports elementBeats from here.
+function isMeterMapLike(x) {
+  return Boolean(x) && typeof x === 'object' && x.kind === 'meterMap';
+}
+
+/**
+ * Meter-map pass (SPEC-time-signature-changes.md): every sounding element
+ * belongs to the measure its ONSET falls in on the map's grid; markers
+ * attach to the next sounding element's measure. Explicit barline tokens
+ * do not start measures here (the grid is authoritative): a barline that
+ * closes a measure stays with it, one at the very start leads measure 0.
+ */
+function assignMeasuresOnMap(voiceNotes, map) {
+  const measureOf = new Array(voiceNotes.length).fill(-1);
+  let beat = 0;
+  let lastMeasure = 0;
+  let pendingStart = null;
+  const indexAt = (b) => {
+    if (map.pickupBeats && b < map.pickupBeats - 1e-6) return 0;
+    let seg = map.segments[0];
+    for (const s of map.segments) if (s.startBeat <= b + 1e-6) seg = s;
+    return seg.startMeasure + Math.floor((b - seg.startBeat + 1e-6) / seg.measureLength);
+  };
+  const flushPending = (i, m) => {
+    if (pendingStart === null) return;
+    for (let j = pendingStart; j < i; j += 1) {
+      if (measureOf[j] === -1) measureOf[j] = m;
+    }
+    pendingStart = null;
+  };
+  let anySounding = false;
+  for (let i = 0; i < voiceNotes.length; i += 1) {
+    const el = voiceNotes[i];
+    if (!el) continue;
+    if (!Array.isArray(el) && el.barline !== undefined) {
+      // A barline right after sounding content closes that measure; any
+      // markers pending before it go with it.
+      if (anySounding) {
+        flushPending(i, lastMeasure);
+        measureOf[i] = lastMeasure;
+      } else if (pendingStart === null) {
+        pendingStart = i;
+      }
+      continue;
+    }
+    if (isMarker(el)) {
+      if (pendingStart === null) pendingStart = i;
+      continue;
+    }
+    const m = indexAt(beat);
+    measureOf[i] = m;
+    flushPending(i, m);
+    lastMeasure = m;
+    anySounding = true;
+    beat += elementBeats(el);
+  }
+  flushPending(voiceNotes.length, lastMeasure);
+  return measureOf;
+}
 
 /** Range-independent pass: the measure index every element belongs to. */
 function assignMeasures(voiceNotes, measureLength, pickupBeats) {

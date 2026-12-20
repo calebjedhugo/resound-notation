@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Mid-piece time-signature changes** — an inline `{ timeSignature: [b, t] }`
+  marker on a measure boundary changes the meter from that measure on
+  (SPEC-time-signature-changes.md). Barlines, system breaking, slicing,
+  beaming and accidental resets follow a piece-wide meter map
+  (`lib/measureGrid` `buildMeterMap`, `rebaseMeterMap`, `meterAtMeasure`,
+  `meterChangeAtMeasure`, `meterMapMeasureCount`, `isMeterMap`,
+  `isTimeSignatureMarker`, `timeSignatureLength`; the existing grid helpers
+  accept a map). The new signature is drawn after its barline mid-system, or
+  in the prelude of a system that opens on it with a courtesy signature
+  ending the previous system. Misplaced or disagreeing markers throw.
+  `MARKER_KEYS` gains `timeSignature`. Output without markers is unchanged.
+
 - **Double dots** — `dotted: 2` on a note, rest or chord member is a
   double-dotted value (1.75x the written length; `dotted: true` / `1`
   stays one dot, 1.5x). Engraved with two augmentation dots (new

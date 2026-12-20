@@ -34,6 +34,22 @@ renderer.render([
 
 `NotationRenderer` also runs containerless (returns the SVG element) when `container` is omitted.
 
+Changing meter mid-piece: put a `{ timeSignature: [beats, beatType] }` marker
+at the measure boundary where the new meter starts (every voice, same beats).
+The voice-level `timeSignature` is the opening meter. See
+`SPEC-time-signature-changes.md`.
+
+```js
+renderer.render({
+  timeSignature: [5, 4],
+  notes: [
+    { pitch: 'D5', length: '1/1' }, { pitch: 'E5', length: '1/4' },
+    { timeSignature: [6, 4] },
+    { pitch: 'F5', length: '1/1', dotted: true },
+  ],
+});
+```
+
 ## Subpath exports
 
 | Path                                | What it gives you                                             |

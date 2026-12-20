@@ -145,6 +145,7 @@ describe('MARKER_KEYS / isMarker', () => {
       'barline',
       'ending',
       'navigation',
+      'timeSignature',
       'tempo',
       'tempoChange',
       'expression',
