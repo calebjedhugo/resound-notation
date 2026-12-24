@@ -306,7 +306,15 @@ export class ScoreRenderer {
     if (from.e === to.e && !from.g && !to.g) return;
     let up;
     const { e } = from;
-    if (e.forced && !e.alone) up = e.forced === 'up';
+    const crossing = !from.g && !to.g && [e, to.e].some((o) => o.beam && o.beam.cross);
+    if (crossing) {
+      // On a beam between two staves Finale's stored side is not the one it prints: the
+      // slur lies on the notehead side. Ends that face both ways take it above, unless
+      // they are on two staves and the file says below.
+      const twoStaves = e.notes[0].staff !== to.e.notes[0].staff;
+      up = e.stemDown === to.e.stemDown ? e.stemDown : !(twoStaves && mark.side === 'below');
+    } else if (mark.side) up = mark.side === 'above';
+    else if (e.forced && !e.alone) up = e.forced === 'up';
     else {
       // Above unless every stem under it points up.
       const { events } = e.voice;
