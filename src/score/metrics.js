@@ -5,7 +5,7 @@ import {
   CLEF_GLYPHS, REST_GLYPHS, TIME_SIG_DIGITS, FLAG_GLYPHS, BRACE_GLYPH, BRACKET_TOP_GLYPH,
   BRACKET_BOTTOM_GLYPH, OTTAVA_GLYPHS,
 } from '../assets/glyphs.js';
-import { SCORE_GLYPHS } from '../assets/scoreGlyphs.js';
+import { SCORE_GLYPHS, DRAWN_GLYPHS } from '../assets/scoreGlyphs.js';
 
 export const SP = 20;
 export const FU = 0.08; // px per font unit
@@ -31,6 +31,7 @@ export const GLYPHS = {
   ...prefixed('time-', TIME_SIG_DIGITS),
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
+  ...DRAWN_GLYPHS,
 };
 
 /** Ink box of a glyph drawn at the origin, in px, y down. */

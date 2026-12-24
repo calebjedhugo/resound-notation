@@ -66,7 +66,7 @@ export function headFor(note, value) {
   const open = shape !== 'black';
   switch (note.head) {
     case 'x': case 'cross': return { glyph: { black: 'noteheadX', half: 'noteheadXHalf' }[shape] || 'noteheadXWhole' };
-    case 'circle-x': return { glyph: { black: 'noteheadCircleX', half: 'noteheadCircleXHalf' }[shape] || 'noteheadCircleXWhole' };
+    case 'circle-x': return { glyph: 'noteheadCircleX', round: true };
     case 'diamond': case 'triangle': return { glyph: open ? 'noteheadDiamondWhite' : 'noteheadDiamondBlack' };
     case 'slash': return { glyph: 'noteheadSlashHorizontalEnds' };
     case 'none': return { glyph: 'noteheadBlack', invisible: true };
@@ -100,7 +100,7 @@ function placeHeads(entry, notes, scale = 1) {
       displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
       prev = n.pos;
       return {
-        note: n, shape: headShape(n, entry.value), ...h, w, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
+        note: n, shape: headShape(n, entry.value), ...h, w, r: h.round ? w / 2 : 10, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
       };
     });
   };
@@ -168,7 +168,7 @@ function headInk(entry, scale, flagged, dx = 0) {
     const { staff, pos } = h.note;
     const x = dx + h.dx;
     const over = Math.abs(pos) >= 6 && staff.lines === 5 ? 7 * scale : 0;
-    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - 10 * scale, y1: h.y + 10 * scale });
+    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - (h.round ? h.r : 10 * scale), y1: h.y + (h.round ? h.r : 10 * scale) });
     if (flagged && !entry.stemDown) ink.push({ staff, x0: x, x1: dx + (HEAD_W + 21) * scale, y0: h.y - 70 * scale, y1: h.y - 5 * scale });
     const a = h.accidental;
     if (a) {
@@ -219,6 +219,8 @@ function layoutStack(entries) {
   sounding.forEach((e) => {
     e.scale = e.cue ? 0.75 : 1;
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
+    // What the stem and the marks line up with: an ordinary head, or a round one.
+    e.headW = Math.max(HEAD_W * e.scale, ...e.heads.filter((h) => h.round).map((h) => h.w));
     e.dx = 0;
   });
   // Two voices on one beat: share a unison head, else step the stem-down one aside.
@@ -275,7 +277,7 @@ function layoutStack(entries) {
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
     const flag = e.value.flags && !e.beam && !e.stemDown && e.value.stem && e.el.stem !== 'none';
-    e.dotX = Math.max(right - e.dx, flag ? (HEAD_W + FLAG_W) * e.scale : 0) + 7;
+    e.dotX = Math.max(right - e.dx, flag ? e.headW + FLAG_W * e.scale : 0) + 7;
     e.dotsAt = byStaff(e.heads, (h) => h.note).flatMap((part) => {
       const taken = new Set();
       return [...part].sort((a, b) => b.note.pos - a.note.pos).map((h) => {
@@ -297,7 +299,7 @@ function layoutStack(entries) {
     }
   }
   for (const e of sounding) {
-    if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
+    if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : Math.max(HEAD_W, e.headW)) + 22 * e.scale);
     const tied = e.notes.filter((n) => n.tie === 'start' || n.tie === 'continue' || n.src.letRing);
     // Beside its note goes a tie on the stem's side, within a chord, or to nothing.
     const beside = tied.some((n) => n.src.letRing) || e.heads.length > 1 || (Boolean(e.forced) && !e.alone);

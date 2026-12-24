@@ -1,0 +1,55 @@
+import { ScoreRenderer } from '../ScoreRenderer.js';
+import { box } from '../metrics.js';
+
+const SP = 20;
+const num = (tag, name) => Number(new RegExp(` ${name}="([-\\d.]+)"`).exec(tag)[1]);
+
+function draw(note, width = 600) {
+  const notes = [{ notehead: 'circle-x', ...note }, { length: '1/2' }];
+  const song = { timeSignature: [4, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: note.length === '1/1' ? notes.slice(0, 1) : notes }] };
+  const { body } = new ScoreRenderer({ scale: 1 }).setSong(song).layout(width);
+  const all = (re) => [...body.matchAll(re)].map((m) => m[0]);
+  const [head] = all(/<use [^>]*class="note-head"[^>]*>/g);
+  const name = /#rs-([^"]+)"/.exec(head)[1];
+  const b = box(name);
+  const [x, y] = [num(head, 'x'), num(head, 'y')];
+  return {
+    all, name, x0: x + b.x0, x1: x + b.x1, y, top: y + b.y0, bottom: y + b.y1,
+  };
+}
+
+test.each(['1/8', '1/4', '1/2', '1/1'])('a circled x of %s is 1.5 spaces wide and high, centred on its line', (length) => {
+  const h = draw({ pitch: 'B4', length });
+  expect((h.x1 - h.x0) / SP).toBeCloseTo(1.5, 1);
+  expect((h.bottom - h.top) / SP).toBeCloseTo(1.5, 1);
+  expect((h.top + h.bottom) / 2).toBeCloseTo(40);
+});
+
+test('halves and wholes share one drawing', () => {
+  expect(draw({ pitch: 'B4', length: '1/2' }).name).toBe(draw({ pitch: 'B4', length: '1/1' }).name);
+});
+
+test.each([['up', 'E4'], ['down', 'F5']])('the stem %s stands on the edge of the circle', (stem, pitch) => {
+  const h = draw({ pitch, length: '1/2', stem });
+  const x = num(h.all(/<line [^>]*class="note-stem"[^>]*>/g)[0], 'x1');
+  expect(Math.abs(x - (stem === 'up' ? h.x1 : h.x0))).toBeLessThan(0.1 * SP);
+});
+
+test('marks are centred on the circle and stand clear of it', () => {
+  for (const length of ['1/2', '1/1']) {
+    const h = draw({ pitch: 'F5', length, articulation: 'accent' });
+    const [accent] = h.all(/<use href="#rs-accentAbove"[^>]*>/g);
+    const b = box('accentAbove');
+    expect(num(accent, 'x') + (b.x0 + b.x1) / 2).toBeCloseTo((h.x0 + h.x1) / 2, 0);
+    expect(num(accent, 'y') + b.y1).toBeLessThan(h.top);
+  }
+});
+
+test('a dot stands right of the circle, and a tie outside it', () => {
+  const h = draw({ pitch: 'E4', length: '1/2', dotted: true });
+  const [dot] = h.all(/<use [^>]*augmentation-dot[^>]*>/g);
+  expect(num(dot, 'x')).toBeGreaterThan(h.x1 + 3);
+  const t = draw({ pitch: 'E4', length: '1/2', letRing: true });
+  const [, y] = /class="tie" d="M[-\d.]+ ([-\d.]+)/.exec(t.all(/<path class="tie"[^>]*>/g)[0]);
+  expect(Number(y)).toBeGreaterThan(t.bottom + 2);
+});

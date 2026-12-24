@@ -32,6 +32,9 @@ const BREAK_BEFORE = SP; // and how far before the first note the rest of it sta
 const BREAK_CLEAR = 0.4 * SP; // from its end to the barline
 const GRACE_BEAM = 0.6; // size of the beams of grace notes
 const GRACE_STEM = 1.7;
+// The slash of a grace note: its ends left and right of the stem, its rise, and where the
+// right one lies: so far before the tip of a stem with a flag, or so far past a beam.
+const SLASH = { left: 0.26 * SP, right: 0.9 * SP, rise: 0.75 * SP, flag: 0.45 * SP, past: 0.15 * SP, thick: 1.4 };
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
 // The line that dynamics and hairpins of one staff share.
@@ -425,8 +428,8 @@ export class SystemDrawer {
       e.tieBelow = false;
       const parts = [];
       this.drawHeads(s, parts, e, x);
-      e.stemX = e.stemDown ? x + STEM / 2 : x + HEAD_W * e.scale - STEM / 2 - 0.6;
-      if (e.heads.some((h) => h.shape === 'half') && !e.stemDown) e.stemX -= 0.6;
+      const inset = e.heads.some((h) => h.round) ? 0 : e.heads.some((h) => h.shape === 'half') ? 1.2 : 0.6;
+      e.stemX = e.stemDown ? x + STEM / 2 : x + e.headW - STEM / 2 - inset;
       if (!e.beam) this.drawStem(s, parts, e);
       this.drawGraces(s, parts, e, b);
       for (const roll of e.rolls || []) this.drawArpeggio(s, parts, roll);
@@ -536,8 +539,8 @@ export class SystemDrawer {
         for (let p = edge; p <= pos; p += 2) this.ledger(ledger, target, p, hx, h.w);
         for (let p = -edge; p >= pos; p -= 2) this.ledger(ledger, target, p, hx, h.w);
       }
-      if (target) this.onStaff(target.index, piece.join(''), hx - 4, hx + h.w + 4, h.y - 10, h.y + 10);
-      else { parts.push(...piece); s.sky.add(hx, hx + h.w, h.y - 10, h.y + 10); }
+      if (target) this.onStaff(target.index, piece.join(''), hx - 4, hx + h.w + 4, h.y - h.r, h.y + h.r);
+      else { parts.push(...piece); s.sky.add(hx, hx + h.w, h.y - h.r, h.y + h.r); }
     }
     for (const [key, [a, b]] of ledger) {
       const [si, p] = key.split('|');
@@ -554,9 +557,9 @@ export class SystemDrawer {
       });
     }
     const own = e.heads.filter((h) => h.note.staff === e.staff);
-    const ys = (own.length ? own : e.heads).map((h) => h.y);
-    e.top = Math.min(...ys) - 10;
-    e.bottom = Math.max(...ys) + 10;
+    const near = own.length ? own : e.heads;
+    e.top = Math.min(...near.map((h) => h.y - h.r));
+    e.bottom = Math.max(...near.map((h) => h.y + h.r));
   }
 
   /** Parentheses round a head; `x` is the left edge of its column. */
@@ -683,20 +686,34 @@ export class SystemDrawer {
         g.tip = tip;
         if (g.src.stem === 'none') return;
         parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, GRACE_STEM));
-        s.sky.add(sx - 1, sx + (!beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
+        const slashed = !beamed && g.value.flags > 0 && g.type === 'acciaccatura';
+        s.sky.add(sx - 1, sx + (slashed ? SLASH.right : !beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
           parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - 0.8, tip, GRACE));
-          if (g.type === 'acciaccatura') parts.push(line(sx - 9, tip - dir * 12, sx + 14, tip - dir * 30, 1.8));
+          if (slashed) parts.push(this.graceSlash(sx, tip - dir * (SLASH.flag + SLASH.rise), tip - dir * SLASH.flag));
         }
       });
       if (beamed) {
         const xs = list.map((g) => g.stemX);
         const yAt = (x) => a + ((z - a) * (x - xs[0])) / (xs[xs.length - 1] - xs[0]);
         parts.push(this.beamStrokes(list, xs, yAt, dir, { small: GRACE_BEAM, stem: GRACE_STEM }));
-        if (list[0].type === 'acciaccatura') parts.push(line(list[0].stemX - 9, a - dir * 16, list[0].stemX + 14, a + dir * 5, 1.8));
+        if (list[0].type === 'acciaccatura') {
+          const from = a - dir * (SLASH.rise - SLASH.past + (list[0].value.flags - 1) * (BEAM + BEAM_GAP) * GRACE_BEAM);
+          const to = (dir > 0 ? Math.max : Math.min)(a, yAt(xs[0] + SLASH.right)) + dir * SLASH.past;
+          parts.push(this.graceSlash(xs[0], from, to));
+          s.sky.add(xs[0] - 1, xs[0] + SLASH.right, Math.min(from, to), Math.max(from, to));
+        }
       }
       if (s !== home) s.late.push(parts.join(''));
     }
+  }
+
+  /**
+   * The slash through a grace's stem and its flag or beam. Going right it leaves the
+   * heads: it rises on a stem up and falls on a stem down.
+   */
+  graceSlash(stemX, from, to) {
+    return line(stemX - SLASH.left, from, stemX + SLASH.right, to, SLASH.thick, ' class="grace-slash"');
   }
 
   /** The wave left of a rolled chord, half a space past its outer notes. */
@@ -1165,7 +1182,8 @@ export class SystemDrawer {
       const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
       // Beside a harmonic's diamond too.
       const inner = within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
-      const ya = y + d * (inner ? 5 : 15.6) * src.scale;
+      const own = src.heads.find((h) => h.note === note);
+      const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * src.scale;
       let xa = a ? this.tieEnd(t.from, t.note, up, inner, true) : 0;
       let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
       if (!t.to) xz = this.ringEnd(t.from, note.staff, xa);
@@ -1324,7 +1342,7 @@ export class SystemDrawer {
       const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
       const split = near.length && near.length < e.heads.length;
-      const cx = harmonic ? harmonic.cx : e.x + (HEAD_W * e.scale) / 2;
+      const cx = harmonic ? harmonic.cx : e.x + e.headW / 2;
       const dir = above ? -1 : 1;
       const mx = stemSide && !lifted && !harmonic ? e.stemX : cx;
       let y = above ? e.top : e.bottom;
@@ -1451,7 +1469,7 @@ export class SystemDrawer {
       const y = d * Math.max(d * head + SLUR_GAP, Math.min(d * head + 41, d * e.stemTip - 18));
       return { x: e.stemX + (isStart ? 12 : up ? -9 : -13), y, beside: true };
     }
-    return { x: e.x + (HEAD_W * e.scale) / 2, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
+    return { x: e.x + e.headW / 2, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
   }
 
   /** The stack with an accent under which a slur ends on this note. */
@@ -1550,7 +1568,7 @@ export class SystemDrawer {
 
   /** Ends of a slur from a grace note to the note it leads to: from head to head, or from the stem tip above. */
   graceAnchors(A, Z, { e: from, g }, { e }, up) {
-    const mid = e.x + (HEAD_W * e.scale) / 2;
+    const mid = e.x + e.headW / 2;
     if (up) {
       Object.assign(Z, { x: mid, y: this.offLine(this.noteEdge(e, up) - SLUR_GAP, up), beside: false, stack: this.stackAt(e, up) });
       if (g.tip === undefined || g.stemDown) return;
@@ -1590,7 +1608,7 @@ export class SystemDrawer {
       for (const h of e.heads) {
         if (only && h.note.staff !== only.staff) continue; // eslint-disable-line no-continue
         const y = top(h.note.staff) + h.y;
-        ink.add(e.x + h.dx, e.x + h.dx + HEAD_W, y - 10, y + 10);
+        ink.add(e.x + h.dx, e.x + h.dx + e.headW, y - h.r, y + h.r);
         if (h.accidental && (e.at > q.from.e.at + EPS || lead)) signInk(h.accidental.glyph, e.x + h.accidental.dx, y, e.scale).forEach((b) => ink.add(...b));
       }
       const foot = e.heads.find((h) => !only || h.note.staff === only.staff);
@@ -1619,7 +1637,7 @@ export class SystemDrawer {
     for (const e of this.staffEntries(s)) {
       if (!voices.includes(e.voice) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
       const under = own(e); // the slur ends under its marks
-      if (e.top !== undefined && !e.crossStaff) ink.add(e.x, e.x + (e.rest ? 20 : HEAD_W * e.scale), under && up ? under.edge : e.top, under && !up ? under.edge : e.bottom);
+      if (e.top !== undefined && !e.crossStaff) ink.add(e.x, e.x + (e.rest ? 20 : e.headW), under && up ? under.edge : e.top, under && !up ? under.edge : e.bottom);
       for (const h of e.heads || []) if (h.accidental) signs.push(e.x + h.accidental.dx);
       for (const g of e.graces) {
         if (g.absX === undefined) continue; // eslint-disable-line no-continue
@@ -1846,7 +1864,7 @@ export class SystemDrawer {
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
     const held = new Set();
     for (const e of all) {
-      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : (HEAD_W * e.scale) / 2);
+      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : e.headW / 2);
       const below = e.forced === 'down' && !e.alone;
       const put = (name, above = !below) => this.putOrnament(s, name, cx, above);
       for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
@@ -1862,7 +1880,7 @@ export class SystemDrawer {
     // Trills go over fermatas. The sign and its line stand level, clear of all that is under either.
     const lines = this.spanners.trills.get(s.staff) || [];
     for (const e of entries) if (e.ornaments.includes('trill')) {
-      const cx = e.harmonic ? e.harmonic.cx : e.x + (HEAD_W * e.scale) / 2;
+      const cx = e.harmonic ? e.harmonic.cx : e.x + e.headW / 2;
       const x0 = cx + (box(TRILL).x1 - box(TRILL).x0) / 2 + 4;
       const line_ = lines.find((t) => t.from === e);
       const x1 = line_ ? this.trillLine(all, line_, x0) : null;
