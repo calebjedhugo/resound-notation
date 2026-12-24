@@ -15,10 +15,12 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 | `voices[]` | as before, plus the fields below |
 | `staffGroups[]` | `{ type: 'brace' \| 'bracket' \| 'square' \| 'none', barlines, voiceIds, name?, abbreviation? }`, nestable |
 | `timeDisplay: 'large'` | one double-size meter per bracketed family |
+| `lyricSize` | type size of the lyrics in staff spaces, 2 without it |
+| `measureNumbers: 'above' \| 'below'` | a number for every bar, outside the system; without it, one at every line start |
 
 `measures[i]`: `{ beats, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative.
 
-Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`. Pitches are written pitches.
+Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`, `extraStaff` (a staff printed only in systems where it has notes, rests or words). Pitches are written pitches.
 
 ## Notes
 

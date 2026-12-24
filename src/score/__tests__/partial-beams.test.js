@@ -3,6 +3,7 @@ import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
 
 const SP = 20;
+const HALF_STEM = 1.46;
 const WIDTHS = [320, 375, 1000];
 const voice = (notes, extra = {}) => ({ clef: 'treble', keySignature: 'C', notes, ...extra });
 const song = (notes, timeSignature = [2, 4]) => ({ timeSignature, voices: [voice(notes)] });
@@ -24,8 +25,8 @@ const draw = (score, width = 1000, options = {}) => {
 };
 /** The short strokes: at which stem they hang, and on which side. */
 const hooks = ({ strokes, stems }) => strokes.filter((s) => s.length < 1.3 * SP).map((s) => {
-  const right = stems.findIndex((x) => Math.abs(x + 1.2 - s.x1) < 0.1);
-  return right >= 0 ? [right, 'backward'] : [stems.findIndex((x) => Math.abs(x - 1.2 - s.x0) < 0.1), 'forward'];
+  const right = stems.findIndex((x) => Math.abs(x + HALF_STEM - s.x1) < 0.1);
+  return right >= 0 ? [right, 'backward'] : [stems.findIndex((x) => Math.abs(x - HALF_STEM - s.x0) < 0.1), 'forward'];
 });
 
 const note = (type, dur, beams, extra = '', pitch = 'E') => `<note>${extra}<pitch><step>${pitch}</step><octave>4</octave></pitch>${dur ? `<duration>${dur}</duration>` : ''}<voice>1</voice><type>${type}</type>${beams.map((t, i) => `<beam number="${i + 1}">${t}</beam>`).join('')}</note>`;
@@ -99,11 +100,11 @@ describe('a beam that a line break divides', () => {
       expect(past).toBeGreaterThanOrEqual(SP);
       expect(past).toBeLessThanOrEqual(3.1 * SP);
       expect(one.strokes[0].x1).toBeLessThan(barline(one.system) - 0.3 * SP);
-      expect(one.strokes[0].x0).toBeCloseTo(from - 1.2, 1);
+      expect(one.strokes[0].x0).toBeCloseTo(from - HALF_STEM, 1);
       const before = two.stems[0] - two.strokes[0].x0;
       expect(before).toBeGreaterThanOrEqual(SP);
       expect(before).toBeLessThanOrEqual(2.2 * SP);
-      expect(two.strokes[0].x1).toBeCloseTo(two.stems[1] + 1.2, 1);
+      expect(two.strokes[0].x1).toBeCloseTo(two.stems[1] + HALF_STEM, 1);
     }
   });
 
@@ -139,7 +140,7 @@ describe('a beam that a line break divides', () => {
       expect(stems).toHaveLength(2);
       const reach = [Math.min(...stems) - strokes[0].x0, strokes[0].x1 - Math.max(...stems)];
       expect(Math.max(...reach)).toBeGreaterThanOrEqual(SP);
-      expect(Math.min(...reach)).toBeCloseTo(1.2, 1);
+      expect(Math.min(...reach)).toBeCloseTo(HALF_STEM, 1);
     }
   });
 });

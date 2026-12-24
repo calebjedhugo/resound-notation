@@ -41,7 +41,7 @@ describe('two half notes in tremolo', () => {
       expect(Math.sign(s.tip - s.from)).toBe(Math.sign(t.tip - t.from));
       for (const k of bars) {
         expect(rise(k)).toBeLessThan(0.52); // with half a stem on either side
-        expect([k.x0, k.x1].map(Math.round)).toEqual([Math.round(s.x - 1.2), Math.round(t.x + 1.2)]);
+        expect([k.x0, k.x1].map(Math.round)).toEqual([Math.round(s.x - 1.46), Math.round(t.x + 1.46)]);
         heads.forEach((h) => expect(h.x1 < k.x0 + 2.5 || h.x0 > k.x1 - 2.5 || h.y1 < k.top || h.y0 > k.bottom).toBe(true));
       }
       const tops = bars.map((k) => k.top).sort((p, q) => p - q);
@@ -71,7 +71,7 @@ describe('two shorter notes in tremolo', () => {
     const [{ bars, beams, flags, stems: [s, t] }] = draw(treble([...pair('A4', 'E5', '1/8', { stem: 'down' }, 2), hidden('1/2'), hidden('1/4')]));
     expect(flags).toBe(0);
     expect(beams).toHaveLength(1);
-    expect(beams[0].x1 - beams[0].x0).toBeCloseTo(t.x - s.x + 2.4, 0);
+    expect(beams[0].x1 - beams[0].x0).toBeCloseTo(t.x - s.x + 2.92, 0);
     expect(bars).toHaveLength(2);
     bars.forEach((k) => { expect(k.x0 - s.x).toBeGreaterThan(9.9); expect(t.x - k.x1).toBeGreaterThan(9.9); expect(k.bottom).toBeLessThan(beams[0].bottom); });
   });
@@ -81,7 +81,7 @@ describe('two shorter notes in tremolo', () => {
     const [{ beams, stems }] = draw(treble([plain, plain, plain, ...pair('A4', 'C5', '1/8', {}, 2), plain, plain, plain]));
     const own = beams.filter((k) => k.x0 > stems[3].x - 3 && k.x1 < stems[4].x + 3);
     expect(own).toHaveLength(1);
-    expect(own[0].x1 - own[0].x0).toBeCloseTo(stems[4].x - stems[3].x + 2.4, 0);
+    expect(own[0].x1 - own[0].x0).toBeCloseTo(stems[4].x - stems[3].x + 2.92, 0);
   });
 });
 

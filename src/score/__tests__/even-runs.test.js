@@ -59,7 +59,7 @@ describe('a bar too full for its line', () => {
     const { systems, body } = score.layout(width);
     const xs = [...new Set([...body.matchAll(/<use href="#rs-noteheadBlack" x="([\d.-]+)"/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
     const lines = [...body.matchAll(/<line x1="([\d.-]+)" y1="100" x2="([\d.-]+)" y2="100"/g)].map((m) => [Number(m[1]), Number(m[2])]);
-    return { scale: systems[0].scale, gaps: xs.slice(1).map((x, i) => x - xs[i]), lines, needed: score.needed, xs };
+    return { scale: systems[0].scale, gaps: xs.slice(1).map((x, i) => x - xs[i]), lines, needed: score.barNeeds(0), xs };
   };
 
   test('shortens its ledger lines before its staff gets smaller, and keeps the white between them', () => {

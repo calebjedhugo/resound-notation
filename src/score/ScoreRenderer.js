@@ -4,15 +4,21 @@
  * returns SVG text; `render()` puts it in a container and follows its width.
  */
 import { buildModel } from './model.js';
+import { layoutLyrics } from './lyrics.js';
 import {
   measureBar, sizeEmptyBars, breakSystems, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
 } from './drawSystem.js';
+import {
+  placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
+} from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
 const EPS = 1e-4;
+const FACE_SLACK = 1.09; // the face that shows the names may run wider than Times
+const NAMES_SHARE = 0.25; // of a line's width, the most that full names may take
 export const FONT_STACK = "'Times New Roman', Times, 'Liberation Serif', serif";
 // 1.75 mm to a staff space at 96 dpi, as in NotationRenderer.
 const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
@@ -33,9 +39,13 @@ export class ScoreRenderer {
    * @param {number[]} [options.lineBreaks] - start a line at exactly these bars
    *   (0-based) instead of reflowing; a line that does not fit is shrunk
    * @param {number} [options.staffGap=120] - least space between the staves of two
-   *   players, in units of 1/20 staff space; marks between them may open it farther
+   *   players, in units of 1/20 staff space; marks between them may open it farther,
+   *   and beside a bracketed family it is three staff spaces more
    * @param {number} [options.braceGap=88] - the same between the staves of one instrument, at least 160 where a beam joins them
-   * @param {boolean} [options.measureNumbers=true]
+   * @param {number} [options.pixelRatio] - device pixels to a CSS px, the window's by
+   *   default (1 without a window): no line gets thinner than the screen can show
+   * @param {boolean} [options.measureNumbers=true] - at every line start, or at every
+   *   bar if the song's own `measureNumbers` says so
    * @param {boolean} [options.title=true] - print title and composer
    */
   constructor(options = {}) {
@@ -49,13 +59,14 @@ export class ScoreRenderer {
     this.song = song;
     this.model = buildModel(song);
     gatherRests(this.model, this.options.multiMeasureRests);
+    layoutLyrics(this.model);
     this.pairGlisses();
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
-    const depth = this.model.groups.filter((g) => g.type !== 'none').length ? 1 : 0;
-    const nested = this.model.groups.some((g) => this.model.groups.some((h) => h !== g && g.type !== 'none' && h.type !== 'none' && g.voiceIds.length < h.voiceIds.length && g.voiceIds.every((v) => h.voiceIds.includes(v))));
-    this.bracketWidth = depth ? (nested ? 46 : 28) : 0;
+    this.bracketWidth = placeSigns(this.model.groups, this.model.staves).width;
+    // Heavy brackets have one shape throughout: short hooks where none of them joins staves.
+    this.shortBrackets = !groupSpans(this.model.groups, this.model.staves).some(({ g, a, z }) => g.type === 'bracket' && a < z);
     this.cache = new Map();
     return this;
   }
@@ -65,7 +76,8 @@ export class ScoreRenderer {
   // are; before that every staff counts, so that no line gets too full.
 
   clefColumn(bi, staves = this.model.staves) {
-    return SIG_GAP + Math.max(...staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
+    const widest = Math.max(0, ...staves.map((s) => (s.bars[bi].clefless ? 0 : clefWidth(s.bars[bi].clef) * s.size)));
+    return widest && SIG_GAP + widest;
   }
 
   keyColumn(bi, staves = this.model.staves) {
@@ -80,10 +92,15 @@ export class ScoreRenderer {
   /** Notes stand closer to a bare clef than to a key or time signature. */
   bareClef(bi, staves) { return !this.keyColumn(bi, staves) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
 
+  /** What a staff or group is called on the first line, where a narrow window may shorten it, and on the others. */
+  nameOf({ name, abbreviation }, first) {
+    return first && !(this.shortNames && name && abbreviation) ? name : abbreviation;
+  }
+
   nameWidth(first) {
-    const field = first ? 'name' : 'abbreviation';
-    const names = [...this.model.staves, ...this.model.groups].map((s) => s[field]).filter(Boolean);
-    return this.bracketWidth + (names.length ? 1.04 * Math.max(...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, 32) * 1.05)) + 12 : 0);
+    const names = [...this.model.staves, ...this.model.groups].map((s) => this.nameOf(s, first)).filter(Boolean);
+    const widest = Math.max(0, ...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, LABEL_SIZE)));
+    return this.bracketWidth + (widest && widest * FACE_SLACK + LABEL_GAP);
   }
 
   // ---- spanners ------------------------------------------------------------
@@ -445,6 +462,14 @@ export class ScoreRenderer {
 
   // ---- layout ----------------------------------------------------------------
 
+  /** The least width of a line that holds only this bar. */
+  barNeeds(i) {
+    const s = this.sizes[i];
+    const next = this.sizes[i + 1];
+    const courtesy = next ? signatureWidth(next.keyW, next.timeW) : 0;
+    return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy + 8;
+  }
+
   /**
    * @param {number} cssWidth
    * @returns {{ width:number, height:number, viewBox:string, body:string, systems:Array }}
@@ -454,20 +479,18 @@ export class ScoreRenderer {
     // A bar wider than the window, its columns as close as they can stand, makes
     // the whole score a little smaller; past that, only the line that holds it
     // shrinks (see layoutAt).
-    if (this.needed === undefined) {
-      this.needed = Math.max(...this.sizes.map((s, i) => {
-        const next = this.sizes[i + 1];
-        const courtesy = next ? signatureWidth(next.keyW, next.timeW) : 0;
-        return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy;
-      })) + 8;
-    }
-    const fit = Math.min(k, Math.max(this.options.minScale * k, cssWidth / this.needed));
+    if (this.needed === undefined) this.needed = Math.max(0, ...this.sizes.slice(1).map((_, i) => this.barNeeds(i + 1)));
+    // Before that, the names on the first line are shortened; also where they would take much of a narrow line.
+    this.shortNames = false;
+    this.shortNames = this.barNeeds(0) > cssWidth / k || this.nameWidth(true) > (cssWidth / k) * NAMES_SHARE;
+    const fit = Math.min(k, Math.max(this.options.minScale * k, cssWidth / Math.max(this.needed, this.barNeeds(0))));
     return this.layoutAt(cssWidth / fit, fit);
   }
 
   layoutAt(units, k) {
     const width = Math.max(300, units);
     this.used = new Set();
+    this.pixels = k * (this.options.pixelRatio || globalThis.devicePixelRatio || 1);
     const usable = width - 4;
     const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i) => usable - this.preludeWidth(i) - this.nameWidth(i === 0));
     let y = 0;

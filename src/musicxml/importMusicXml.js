@@ -421,6 +421,7 @@ function takeBuzzRolls(m) {
 function readPart(partEl, partId, report, grid, distances) {
   let divisions = 1;
   let staffCount = 1;
+  let symbol; // the sign at the left of the part's own staves
   let transpose = null;
   let spread = new Map(distances);
   const measures = partEl.children.filter((c) => c.name === 'measure').map((mEl, mi) => {
@@ -455,6 +456,8 @@ function readPart(partEl, partId, report, grid, distances) {
       if (el.name === 'attributes') {
         if (child(el, 'divisions')) divisions = num(childText(el, 'divisions'), 1);
         if (child(el, 'staves')) staffCount = Math.max(staffCount, num(childText(el, 'staves'), 1));
+        const sign = child(el, 'part-symbol');
+        if (sign && !symbol) symbol = { type: sign.text.trim(), top: num(sign.attrs['top-staff'], 1), bottom: num(sign.attrs['bottom-staff'], Infinity) };
         for (const a of el.children) {
           const staff = a.attrs.number ? num(a.attrs.number) : null;
           if (a.name === 'clef') {
@@ -617,7 +620,9 @@ function readPart(partEl, partId, report, grid, distances) {
     g.contentBeats = Math.max(g.contentBeats || 0, furthest);
     return m;
   });
-  return { measures, staffCount, transpose };
+  return {
+    measures, staffCount, transpose, symbol: symbol || { type: staffCount > 1 ? 'brace' : 'none', top: 1, bottom: Infinity },
+  };
 }
 
 const beamMark = (e) => {
@@ -753,6 +758,48 @@ function joinTrillAccidentals(m) {
   });
 }
 
+/** A staff without lines from first bar to last and without a visible note, there to make room. */
+const isSpacer = (part) => part.staffCount === 1 && ((part.measures[0] || {}).staffLines || []).length > 0
+  && part.measures.every((m) => (m.staffLines || []).every((l) => l.lines === 0)
+    && [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => n.hidden || (!n.pitch && !n.unpitched)))));
+
+/**
+ * One player cannot have two hairpins at once. Of a pair on a staff with one
+ * voice, the one above belongs to the player over it, if that one plays there
+ * without a hairpin: Finale tied it to the staff it was nearer to.
+ */
+function returnHairpins(parts, measures) {
+  const starts = [];
+  measures.reduce((at, m, mi) => { starts[mi] = at; return at + m.beats; }, 0);
+  const hairpins = parts.map((part) => {
+    const open = new Map();
+    const pairs = [];
+    part.measures.forEach((m, mi) => m.markers.filter((k) => k.element.hairpin).sort((p, q) => p.beat - q.beat).forEach((mark) => {
+      const { id, start } = mark.element;
+      const end = { mark, mi, at: starts[mi] + mark.beat };
+      if (start) open.set(id, end);
+      else if (open.has(id)) { pairs.push({ from: open.get(id), to: end }); open.delete(id); }
+    }));
+    return pairs;
+  });
+  const together = (h) => (o) => o !== h && o.from.at < h.to.at - EPS && h.from.at < o.to.at - EPS;
+  const playing = (part, { from, to }) => part.measures.slice(from.mi, to.mi + 1).map((m, i) => [...m.voices.values()]
+    .filter((list) => list.some((e) => e.notes.some((n) => (n.pitch || n.unpitched) && !n.hidden) && starts[from.mi + i] + e.beat < to.at - EPS && starts[from.mi + i] + e.beat + e.dur > from.at + EPS)).length);
+  parts.forEach((part, i) => {
+    const up = parts[i - 1];
+    if (!up || part.staffCount > 1 || up.staffCount > 1) return;
+    for (const h of hairpins[i].filter(({ from }) => from.mark.element.placement === 'above')) {
+      const strays = hairpins[i].some((o) => together(h)(o) && o.from.mark.element.placement !== 'above') && !hairpins[i - 1].some(together(h))
+        && playing(part, h).every((n) => n < 2) && playing(up, h).some((n) => n > 0);
+      if (!strays) continue; // eslint-disable-line no-continue
+      for (const { mark, mi } of [h.from, h.to]) {
+        part.measures[mi].markers = part.measures[mi].markers.filter((k) => k !== mark);
+        up.measures[mi].markers.push({ ...mark, element: { ...mark.element, id: `${mark.element.id}-${part.id}`, placement: 'below' } });
+      }
+    }
+  });
+}
+
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
 function withMarkers(items, markers) {
   const pending = [...markers].sort((a, b) => a.beat - b.beat);
@@ -792,10 +839,47 @@ function readStaffGroups(list, voiceIdsByPart, namesByPart) {
       const ids = voiceIdsByPart.get(el.attrs.id) || [];
       for (const g of openGroups.values()) g.voiceIds.push(...ids);
       const info = namesByPart.get(el.attrs.id);
-      if (info && info.staffCount > 1) groups.push({ type: 'brace', barlines: true, voiceIds: ids, ...(info.name || info.braceName ? { name: info.name || info.braceName } : {}), ...(info.abbreviation ? { abbreviation: info.abbreviation } : {}) });
+      if (!ids.length) continue; // eslint-disable-line no-continue
+      const { type } = info.symbol;
+      if (info.staffCount > 1) groups.push({ type, barlines: true, voiceIds: ids, ...(info.name || info.braceName ? { name: info.name || info.braceName } : {}), ...(info.abbreviation ? { abbreviation: info.abbreviation } : {}) });
+      else if (type === 'bracket') groups.push({ type, voiceIds: ids });
     }
   }
   return groups;
+}
+
+const LINE_TYPES = {
+  staff: 'staff', stem: 'stem', 'light barline': 'barline', 'heavy barline': 'heavyBarline', leger: 'ledger', wedge: 'wedge',
+};
+
+/** Weights of the lines, in tenths of a staff space in the file and staff spaces in a song. */
+function readLineWidths(defaults) {
+  const appearance = defaults && child(defaults, 'appearance');
+  const widths = {};
+  for (const el of appearance ? childrenOf(appearance, 'line-width') : []) {
+    const name = LINE_TYPES[el.attrs.type];
+    const tenths = Number(el.text);
+    if (name && tenths > 0) widths[name] = Math.round(tenths * 100) / 1000;
+  }
+  return widths;
+}
+
+/** Type size of the lyrics, in staff spaces. */
+function readLyricSize(defaults) {
+  const font = defaults && child(defaults, 'lyric-font');
+  const points = font ? num(font.attrs['font-size'], 0) : 0;
+  return Math.round((points / pointsPerSpace) * 100) / 100;
+}
+
+/**
+ * Where a file that numbers every bar wants the numbers: above or below the system.
+ * Each part says so for itself in its first bar, and how the whole system has them.
+ */
+function readMeasureNumbers(parts) {
+  const every = parts.flatMap((p) => childrenOf(p, 'measure').slice(0, 1)).flatMap((m) => childrenOf(m, 'print'))
+    .flatMap((p) => childrenOf(p, 'measure-numbering')).filter((n) => n.text.trim() === 'measure');
+  if (!every.length) return undefined;
+  return every.some((n) => /bottom/.test(n.attrs.system)) ? 'below' : 'above';
 }
 
 /**
@@ -804,7 +888,8 @@ function readStaffGroups(list, voiceIdsByPart, namesByPart) {
  */
 export function importMusicXml(xml) {
   const root = parseXml(xml);
-  const scaling = child(root, 'defaults') && child(child(root, 'defaults'), 'scaling');
+  const defaults = child(root, 'defaults');
+  const scaling = defaults && child(defaults, 'scaling');
   // Text sizes are points in the file and staff spaces in a song.
   pointsPerSpace = scaling ? ((num(childText(scaling, 'millimeters'), 7) * 10) / num(childText(scaling, 'tenths'), 40)) * (72 / 25.4) : 4.96;
   if (root.name !== 'score-partwise') throw new Error(`Expected <score-partwise>, found <${root.name}>.`);
@@ -854,6 +939,7 @@ export function importMusicXml(xml) {
     settleMarkers(part.measures, measures, fullBeats);
     part.measures.forEach(joinTrillAccidentals);
   }
+  returnHairpins(parts.filter((part) => !isSpacer(part)), measures);
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -863,9 +949,7 @@ export function importMusicXml(xml) {
     const ids = [];
     voiceIdsByPart.set(part.id, ids);
     const first = part.measures[0] || {};
-    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => n.hidden || (!n.pitch && !n.unpitched)))));
-    const bare = (first.staffLines || []).length > 0 && part.measures.every((m) => (m.staffLines || []).every((l) => l.lines === 0));
-    if (silent && bare && part.staffCount === 1) {
+    if (isSpacer(part)) {
       const showsTime = part.measures.some((m) => m.times.some((t) => t.print !== 'no'));
       if (showsTime && (first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
       report.add('empty spacer staff left out', first.where);
@@ -873,6 +957,7 @@ export function importMusicXml(xml) {
     }
     const meta = info.get(part.id) || {};
     meta.staffCount = part.staffCount;
+    meta.symbol = part.symbol;
     for (let staff = 1; staff <= part.staffCount; staff += 1) {
       // Each MusicXML voice lives on the staff where it has most entries.
       const homes = new Map();
@@ -970,6 +1055,7 @@ export function importMusicXml(xml) {
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),
           ...(opening.size ? { size: opening.size } : {}),
           ...(carrier ? { largeTime: true } : {}),
+          ...(staff < part.symbol.top || staff > part.symbol.bottom ? { extraStaff: true } : {}),
           ...(part.transpose ? { transpose: part.transpose } : {}),
           notes: slotNotes[slot],
         });
@@ -987,6 +1073,9 @@ export function importMusicXml(xml) {
   const misc = ident && child(ident, 'miscellaneous');
   const subtitle = misc && childrenOf(misc, 'miscellaneous-field').find((f) => f.attrs.name === 'subtitle');
   const title = (work && childText(work, 'work-title')) || childText(root, 'movement-title');
+  const lineWidths = readLineWidths(defaults);
+  const lyricSize = readLyricSize(defaults);
+  const measureNumbers = readMeasureNumbers(childrenOf(root, 'part'));
   const song = {
     ...(title ? { title } : {}),
     ...(subtitle && subtitle.text.trim() ? { subtitle: subtitle.text.trim() } : {}),
@@ -994,6 +1083,9 @@ export function importMusicXml(xml) {
     ...(creator('arranger') ? { arranger: creator('arranger') } : {}),
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
     ...(largeTime ? { timeDisplay: 'large' } : {}),
+    ...(Object.keys(lineWidths).length ? { lineWidths } : {}),
+    ...(lyricSize ? { lyricSize } : {}),
+    ...(measureNumbers ? { measureNumbers } : {}),
     measures,
     voices,
     staffGroups: readStaffGroups(partList, voiceIdsByPart, info),

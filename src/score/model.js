@@ -163,6 +163,13 @@ function beamStemDown(positions) {
   return positions.filter((pos) => pos > 0).length >= positions.filter((pos) => pos < 0).length;
 }
 
+/** Does a group stand for one instrument? A brace does, and so does any group within one part. */
+function isInstrument(group, voices) {
+  if (group.type === 'brace') return true;
+  const parts = new Set(voices.filter((v) => group.voiceIds.includes(v.id)).map((v) => v.part));
+  return parts.size === 1 && !parts.has(undefined);
+}
+
 /**
  * @param {Array|Object} input - a song in the shared format (any level)
  * @returns {Object} the score model
@@ -184,6 +191,7 @@ export function buildModel(input) {
     }
     if (!staff.name && v.name) staff.name = v.name;
     if (v.largeTime) staff.largeTime = true;
+    if (v.extraStaff) staff.extra = true;
     if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
     const voice = {
       id, staff, part: v.part, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
@@ -195,6 +203,7 @@ export function buildModel(input) {
 
   const bars = buildBars(song, voices);
   if (song.timeDisplay === 'large') bars.forEach((b) => { b.timeScale = 2; });
+  const groups = (song.staffGroups || []).map((g) => ({ ...g, instrument: isInstrument(g, voices) }));
   const barAt = (at) => {
     let lo = 0;
     let hi = bars.length - 1;
@@ -245,6 +254,7 @@ export function buildModel(input) {
         return v;
       };
     };
+    staff.clefs = clefs;
     staff.clefAt = lookup(clefs, 'clef', staff.clef);
     staff.keyAt = lookup(keys, 'key', staff.keySignature);
     // A hidden key rules the accidentals but prints nothing.
@@ -263,7 +273,6 @@ export function buildModel(input) {
       const o = ottavas.find((x) => x.start <= at + EPS && at < x.end - EPS);
       return o ? OCTAVE_SUFFIX[o.type] || 0 : 0;
     };
-    let prevClef = staff.clef;
     let prevKey = staff.keyHidden ? 'C' : staff.keySignature;
     staff.bars.forEach((sb, i) => {
       // The meter this bar states for the staff; only a staff with lines can show it.
@@ -271,12 +280,8 @@ export function buildModel(input) {
       if (sb.meter.time && !sb.meter.timeHidden && linesAt(bars[i].start) > 0) sb.timeShown = { ...sb.meter, timeScale: bars[i].timeScale };
       sb.clef = staff.clefAt(bars[i].start);
       sb.key = staff.keyAt(bars[i].start);
-      if (sb.clef !== prevClef) sb.clefBefore = sb.clef;
       sb.keyShown = shownKeyAt(bars[i].start);
       if (sb.keyShown !== prevKey && !keyHiddenAt(bars[i].start)) { sb.keyChange = { from: prevKey, to: sb.keyShown }; bars[i].hasKeyChange = true; }
-      const end = bars[i].start + bars[i].beats;
-      for (const c of clefs) if (c.at > bars[i].start + EPS && c.at < end - EPS) sb.clefChanges.push({ beat: c.at - bars[i].start, clef: c.clef });
-      prevClef = staff.clefAt(end - 2 * EPS);
       prevKey = sb.keyShown;
     });
   }
@@ -332,7 +337,11 @@ export function buildModel(input) {
     }
   }
 
-  staves.forEach((staff) => restoreLines(staff, bars));
+  staves.forEach((staff) => {
+    restoreLines(staff, bars);
+    showClefs(staff, bars, groups);
+    stopLines(staff, bars);
+  });
   voices.forEach(shareHeads);
 
   // Voices visible together in a bar push stems apart; alone, stems are free.
@@ -360,12 +369,12 @@ export function buildModel(input) {
   followCrossedNotes(staves);
 
   return {
-    song, staves, voices, bars, groups: song.staffGroups || [],
+    song, staves, voices, bars, groups,
   };
 }
 
-/** How many lines a staff has at a point in time. */
-export const linesAt = (staff, at) => (staff.lineChanges || []).reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
+/** How many lines a staff has at a beat of the piece. */
+export const linesOf = (staff, at) => (staff.lineChanges || []).reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
 
 /**
  * One line cannot show a pitch: notes off that line, in a clef with pitches,
@@ -375,11 +384,11 @@ function restoreLines(staff, bars) {
   const changes = staff.lineChanges || [];
   const added = staff.bars.flatMap((sb, i) => {
     const { start } = bars[i];
-    if (linesAt(staff, start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
+    if (linesOf(staff, start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
     const at = Math.min(...sb.entries.filter((e) => !e.hidden && e.notes.some((n) => n.staff === staff && n.pitch && n.pos !== 0)).map((e) => e.at));
     if (at === Infinity) return [];
     const next = bars[i + 1];
-    return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(staff, next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
+    return [{ at, lines: 5, forNotes: true }, ...(next && linesOf(staff, next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
   });
   if (added.length) staff.lineChanges = [...changes, ...added].sort((a, b) => a.at - b.at);
 }
@@ -397,6 +406,48 @@ function shareHeads(voice) {
     e.notes = e.notes.filter((n) => n.staff === e.staff || !doubled(n));
     e.crossStaff = e.notes.length > own.length;
   }
+}
+
+/**
+ * Where a staff prints its clef. It has none while it has no lines, nor on one
+ * line, unless the clef is for percussion or tells the staves of one instrument
+ * apart. A clef that differs from the last one shown comes with the lines.
+ */
+function showClefs(staff, bars, groups) {
+  const mates = groups.filter((g) => g.instrument && staff.voices.some((v) => g.voiceIds.includes(v.id)))
+    .some((g) => g.voiceIds.some((id) => !staff.voices.some((v) => v.id === id)));
+  const bare = (at) => {
+    const n = linesOf(staff, at);
+    return n === 0 || (n === 1 && !mates && clefParts(staff.clefAt(at)).base !== 'percussion');
+  };
+  let shown;
+  staff.bars.forEach((sb, i) => {
+    const { start, beats } = bars[i];
+    const inside = [...staff.clefs, ...(staff.lineChanges || [])].map((c) => c.at).filter((at) => at > start + EPS && at < start + beats - EPS);
+    sb.clefless = bare(start);
+    for (const at of [start, ...new Set(inside)].sort((a, b) => a - b)) {
+      const clef = staff.clefAt(at);
+      if (bare(at) || clef === shown) continue; // eslint-disable-line no-continue
+      const back = i > 0 || at > start ? bare(at - 2 * EPS) : false;
+      if (at > start) sb.clefChanges.push({ beat: at - start, clef, back });
+      else if (back) sb.clefBack = clef;
+      else if (i) sb.clefBefore = clef;
+      shown = clef;
+    }
+  });
+}
+
+/**
+ * A short barline after notes on five lines says that these have ended: they
+ * stop after the last note, and the middle line alone runs on.
+ */
+function stopLines(staff, bars) {
+  staff.bars.forEach((sb, i) => {
+    const { start, beats, barline, staffBarlines, repeatEnd } = bars[i];
+    const short = ((staffBarlines || {})[staff.key] || barline) === 'short' && !repeatEnd;
+    const next = staff.bars[i + 1];
+    sb.linesStop = short && linesOf(staff, start + beats - 2 * EPS) === 5 && !(next && next.clefBefore);
+  });
 }
 
 /** The stem direction the song gives a note, if any. */
@@ -581,7 +632,7 @@ function resolveAccidentals(staff, staves) {
       if (last && last[0].grace === s.grace && s.beat - last[0].beat < EPS / 2) last.push(s); else chords.push([s]);
     }
     const memory = new Map(); // line by line, the staff's own and one for each hand on it
-    const linesOf = ({ hand, n }) => ['staff', hand.index].map((of) => `${of} ${n.step}${n.octave}`);
+    const placesOf = ({ hand, n }) => ['staff', hand.index].map((of) => `${of} ${n.step}${n.octave}`);
     const inForce = (line, n) => memory.get(line) || [inKey(n.step)];
     for (const chord of chords) {
       const next = [];
@@ -589,7 +640,7 @@ function resolveAccidentals(staff, staves) {
         const { n } = s;
         const level = chord.filter((o) => o.n.step === n.step && o.n.octave === n.octave);
         const forms = level.map((o) => o.n.alter);
-        const known = linesOf(s);
+        const known = placesOf(s);
         const clear = known.every((line) => [...inForce(line, n), ...forms].every((alter) => alter === n.alter));
         const shown = level.some((o) => o.hand === s.hand && o.n.alter === n.alter && o.n.accidental);
         if (n.src.accidental || !(clear || shown || tiedIn(n))) {
@@ -678,7 +729,7 @@ function assignStems(voices) {
     // On a staff of one line the strokes stand above.
     for (const { entry: e } of voice.events) {
       if (e.stemDown !== undefined || e.rest) continue; // eslint-disable-line no-continue
-      const side = voiceSide(e) || (e.el.tremolo && !e.el.tremolo.type && linesAt(e.staff, e.at) === 1 ? 'up' : null);
+      const side = voiceSide(e) || (e.el.tremolo && !e.el.tremolo.type && linesOf(e.staff, e.at) === 1 ? 'up' : null);
       e.stemDown = side ? side === 'down' : stemDownFor(outerPositions(e));
     }
   }

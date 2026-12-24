@@ -5,21 +5,28 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  SP, FU, GLYPHS, box, width, textWidth, Skyline,
+  SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd, signBox,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox,
 } from './spacing.js';
-import { clefParts, linesAt } from './model.js';
+import {
+  groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
+} from './brackets.js';
+import { EXTENDER } from './lyrics.js';
+import { clefParts, linesOf } from './model.js';
 import { beamLine, crossBeamRise, stemReach } from './beamLine.js';
 import { tremoloSign, flagDepth, tremoloBack, tremoloStem, tremoloAlone, pairClear, strokeCount, floatRise } from './tremolo.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
-const STEM = 2.4;
-const STAFF_LINE = 2.6;
-const THIN = 3.2;
-const THICK = 10;
+/** Weights of lines in staff spaces, as Finale's scores have them; `song.lineWidths` may set its own. */
+const LINE_WIDTHS = {
+  staff: 0.146, stem: 0.146, barline: 0.146, ledger: 0.146, wedge: 0.146, heavyBarline: 0.5,
+};
+const HAIRLINE = 0.6; // the finest line on screen, in device pixels
+const LINE_MAX = 0.25; // but in a tiny score no thicker than this, in staff spaces, or a staff turns black
+const DASH = 0.75 * SP; // of a dashed barline, and the gap after it
 const BEAM = 10;
 const BEAM_GAP = 5;
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
@@ -32,12 +39,15 @@ const BREAK_AFTER = 1.8 * SP; // how far a beam that goes on in the next line ru
 const BREAK_BEFORE = SP; // and how far before the first note the rest of it starts
 const BREAK_CLEAR = 0.4 * SP; // from its end to the barline
 const GRACE_BEAM = 0.6; // size of the beams of grace notes
-const GRACE_STEM = 1.7;
 // The slash of a grace note: its ends left and right of the stem, its rise, and where the
 // right one lies: so far before the tip of a stem with a flag, or so far past a beam.
 const SLASH = { left: 0.26 * SP, right: 0.9 * SP, rise: 0.75 * SP, flag: 0.45 * SP, past: 0.15 * SP, thick: 1.4 };
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
+const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two staves (LABEL), so that each is nearer to its own
+const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
+const GAP_ALIKE = 1.5 * SP; // gaps in one family that differ by less become equal
+const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
 // The line that dynamics and hairpins of one staff share.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
 const DYN_CLEAR = SP; // between the line and other ink
@@ -52,7 +62,6 @@ const TRILL_NOTE = 0.65; // size of the accidental beside it
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
-const LYRIC = 34;
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
@@ -66,7 +75,12 @@ const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
+const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
+const BAR_NUMBER = {
+  size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, apart: 2.5 * SP, // and where every bar has one; `apart` keeps the next system farther off than their own
+};
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
+const DESCENT = 7; // what a line of text keeps free under its baseline
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
@@ -78,9 +92,16 @@ export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.te
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
+const numberOf = ({ bar, bi }) => bar.number || String((bar.songBar ?? bi) + 1);
 const r1 = (v) => Math.round(v * 100) / 100;
+const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
+const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${r1(w)}"${extra}/>`;
+/** Dashes for a line of this length, fitted so that it begins and ends with a whole one. */
+const dashes = (length) => {
+  const n = Math.max(1, Math.round(length / DASH / 2 + 0.5));
+  return ` stroke-dasharray="${r1(length / (2 * n - 1))}"`;
+};
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
 
 /** Where the song keeps the marks of a note, or of a grace note. */
@@ -175,6 +196,7 @@ export class SystemDrawer {
     });
     this.x1 = x;
     this.endX = x + courtesy;
+    this.shrink = Math.min(1, systemWidth / this.endX); // a line that does not fit is drawn smaller
     this.start = this.bars[0].bar.start;
     const lastBar = this.bars[this.bars.length - 1].bar;
     this.end = lastBar.start + lastBar.beats;
@@ -187,15 +209,30 @@ export class SystemDrawer {
     return signatureWidth(size.keyW, size.timeW);
   }
 
+  /**
+   * Weights of the lines on a staff drawn at size `k`. Where the finest would
+   * be too thin for the screen, all the thin ones are raised by the same factor.
+   */
+  penAt(k) {
+    const { heavyBarline, ...thin } = { ...LINE_WIDTHS, ...this.model.song.lineWidths };
+    const least = Math.min(LINE_MAX, HAIRLINE / (this.score.pixels * this.shrink * k * SP));
+    const raise = Math.max(1, least / Math.min(...Object.values(thin)));
+    const pen = { heavyBarline: heavyBarline * SP };
+    for (const [name, w] of Object.entries(thin)) pen[name] = r1(w * raise * SP);
+    pen.graceStem = Math.max(least * SP, pen.stem * GRACE);
+    pen.graceLedger = Math.max(least * SP, pen.ledger * GRACE);
+    return pen;
+  }
+
   /** Work in one staff's own units: a cue-size staff is drawn full size, then scaled. */
   useStaff(s) {
     const k = s ? s.k : 1;
     if (!this.views) this.views = new Map();
-    if (!this.views.has(1)) this.views.set(1, { x0: this.x0, x1: this.x1, endX: this.endX, preludeW: this.preludeW, bars: this.bars });
+    if (!this.views.has(1)) this.views.set(1, { x0: this.x0, x1: this.x1, endX: this.endX, preludeW: this.preludeW, bars: this.bars, pen: this.penAt(1) });
     if (!this.views.has(k)) {
       const v = this.views.get(1);
       this.views.set(k, {
-        x0: v.x0 / k, x1: v.x1 / k, endX: v.endX / k, preludeW: v.preludeW / k,
+        x0: v.x0 / k, x1: v.x1 / k, endX: v.endX / k, preludeW: v.preludeW / k, pen: this.penAt(k),
         bars: v.bars.map((b) => ({ ...b, x0: b.x0 / k, x1: b.x1 / k, headX: b.headX / k, contentEnd: b.contentEnd / k, colX: b.colX.map((x) => x / k), headW: b.size.head / k })),
       });
     }
@@ -223,6 +260,9 @@ export class SystemDrawer {
 
   entryX(e) { return this.xAt(e.at) + (e.dx || 0); }
 
+  /** The middle of a bar's music: what a whole-bar rest and the bar number stand on. */
+  middleOf(b) { return (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2; }
+
   // ---- the system ------------------------------------------------------
 
   draw(systemWidth) {
@@ -239,6 +279,7 @@ export class SystemDrawer {
       s.sky = new Skyline(0, (this.endX + 40) / s.k);
       s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80);
     });
+    this.reserveHooks();
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
@@ -270,6 +311,7 @@ export class SystemDrawer {
     this.useStaff(top);
     this.drawEndings(top);
     this.drawSystemMarks(top);
+    this.drawBarNumbers();
     this.useStaff(null);
     this.placeStaves();
     if (this.crossBeamsMoved()) return this.draw(systemWidth);
@@ -283,23 +325,31 @@ export class SystemDrawer {
     s.sky.boxes = [];
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
+    for (const b of this.bars) {
+      const stop = b.size.linesStop.get(staff);
+      if (!stop) continue; // eslint-disable-line no-continue
+      changes.push({ x: b.colX[stop.col] + stop.x, lines: 1 });
+      if (this.goesOn(staff, b)) changes.push({ x: b.x1, lines: this.linesAt(staff, b.bar.start + b.bar.beats) });
+    }
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
       const bar = this.bars.find((b) => Math.abs(b.bar.start - c.at) < EPS);
       // Lines that return for a note start well before it, clear of its accidental.
       const from = this.bars.find((b) => c.at < b.bar.start + b.bar.beats - EPS);
-      changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) - (c.forNotes ? 72 : 6)), lines: c.lines });
+      const clef = staff.bars[from.bi].clefChanges.find((q) => q.back && q.dx !== undefined && Math.abs(from.bar.start + q.beat - c.at) < EPS);
+      changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) + Math.min(c.forNotes ? -LINES_BACK : -6, clef ? clef.dx - SIG_GAP : 0)), lines: c.lines });
     }
+    changes.sort((p, q) => p.x - q.x); // at one place the file's own change holds
     const d = changes.map((c, i) => {
       const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
       const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
       return ys.map((y) => `M${r1(c.x)} ${y}H${r1(to)}`).join('');
     }).join('');
-    if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${STAFF_LINE}" fill="none"/>`);
+    if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${this.pen.staff}" fill="none"/>`);
     // Prelude: clef, key, time.
     const sb0 = staff.bars[this.first];
     const gap = SIG_GAP / this.k;
     let x = this.x0 + gap;
-    this.drawClef(s, sb0.clef, x, 1);
+    if (!sb0.clefless) this.drawClef(s, sb0.clef, x, 1);
     x = this.x0 + this.clefW / this.k;
     this.drawKey(s, sb0.keyShown, null, sb0.clef, x + gap);
     if (this.keyW) x += this.keyW / this.k + gap;
@@ -308,6 +358,8 @@ export class SystemDrawer {
       const sb = staff.bars[b.bi];
       if (b.bi !== this.first) {
         let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
+        if (sb.clefBack) this.drawClef(s, sb.clefBack, hx, 1);
+        if (b.size.clefW) hx += b.size.clefW / this.k + gap;
         if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, hx);
         if (b.size.keyW) hx += b.size.keyW / this.k + gap;
         if (sb.timeShown) this.drawTime(s, sb.timeShown, hx);
@@ -315,7 +367,7 @@ export class SystemDrawer {
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
       if (next && next.clefBefore) this.drawClef(s, next.clefBefore, b.x1 - clefWidth(next.clefBefore) * 0.7 - 7 - b.size.barlineW, 0.7);
-      for (const c of sb.clefChanges) if (c.owner !== undefined) this.drawClef(s, c.clef, this.xAt(b.bar.start + c.owner / 4096) + c.dx, 0.7);
+      for (const c of sb.clefChanges) if (c.owner !== undefined) this.drawClef(s, c.clef, this.xAt(b.bar.start + c.owner / 4096) + c.dx, c.scale);
       this.drawBarContent(s, sb, b);
     }
     // After every bar: a beam may cross a barline.
@@ -399,7 +451,13 @@ export class SystemDrawer {
     row(String(meter.time[1]).split(''), 60);
   }
 
-  linesAt(staff, at) { return linesAt(staff, at); }
+  linesAt(staff, at) { return linesOf(staff, at); }
+
+  /** Whether the staff goes on after a bar with the lines of the next one: at the end of a line only where these had stopped and a new key needs them. */
+  goesOn(staff, b) {
+    const next = staff.bars[b.bi + 1];
+    return b.bi < this.last || Boolean(next && next.keyChange && b.size.linesStop.has(staff));
+  }
 
   voiceOut(s, voice) {
     if (!s.voices.has(voice.id)) s.voices.set(voice.id, []);
@@ -427,7 +485,7 @@ export class SystemDrawer {
       const parts = [];
       this.drawHeads(s, parts, e, x);
       const inset = e.heads.some((h) => h.round) ? 0 : e.heads.some((h) => h.shape === 'half') ? 1.2 : 0.6;
-      e.stemX = e.stemDown ? x + STEM / 2 : x + e.headW - STEM / 2 - inset;
+      e.stemX = e.stemDown ? x + this.pen.stem / 2 : x + e.headW - this.pen.stem / 2 - inset;
       if (!e.beam) this.drawStem(s, parts, e);
       this.drawGraces(s, parts, e, b);
       for (const roll of e.rolls || []) this.drawArpeggio(s, parts, roll);
@@ -441,7 +499,7 @@ export class SystemDrawer {
     if (!this.linesAt(s.staff, b.bar.start)) return;
     const from = b.colX[0] + (MULTI_REST - b.size.lead) / this.k;
     const to = b.contentEnd - MULTI_REST / this.k;
-    const end = (x) => rect(x - STAFF_LINE / 2, 20, STAFF_LINE, 40);
+    const end = (x) => rect(x - this.pen.staff / 2, 20, this.pen.staff, 40);
     const digits = String(b.bar.rests).split('');
     const w = digits.reduce((a, d) => a + width(`time-${d}`) + 2, -2);
     const start = (from + to - w) / 2;
@@ -459,7 +517,7 @@ export class SystemDrawer {
   drawRest(s, out, sb, e, b, late = false) {
     if (e.fullMeasure) {
       if (sb.polyphonic && e.rank > 0) return;
-      const mid = (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2;
+      const mid = this.middleOf(b);
       const y = (this.linesAt(e.staff, e.at) === 1 ? 40 : 20) + (sb.polyphonic ? -SP : 0);
       const g = e.dur > 6 && b.bar.time && b.bar.time[0] / b.bar.time[1] >= 2 ? 'rest-whole' : 'rest-whole';
       out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
@@ -489,7 +547,7 @@ export class SystemDrawer {
     if (late) [x, y] = this.clearRest(sb, e, x, y, box(g));
     e.x = x;
     out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
-    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
+    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, this.pen.ledger));
     const bx = box(g);
     s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
     for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * DOT_PITCH, y + (g === 'rest-whole' ? 10 : -10)));
@@ -558,7 +616,7 @@ export class SystemDrawer {
       const [si, p] = key.split('|');
       const over = this.ledgerReach * sc;
       if (si === '-') s.ledgers.push({ x0: a - over, x1: b + over, y: yOf(Number(p)) });
-      const mark = line(a - over, yOf(Number(p)), b + over, yOf(Number(p)), THIN);
+      const mark = line(a - over, yOf(Number(p)), b + over, yOf(Number(p)), this.pen.ledger);
       if (si === '-') parts.push(mark); else this.onStaff(Number(si), mark, a, b, yOf(Number(p)), yOf(Number(p)));
     }
     if (e.dots) {
@@ -640,8 +698,8 @@ export class SystemDrawer {
     const tip = this.stemEnd(e, ys);
     const sign = tremoloSign(e);
     e.stemTip = tip;
-    const svg = [line(e.stemX, y0, e.stemX, tip, STEM, ' class="note-stem"')];
-    if (e.value.flags) svg.push(this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - STEM / 2, tip, e.scale, ' class="flag"'));
+    const svg = [line(e.stemX, y0, e.stemX, tip, this.pen.stem, ' class="note-stem"')];
+    if (e.value.flags) svg.push(this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - this.pen.stem / 2, tip, e.scale, ' class="flag"'));
     if (sign) svg.push(this.drawTremolo(e, sign, e.stemX, tip + (e.stemDown ? -1 : 1) * tremoloBack(e, sign, flagDepth(e, sign))));
     return { svg: svg.join(''), y0 };
   }
@@ -677,6 +735,7 @@ export class SystemDrawer {
       const beamed = list.length > 1;
       const along = (i) => (list[i].absX - list[0].absX) / (list[list.length - 1].absX - list[0].absX);
       const dir = list[0].stemDown ? 1 : -1;
+      const half = this.pen.graceStem / 2;
       const tips = list.map((g) => {
         const ys = g.heads.map((h) => h.y);
         return dir > 0 ? Math.max(...ys) + 46 : Math.min(...ys) - 46;
@@ -700,27 +759,27 @@ export class SystemDrawer {
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
           s.sky.add(gx + h.dx, gx + h.dx + h.w, h.y - 7, h.y + 7);
         }
-        for (const [k, [l, r]] of led) parts.push(line(l - 4, yOf(Number(k.split('|')[1])), r + 4, yOf(Number(k.split('|')[1])), 2.4));
+        for (const [k, [l, r]] of led) parts.push(line(l - 4, yOf(Number(k.split('|')[1])), r + 4, yOf(Number(k.split('|')[1])), this.pen.graceLedger));
         g.top = Math.min(...g.heads.map((h) => h.y)) - 7;
         g.bottom = Math.max(...g.heads.map((h) => h.y)) + 7;
         if (!g.value.stem) return;
-        const sx = dir > 0 ? gx + 0.8 : gx + HEAD_W * GRACE - 1.2;
+        const sx = dir > 0 ? gx + half : gx + HEAD_W * GRACE - half - 0.35;
         const tip = beamed ? a + (z - a) * along(i) : tips[i];
         g.stemX = sx;
         g.tip = tip;
         if (g.src.stem === 'none') return;
-        parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, GRACE_STEM));
+        parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, this.pen.graceStem));
         const slashed = !beamed && g.value.flags > 0 && g.type === 'acciaccatura';
         s.sky.add(sx - 1, sx + (slashed ? SLASH.right : !beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
-          parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - 0.8, tip, GRACE));
+          parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - half, tip, GRACE));
           if (slashed) parts.push(this.graceSlash(sx, tip - dir * (SLASH.flag + SLASH.rise), tip - dir * SLASH.flag));
         }
       });
       if (beamed) {
         const xs = list.map((g) => g.stemX);
         const yAt = (x) => a + ((z - a) * (x - xs[0])) / (xs[xs.length - 1] - xs[0]);
-        parts.push(this.beamStrokes(list, xs, yAt, dir, { small: GRACE_BEAM, stem: GRACE_STEM }));
+        parts.push(this.beamStrokes(list, xs, yAt, dir, { small: GRACE_BEAM, stem: this.pen.graceStem }));
         if (list[0].type === 'acciaccatura') {
           const from = a - dir * (SLASH.rise - SLASH.past + (list[0].value.flags - 1) * (BEAM + BEAM_GAP) * GRACE_BEAM);
           const to = (dir > 0 ? Math.max : Math.min)(a, yAt(xs[0] + SLASH.right)) + dir * SLASH.past;
@@ -883,7 +942,7 @@ export class SystemDrawer {
     const svg = [];
     notes.forEach((e, i) => {
       const tip = yAt(xs[i]);
-      if (e.el.stem !== 'none') svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, STEM, ' class="note-stem"'));
+      if (e.el.stem !== 'none') svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, this.pen.stem, ' class="note-stem"'));
       e.stemTip = tip;
       if (signs[i]) svg.push(this.drawTremolo(e, signs[i], xs[i], tip - dir * tremoloBack(e, signs[i], beamDepth(e.value.flags, small))));
     });
@@ -907,7 +966,7 @@ export class SystemDrawer {
   }
 
   /** What the strokes of a beam join: notes `from` to `to`, the main beam (level 0) first. */
-  beamRuns(notes, stems, { small = 1, stem = STEM, ends = {} } = {}) {
+  beamRuns(notes, stems, { small = 1, stem = this.pen.stem, ends = {} } = {}) {
     const { before, after } = ends;
     const list = [...(before ? [before.e] : []), ...notes, ...(after ? [after.e] : [])];
     const xs = this.beamAlong(stems, ends);
@@ -925,8 +984,8 @@ export class SystemDrawer {
         if (j === i) {
           const back = i === n - 1 || (i > 0 && this.hooksBack(list[i - 1], list[i]));
           const room = back ? xs[i] - xs[i - 1] : xs[i + 1] - xs[i];
-          const len = Math.min(22 * small, room * 0.5);
-          if (back) xa = xs[i] - len; else xb = xs[i] + len;
+          const len = Math.min(23 * small, room * 0.5); // the stem included, whatever its weight
+          if (back) xa = xb - len; else xb = xa + len;
         }
         const [from, to] = [Math.max(i, first) - first, Math.min(j, last) - first];
         if (from <= to) runs.push({ from, to, xa, xb, level });
@@ -1081,7 +1140,7 @@ export class SystemDrawer {
     const { xs, yAt, stems } = this.crossBeamShape(c, this.staves[c.upper].y, this.staves[c.lower].y);
     stems.forEach(([x, y0, y1], i) => {
       const e = c.notes[i];
-      if (!c.beam.floats && e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, STEM));
+      if (!c.beam.floats && e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, this.pen.stem));
       // For the marks there, the tip is the far side of all strokes that pass the stem.
       const rows = c.strokes.filter((k) => k.from <= i && k.to >= i).map((k) => k.row);
       const hangs = c.hang.includes(e);
@@ -1353,7 +1412,7 @@ export class SystemDrawer {
     const h = SP * Math.max(0.75, Math.min(0.75 + (len - 7) * 0.15, 1.5 + (len - 12) * 0.045, 2.08));
     const lines = staff.lines === 5 ? [0, 20, 40, 60, 80] : staff.lines === 1 ? [40] : [];
     const top = ya + d * 0.75 * h;
-    const [clear, thick] = [STAFF_LINE / 2 + 3, 0.75 * TIE_THICK];
+    const [clear, thick] = [this.pen.staff / 2 + 3, 0.75 * TIE_THICK];
     // How far the band of ink at the top is from standing free, inward or outward.
     for (const y of lines) {
       const past = d * (top - y);
@@ -2399,15 +2458,15 @@ export class SystemDrawer {
     const { mid } = it;
     if (it.hairpin) {
       const [a, z] = hairpinEnds(it);
-      s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
-      s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
+      s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="${this.pen.wedge}"/>`);
+      s.sky.add(it.x0, it.x1, mid - 12, mid + 12, LABEL);
       return;
     }
     const y = mid + 8;
     if (it.rule) { this.drawRule(s, { ...this.ruleSpan(it.rule), x: it.x0, x1: it.x1 }, y); return; }
     if (it.word) {
       s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${it.word.svg}</g>`);
-      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7);
+      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7, LABEL);
       return;
     }
     if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
@@ -2416,7 +2475,7 @@ export class SystemDrawer {
       s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
     }
     const [top, bottom] = this.dynamicInk(it.size);
-    s.sky.add(it.x0, it.x1, y + top, y + bottom);
+    s.sky.add(it.x0, it.x1, y + top, y + bottom, LABEL);
   }
 
   runsOf(el) {
@@ -2456,20 +2515,57 @@ export class SystemDrawer {
     return { h: top + 15, side: 8, svg: `${parts.join('')}<rect x="-7" y="${r1(-top - 6)}" width="${r1(w + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>` };
   }
 
+  /**
+   * A flat, sharp or natural in a text, its ink from `x` on: half way up the
+   * capitals beside it, but no lower than their descenders reach.
+   */
+  sign(name, x, y, size, letters = size) {
+    const k = Math.round(signScale(size) * 1000) / 1000;
+    const b = box(name);
+    const rise = Math.max((CAPITAL * letters + (b.y0 + b.y1) * k) / 2, b.y1 * k - DESCENT);
+    return { svg: this.glyph(name, x - b.x0 * k, y - rise, k), top: rise - b.y0 * k };
+  }
+
+  /** Letters from `x` on, with the signs among them. With `end` their right edges keep their places in any face. */
+  letters(text, x, y, size, { attrs = '', end = false, ...style } = {}) {
+    let at = x;
+    return text.split(SIGNED).filter(Boolean).map((part) => {
+      const from = at;
+      at += textWidth(part, size, style);
+      if (SIGNS[part]) return this.sign(SIGNS[part], from + LETTER_GAP * size, y, size).svg;
+      return `<text${attrs} x="${r1(end ? at : from)}" y="${r1(y)}" font-size="${r1(size)}"${end ? ' text-anchor="end"' : ''}${style.italic ? ' font-style="italic"' : ''}${style.bold ? ' font-weight="bold"' : ''} xml:space="preserve">${esc(part)}</text>`;
+    }).join('');
+  }
+
   textLine(runs) {
     let x = 0;
     const parts = [];
     let top = 0;
     let enclosure = false;
-    for (const r of runs) {
-      const size = Math.max(22, Math.min(52, (r.size || 1.75) * SP));
+    const nameOf = (r) => TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
+    const isSign = (r) => Boolean(r && r.glyph) && Object.values(SIGNS).includes(nameOf(r));
+    const sizeOf = (r, most = 52) => Math.max(22, Math.min(most, (r.size || 1.75) * SP));
+    // A sign with a blank of its own before it stands at its letter all the same.
+    const inked = runs.filter((r, i) => r.glyph || r.text.trim() || !isSign(runs[i + 1]));
+    const words = inked.find((r) => !r.glyph && r.text.trim());
+    for (const r of inked) {
+      const size = sizeOf(r);
+      if (isSign(r)) {
+        const own = sizeOf(r, 4 * SP);
+        const from = x && x + LETTER_GAP * own;
+        const sign = this.sign(nameOf(r), from, 0, own, words && sizeOf(words));
+        parts.push(sign.svg);
+        x = from + width(nameOf(r)) * signScale(own);
+        top = Math.max(top, sign.top);
+        continue; // eslint-disable-line no-continue
+      }
       top = Math.max(top, size * 0.72);
       if (r.glyph) {
-        const name = TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
+        const name = nameOf(r);
         if (GLYPHS[name]) {
           const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
-          const y = /^(accidental|flat|sharp|natural|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
+          const y = /^(accidental|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
           const pad = /^arrowhead/.test(name) ? size * 0.156 : 0; // clear on both sides, on top of the space the text has
           parts.push(this.glyph(name, x + pad - b.x0 * k, y, k));
           x += (b.x1 - b.x0) * k + (2 * pad || 4);
@@ -2479,7 +2575,7 @@ export class SystemDrawer {
       }
       const text = r.text.replace(/\s+/g, ' ');
       if (r.enclosure) enclosure = true;
-      parts.push(`<text x="${r1(x)}" y="0" font-size="${r1(size)}"${r.italic ? ' font-style="italic"' : ''}${r.bold ? ' font-weight="bold"' : ''} xml:space="preserve">${esc(text)}</text>`);
+      parts.push(this.letters(text, x, 0, size, { italic: r.italic, bold: r.bold }));
       x += textWidth(text, size, r);
     }
     return { w: x, ...this.boxed(parts, x, top, enclosure) };
@@ -2557,16 +2653,16 @@ export class SystemDrawer {
 
   drawRule(s, t, base) {
     const y = base - RULE_RISE;
-    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0)) || ''));
+    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0), LABEL) || ''));
     s.out.push(line(t.x, y, t.x1, y, 2.4, t.l.dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hooks.join(''));
-    s.sky.add(t.x, t.x1, y - 3, y + 3);
+    s.sky.add(t.x, t.x1, y - 3, y + 3, LABEL);
   }
 
   drawRow(s, row, name, floor, pad, base = this.placeRow(s, row, floor, pad)) {
     for (const t of row) {
       if (t.item) {
         s.out.push(`<g class="${name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
-        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + 7 - t.item.h, base + 7 + (t.item.side ? 2 : 0));
+        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + 7 - t.item.h, base + 7 + (t.item.side ? 2 : 0), LABEL);
       } else this.drawRule(s, t, base);
     }
   }
@@ -2601,7 +2697,7 @@ export class SystemDrawer {
     const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     // Words about the pedal, with their dashes, wait for its row.
     const staves = this.instrument(s);
-    const lowest = staves.length > 1 && staves[staves.length - 1] === s;
+    const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
     const pedalled = (t) => {
       const m = t.item ? t.m : t.l.word;
       return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
@@ -2610,10 +2706,10 @@ export class SystemDrawer {
     for (const row of this.textRows(marks, rules)) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row, 'text');
   }
 
-  /** The staves of the instrument that a staff belongs to. A brace may also join players, who then have a name each. */
+  /** The staves of the instrument that a staff belongs to, hidden ones too. A brace may also join players, who then have a name each. */
   instrument(s) {
-    const brace = this.model.groups.find((g) => g.type === 'brace' && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
-    const staves = brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
+    const group = this.model.groups.find((g) => g.instrument && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
+    const staves = group ? this.staves.filter((t) => t.staff.voices.some((v) => group.voiceIds.includes(v.id))) : [s];
     return staves.filter((t) => t.staff.name).length > 1 ? [s] : staves;
   }
 
@@ -2629,7 +2725,7 @@ export class SystemDrawer {
    */
   drawPedals(s) {
     const mine = this.instrument(s);
-    if (mine[mine.length - 1] !== s) return;
+    if (mine.filter((t) => !t.hidden).pop() !== s) return;
     const signs = mine.flatMap((t) => this.markers(t, (el) => el.pedal === 'start' || el.pedal === 'stop'))
       .map(({ at, el }) => ({ at, x: this.xAt(at), stop: el.pedal === 'stop', name: el.pedal === 'stop' ? 'keyboardPedalUp' : 'keyboardPedalPed' }))
       .sort((a, b) => (Math.abs(a.at - b.at) < EPS ? b.stop - a.stop : a.at - b.at));
@@ -2664,7 +2760,7 @@ export class SystemDrawer {
     const y = Math.max(s.dynamicBase || 0, 88 + DYN_LINE, ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
     for (const g of signs) {
       s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
-      s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y);
+      s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y, LABEL);
     }
     for (const r of rules) this.drawRule(s, r, y + RULE_RISE);
     for (const row of words) this.drawRow(s, row, 'text', 0, 0, y);
@@ -2690,36 +2786,51 @@ export class SystemDrawer {
   }
 
   drawLyrics(s) {
-    const sung = this.staffEntries(s).filter((e) => e.el.lyric !== undefined);
-    if (!sung.length) return;
-    const verses = Math.max(...sung.map((e) => [].concat(e.el.lyric).length));
-    const base = Math.max(88, s.sky.bottomIn(this.x0, this.endX)) + LYRIC * 0.8;
-    for (let v = 0; v < verses; v += 1) {
-      const y = base + v * LYRIC * 1.1;
-      const line_ = sung.filter((e) => [].concat(e.el.lyric)[v]);
-      line_.forEach((e, i) => {
-        const raw = [].concat(e.el.lyric)[v];
-        const hyphen = raw.endsWith('-');
-        const text = hyphen ? raw.slice(0, -1) : raw;
-        const w = textWidth(text, LYRIC);
-        const cx = e.x + HEAD_W / 2;
-        s.out.push(`<text class="lyric" x="${r1(cx)}" y="${r1(y)}" font-size="${LYRIC}" text-anchor="middle">${esc(text)}</text>`);
-        const next = line_[i + 1];
-        const end = next ? next.x + HEAD_W / 2 - textWidth([].concat(next.el.lyric)[v].replace(/-$/, ''), LYRIC) / 2 : this.x1 - 8;
-        const from = cx + w / 2;
-        if (hyphen) {
-          const n = Math.max(1, Math.floor((end - from) / 130));
-          for (let k = 0; k < n; k += 1) { const hx = from + ((end - from) * (k + 0.5)) / n; if (end - from > 8) s.out.push(line(hx - 4, y - 10, hx + 4, y - 10, 2.6)); }
-        } else {
-          // A held syllable: rule to the last note before the next one.
-          const held = this.staffEntries(s).filter((o) => o.voice === e.voice && o.at > e.at + EPS && (!next || o.at < next.at - EPS));
-          const until = held.findIndex((o) => o.rest);
-          const lastHeld = held[(until === -1 ? held.length : until) - 1];
-          if (lastHeld && lastHeld.x + HEAD_W > from + 14) s.out.push(line(from + 4, y, lastHeld.x + HEAD_W, y, 1.8));
+    const here = (e) => e.sys === this;
+    const rows = s.staff.syllables.filter((y) => here(y.e) || y.held.some(here));
+    if (!rows.length) return;
+    const size = this.model.lyricSize;
+    const barline = this.x1 - this.bars[this.bars.length - 1].size.barlineW / this.k;
+    const base = Math.max(88, s.sky.bottomIn(this.x0, this.endX)) + size * 0.8;
+    for (let v = 0; v <= Math.max(...rows.map((y) => y.verse)); v += 1) {
+      const y = base + v * size * 1.1;
+      const row = rows.filter((a) => a.verse === v);
+      row.forEach((syllable, i) => {
+        const { e, text, hyphen } = syllable;
+        const next = row[i + 1] && row[i + 1].e.x + row[i + 1].x;
+        const x = e.x + syllable.x;
+        const to = x + syllable.w;
+        if (here(e)) {
+          const [at, anchor] = syllable.held.length ? [x, 'start'] : [x + syllable.w / 2, 'middle'];
+          s.out.push(`<text class="lyric" x="${r1(at)}" y="${r1(y)}" font-size="${r1(size)}" text-anchor="${anchor}">${esc(text)}</text>`);
         }
+        if (hyphen) this.drawHyphens(s, to, next === undefined ? barline : next, y - size * 0.23);
+        else if (syllable.held.length) this.drawExtender(s, syllable, to, next === undefined ? barline : next, y);
       });
-      s.sky.add(this.x0, this.x1, y - LYRIC * 0.7, y + 9);
+      s.sky.add(this.x0, this.x1, y - size * 0.7, y + size * 0.22, LABEL);
     }
+  }
+
+  drawHyphens(s, from, to, y) {
+    const half = this.model.lyricSize * 0.12;
+    if (to - from < 3 * half) return;
+    const n = Math.max(1, Math.floor((to - from) / 130));
+    for (let k = 0; k < n; k += 1) {
+      const x = from + ((to - from) * (k + 0.5)) / n;
+      s.out.push(line(x - half, y, x + half, y, half / 2));
+    }
+  }
+
+  /** The line after a held syllable, or what this system has of it. `from` is the end of the word, `limit` where the next one or the barline stands. */
+  drawExtender(s, { e, held }, from, limit, y) {
+    const mine = held.filter((o) => o.sys === this);
+    const last = mine[mine.length - 1];
+    const starts = e.sys === this;
+    const goesOn = held[held.length - 1].at > this.end - EPS;
+    const x0 = starts ? from + EXTENDER.gap : mine[0].x - EXTENDER.lead;
+    const x1 = Math.min(limit - EXTENDER.clear, goesOn ? Infinity : last.x + Math.max(HEAD_W * last.scale, ...last.heads.map((h) => h.dx + h.w)));
+    if (x1 - x0 < (starts && !goesOn ? EXTENDER.least : 1)) return;
+    s.out.push(line(x0, y - EXTENDER.rise, x1, y - EXTENDER.rise, Math.max(EXTENDER.weight, this.pen.staff), ' class="extender"'));
   }
 
   drawEndings(s) {
@@ -2741,13 +2852,50 @@ export class SystemDrawer {
     if (open) close(this.x1 - 3, false);
   }
 
-  /** Tempo, rehearsal letters and bar numbers: once, above the top staff. */
-  drawSystemMarks(top) {
-    if (this.options.measureNumbers && !this.isFirst) {
-      const n = this.bars[0].bar.number || String(this.first + 1);
-      const [, y1] = this.outside(top, this.x0, this.x0 + 30, true, 22, 6, 12);
-      top.out.push(`<text class="measure-number" x="${r1(this.x0)}" y="${r1(y1 - 2)}" font-size="26" font-style="italic">${esc(n)}</text>`);
+  /** The bar number at the start of the line, unless every bar has one. */
+  drawLineNumber(top) {
+    if (!this.options.measureNumbers || this.model.song.measureNumbers || this.isFirst) return;
+    const { size, rise, side, clear } = LINE_NUMBER;
+    const n = numberOf(this.bars[0]);
+    const x = this.x0 + side;
+    const [, y] = this.outside(top, x, x + textWidth(n, size), true, size * CAPITAL, clear, rise);
+    top.out.push(`<text class="measure-number" x="${r1(x)}" y="${r1(y)}" font-size="${r1(size)}">${esc(n)}</text>`);
+  }
+
+  /**
+   * A number for every bar but the first, where the song asks for it: one row
+   * along the outside of the system. Bars too short for theirs leave some out.
+   */
+  drawBarNumbers() {
+    const place = this.model.song.measureNumbers;
+    if (!this.options.measureNumbers || !place) return;
+    const above = place === 'above';
+    const s = above ? this.shown()[0] : this.shown().pop();
+    this.useStaff(s);
+    const { size, rise, drop, clear, apart } = BAR_NUMBER;
+    const height = size * CAPITAL;
+    const numbers = [];
+    let y = above ? -rise : 80 + drop;
+    let free = -Infinity;
+    for (const b of this.bars) {
+      const n = numberOf(b);
+      const x = this.middleOf(b);
+      const half = textWidth(n, size) / 2;
+      if (!b.bi || x - half < free) continue; // eslint-disable-line no-continue
+      free = x + half + SP;
+      const span = [x - half - clear, x + half + clear];
+      y = above ? Math.min(y, s.sky.topIn(...span) - clear) : Math.max(y, s.sky.bottomIn(...span) + clear + height);
+      numbers.push({ n, x, half });
     }
+    for (const { n, x, half } of numbers) {
+      s.out.push(`<text class="measure-number" x="${r1(x)}" y="${r1(y)}" font-size="${r1(size)}" text-anchor="middle">${esc(n)}</text>`);
+      s.sky.add(x - half, x + half, y - height - (above ? apart : 0), y + (above ? 0 : apart));
+    }
+  }
+
+  /** Tempo, rehearsal letters and the number of the line's first bar: once, above the top staff. */
+  drawSystemMarks(top) {
+    this.drawLineNumber(top);
     const marks = [];
     for (const s of this.staves) for (const m of this.markers(s, (el) => el.tempo !== undefined || el.rehearsal !== undefined || el.navigation !== undefined || (el.text !== undefined && el.system))) marks.push(m);
     // From the staff outward: instructions, then tempo, then rehearsal marks.
@@ -2784,34 +2932,75 @@ export class SystemDrawer {
 
   // ---- vertical ----------------------------------------------------------
 
+  /** What two neighbours are to each other: parts of one 'instrument', players of one 'family', or 'strangers'; else just 'players'. */
+  kinship(up, s) {
+    if (this.instrument(up).includes(s)) return 'instrument';
+    const holds = ({ a, z }, t) => a <= t.staff.index && t.staff.index <= z;
+    const groups = groupSpans(this.model.groups, this.model.staves).filter((g) => holds(g, up) || holds(g, s));
+    if (groups.some((g) => holds(g, up) && holds(g, s))) return 'family';
+    // A piano or a single bracketed staff is no family.
+    return groups.some(({ a, z }) => !this.instrument(this.staves[a]).includes(this.staves[z])) ? 'strangers' : 'players';
+  }
+
   /** The least distance from one staff to the next. */
   floorBetween(up, s) {
     return 80 * up.k + (this.instrument(up).includes(s) ? this.options.braceGap : this.options.staffGap);
   }
 
+  /** The distance that the ink of two neighbours asks for. */
+  inkBetween(up, s) {
+    let need = 0;
+    const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
+    const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
+    const n = Math.max(up.sky.bottom.length, s.sky.top.length);
+    for (let k = 0; k < n; k += 1) {
+      // Skylines are in each staff's own units. Ink a little to the side counts as well.
+      const x = k * 10 * Math.min(up.k, s.k);
+      const b = up.sky.bottomIn((x - side) / up.k, (x + side) / up.k) * up.k;
+      const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
+      if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + clear);
+    }
+    for (const c of crossed) need = Math.max(need, c.apart);
+    if (crossed.length) return need;
+    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k }));
+    const over = labels(up).filter((b) => b.y1 > 80 * up.k);
+    const under = labels(s).filter((b) => b.y0 < 0);
+    for (const a of over) for (const b of under) if (a.x0 - b.x1 < MARK_CLEAR && b.x0 - a.x1 < MARK_CLEAR) need = Math.max(need, a.y1 - b.y0 + MARK_CLEAR);
+    return need;
+  }
+
+  /**
+   * Nearly equal gaps between the players of a family, or inside its
+   * instruments, become the widest of them; families stand farther apart.
+   */
+  evenGaps(gaps) {
+    const alike = new Map();
+    let family = 0;
+    for (const g of gaps) {
+      if (g.kin === 'strangers' || g.kin === 'players') family += 1;
+      else alike.set(g.kin + family, [...(alike.get(g.kin + family) || []), g]);
+    }
+    for (const list of alike.values()) {
+      let widest = Infinity;
+      for (const g of list.sort((p, q) => q.white - p.white)) {
+        if (widest - g.white < GAP_ALIKE) g.white = widest;
+        else widest = g.white;
+      }
+    }
+    const inside = gaps.filter((g) => g.kin === 'family').map((g) => g.white).sort((p, q) => p - q);
+    const usual = inside.length ? inside[inside.length >> 1] : this.options.staffGap;
+    for (const g of gaps) if (g.kin === 'strangers') g.white = Math.max(g.white, usual + FAMILY_GAP);
+  }
+
   placeStaves() {
     this.overlay = [];
-    let y = 0;
     const shown = this.shown();
-    shown.forEach((s, i) => {
-      if (i) {
-        const up = shown[i - 1];
-        let need = 0;
-        const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
-        const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
-        const n = Math.max(up.sky.bottom.length, s.sky.top.length);
-        for (let k = 0; k < n; k += 1) {
-          // Skylines are in each staff's own units. Ink a little to the side counts as well.
-          const x = k * 10 * Math.min(up.k, s.k);
-          const b = up.sky.bottomIn((x - side) / up.k, (x + side) / up.k) * up.k;
-          const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
-          if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + clear);
-        }
-        for (const c of crossed) need = Math.max(need, c.apart);
-        y += Math.max(this.floorBetween(up, s), need);
-      }
-      s.y = y;
+    const gaps = shown.slice(1).map((s, i) => {
+      const up = shown[i];
+      return { kin: this.kinship(up, s), white: Math.max(this.floorBetween(up, s), this.inkBetween(up, s)) - 80 * up.k };
     });
+    this.evenGaps(gaps);
+    shown.forEach((s, i) => { s.y = i ? shown[i - 1].y + 80 * shown[i - 1].k + gaps[i - 1].white : 0; });
     let top = Infinity;
     let bottom = -Infinity;
     for (const s of shown) {
@@ -2822,24 +3011,27 @@ export class SystemDrawer {
     this.bottom = bottom;
   }
 
+  /** `x` is the right edge; two lines keep the same white between them whatever their weights. */
   barline(x, kind, y0, y1) {
-    const v = (dx, w, extra = '') => line(x + dx, y0, x + dx, y1, w, extra);
+    const { barline: thin, heavyBarline: thick } = this.pen;
+    const v = (right, w, extra = '') => line(x - right - w / 2, y0, x - right - w / 2, y1, w, extra);
     switch (kind) {
       case 'none': return '';
-      case 'double': return v(-THIN / 2 - 8, THIN) + v(-THIN / 2, THIN);
-      case 'final': return v(-THICK - 9.6, THIN) + v(-THICK / 2, THICK);
-      case 'heavyLight': return v(-THICK / 2 - 11, THICK) + v(-THIN / 2, THIN);
-      case 'heavyHeavy': return v(-THICK / 2 - 15, THICK) + v(-THICK / 2, THICK);
-      case 'heavy': return v(-THICK / 2, THICK);
-      case 'dashed': return v(-THIN / 2, THIN, ' stroke-dasharray="10 6"');
-      case 'dotted': return v(-THIN / 2, THIN, ' stroke-dasharray="3 6"');
-      case 'tick': return line(x, y0 - 10, x, y0 + 10, THIN);
-      default: return v(-THIN / 2, THIN);
+      case 'double': return v(thin + 4.8, thin) + v(0, thin);
+      case 'final': return v(thick + 8, thin) + v(0, thick);
+      case 'heavyLight': return v(thin + 7.8, thick) + v(0, thin);
+      case 'heavyHeavy': return v(thick + 5, thick) + v(0, thick);
+      case 'heavy': return v(0, thick);
+      case 'dashed': return v(0, thin, dashes(y1 - y0));
+      case 'dotted': return v(0, thin, ' stroke-dasharray="3 6"');
+      case 'tick': return line(x, y0 - 10, x, y0 + 10, thin);
+      default: return v(0, thin);
     }
   }
 
   drawBarlines() {
     const out = [];
+    const { barline: thin, heavyBarline: thick } = this.pen;
     const staves = this.shown();
     const n = staves.length;
     // A single line has a barline of two spaces about it; so has a short barline.
@@ -2856,7 +3048,7 @@ export class SystemDrawer {
     }
     const runs = [];
     for (let i = 0; i < n; i += 1) { const a = i; while (joined[i]) i += 1; runs.push([a, i]); }
-    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0], single(staves[0], this))[0], this.x0 + THIN / 2, span(staves[n - 1], single(staves[n - 1], this))[1], THIN, ' class="system-barline"'));
+    if (n > 1) out.push(line(this.x0 + thin / 2, span(staves[0], single(staves[0], this))[0], this.x0 + thin / 2, span(staves[n - 1], single(staves[n - 1], this))[1], thin, ' class="system-barline"'));
     for (const b of this.bars) {
       const next = this.model.bars[b.bi + 1];
       let kind = b.bar.barline || (b.bi === this.model.bars.length - 1 ? 'final' : 'single');
@@ -2864,11 +3056,10 @@ export class SystemDrawer {
       if (b.bar.repeatEnd) kind = 'final';
       // A part may ask for a look of its own; it breaks the line drawn through.
       const own = (!b.bar.repeatEnd && b.bar.staffBarlines) || {};
-      // Where five lines start again the barline spans them all.
+      // Where five lines go on after it the barline spans them all.
       const looks = staves.map((s) => {
         const look = own[s.staff.key] || kind;
-        const grows = singleAtEnd(s, b.bar) && b.bi < this.last && !single(s, next);
-        return look === 'short' && grows ? 'single' : look;
+        return look === 'short' && this.goesOn(s.staff, b) && this.linesAt(s.staff, next.start) > 1 ? 'single' : look;
       });
       const right = (i) => span(staves[i], looks[i] === 'short' || (singleAtEnd(staves[i], b.bar) && (b.bi === this.last || single(staves[i], next))));
       for (const [a, z] of runs) {
@@ -2880,8 +3071,9 @@ export class SystemDrawer {
         if (b.bar.repeatStart) {
           const y0 = right(a)[0];
           const y1 = right(z)[1];
-          const x = b.bi === this.first ? b.x0 - 34 : b.x0;
-          out.push(line(x + THICK / 2 - THIN, y0, x + THICK / 2 - THIN, y1, THICK), line(x + 16, y0, x + 16, y1, THIN));
+          const left = (b.bi === this.first ? b.x0 - 34 : b.x0) - thin;
+          const light = left + thick + 7.6 + thin / 2;
+          out.push(line(left + thick / 2, y0, left + thick / 2, y1, thick), line(light, y0, light, y1, thin));
         }
       }
       for (const s of staves) {
@@ -2892,46 +3084,47 @@ export class SystemDrawer {
     return `<g class="barlines">${out.join('')}</g>`;
   }
 
+  /** Room for the hooks of the heavy brackets, so that numbers and texts at the start of the line stay clear. */
+  reserveHooks() {
+    const shown = this.shown();
+    this.signs = placeSigns(this.model.groups, shown.map((s) => s.staff));
+    const { right, out } = hookOf(this.score.shortBrackets);
+    for (const { a, z, x } of this.signs.heavy) {
+      for (const [s, y0, y1] of [[shown[a], -out, 0], [shown[z], 80 * shown[z].k, 80 * shown[z].k + out]]) {
+        s.sky.add((this.x0 - x) / s.k, (this.x0 + right) / s.k, y0 / s.k, y1 / s.k);
+      }
+    }
+  }
+
   drawBrackets() {
     const out = [];
     const staves = this.shown();
-    const spans = [];
-    for (const g of this.model.groups) {
-      const idx = staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
-      if (!idx.length || g.type === 'none') continue; // eslint-disable-line no-continue
-      spans.push({ g, a: Math.min(...idx), z: Math.max(...idx) });
-    }
-    spans.sort((p, q) => (p.z - p.a) - (q.z - q.a));
-    const depth = new Array(staves.length).fill(0);
-    for (const { g, a, z } of spans) {
-      if (a === z && g.type !== 'bracket') continue; // eslint-disable-line no-continue
-      const y0 = staves[a].y;
-      const y1 = staves[z].y + 80 * staves[z].k;
-      const d = Math.max(...depth.slice(a, z + 1));
-      const x = this.x0 - d * 15;
-      if (g.type === 'brace') {
+    const { heavy, outer } = this.signs;
+    const ends = ({ a, z }) => [staves[a].y, staves[z].y + 80 * staves[z].k];
+    // One outline for all, or the edges that nested brackets share would come out bolder.
+    if (heavy.length) out.push(`<path class="bracket" d="${heavy.map((h) => bracketPath(this.x0, ...ends(h), this.score.shortBrackets)).join('')}" fill="currentColor"/>`);
+    for (const sign of outer) {
+      const x = this.x0 - sign.x;
+      const [y0, y1] = ends(sign);
+      if (sign.g.type === 'brace') {
         this.used.add('brace');
-        const h = y1 - y0;
         const b = GLYPHS.brace.bbox;
-        out.push(`<use href="#rs-brace" transform="translate(${r1(x - 24)} ${r1(y1)}) scale(${r1(20 / ((b.xMax - b.xMin) * FU))} ${r1(h / ((b.yMax - b.yMin) * FU))})"/>`);
-      } else if (g.type === 'square' || g.type === 'line') {
-        out.push(`<path d="M${r1(x - 4)} ${r1(y0)}H${r1(x - 13)}V${r1(y1)}H${r1(x - 4)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
+        out.push(`<use href="#rs-brace" transform="translate(${r1(x)} ${r1(y1)}) scale(${r1(BRACE_WIDTH / ((b.xMax - b.xMin) * FU))} ${r1((y1 - y0) / ((b.yMax - b.yMin) * FU))})"/>`);
       } else {
-        out.push(rect(x - 16, y0 - 6, 9, y1 - y0 + 12), this.glyph('bracketTop', x - 16, y0 - 6), this.glyph('bracketBottom', x - 16, y1 + 6));
-        this.top = Math.min(this.top, y0 - 32);
-        this.bottom = Math.max(this.bottom, y1 + 32);
+        out.push(`<path class="thin-bracket" d="M${r1(this.x0 - sign.near)} ${r1(y0)}H${r1(x)}V${r1(y1)}H${r1(this.x0 - sign.near)}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}"/>`);
       }
-      for (let i = a; i <= z; i += 1) depth[i] = d + (g.type === 'brace' ? 1.7 : 1);
     }
     // Names, centred on their staff or group.
-    const right = this.x0 - this.score.bracketWidth - 8;
+    const right = this.x0 - this.score.bracketWidth - LABEL_GAP;
     const label = (text, y) => {
       if (!text) return;
       const rows = text.split('\n');
-      rows.forEach((row, i) => out.push(`<text class="instrument-name" x="${r1(right)}" y="${r1(y + 10 + (i - (rows.length - 1) / 2) * 34)}" font-size="32" text-anchor="end">${esc(row)}</text>`));
+      rows.forEach((row, i) => out.push(this.letters(row, right - textWidth(row, LABEL_SIZE), y + LABEL_DROP + (i - (rows.length - 1) / 2) * LABEL_SIZE, LABEL_SIZE, { attrs: ' class="instrument-name"', end: true })));
     };
-    for (const s of staves) label(this.isFirst ? s.staff.name : s.staff.abbreviation, s.y + 40 * s.k);
-    for (const { g, a, z } of spans) label(this.isFirst ? g.name : g.abbreviation, (staves[a].y + staves[z].y + 80 * staves[z].k) / 2);
+    for (const s of staves) label(this.score.nameOf(s.staff, this.isFirst), s.y + 40 * s.k);
+    for (const span of groupSpans(this.model.groups, staves.map((s) => s.staff))) {
+      if (span.g.type !== 'none' || span.g.instrument) label(this.score.nameOf(span.g, this.isFirst), (ends(span)[0] + ends(span)[1]) / 2);
+    }
     return out.join('');
   }
 
@@ -2967,13 +3160,17 @@ export class SystemDrawer {
   shown() { return this.staves.filter((s) => !s.hidden); }
 
   hideSilent() {
-    if (!this.options.hideEmptyStaves || this.isFirst) return;
-    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty || s.staff.bars[b.bi].markers.some((m) => m.el.text !== undefined));
-    const braces = this.model.groups.filter((g) => g.type === 'brace');
-    const keep = this.staves.map(plays);
-    for (const g of braces) {
-      const idx = this.staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
-      if (idx.some((i) => keep[i])) idx.forEach((i) => { keep[i] = true; });
+    const all = this.options.hideEmptyStaves && !this.isFirst;
+    if (!all && !this.staves.some((s) => s.staff.extra)) return;
+    const markers = (s) => this.bars.flatMap((b) => s.staff.bars[b.bi].markers);
+    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty) || markers(s).some((m) => m.el.text !== undefined);
+    // An extra staff is there for notes, rests, words and dynamics; a pedal sign finds its place under the staff that is left.
+    const needed = (s) => this.staves.some((t) => this.bars.some((b) => t.staff.bars[b.bi].entries.some((e) => !e.hidden && !e.fullMeasure && (e.rest ? t === s : e.notes.some((n) => n.staff === s.staff)))))
+      || markers(s).some((m) => m.el.text !== undefined || m.el.dynamic !== undefined);
+    const keep = this.staves.map((s) => (s.staff.extra ? needed(s) : !all || plays(s)));
+    // The other staves of an instrument stay together.
+    for (const { a, z } of groupSpans(this.model.groups.filter((g) => g.instrument), this.model.staves)) {
+      if (keep.slice(a, z + 1).some(Boolean)) for (let i = a; i <= z; i += 1) keep[i] = keep[i] || !this.staves[i].staff.extra;
     }
     if (keep.some(Boolean)) this.staves.forEach((s, i) => { s.hidden = !keep[i]; });
   }

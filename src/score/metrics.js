@@ -2,8 +2,7 @@
 import {
   NOTEHEAD_BLACK_GLYPH, NOTEHEAD_HALF_GLYPH, NOTEHEAD_WHOLE_GLYPH, NOTEHEAD_X_BLACK_GLYPH,
   AUGMENTATION_DOT_GLYPH, ARTICULATION_GLYPHS, ACCIDENTAL_GLYPHS, DYNAMIC_LETTERS, TUPLET_DIGITS,
-  CLEF_GLYPHS, REST_GLYPHS, TIME_SIG_DIGITS, FLAG_GLYPHS, BRACE_GLYPH, BRACKET_TOP_GLYPH,
-  BRACKET_BOTTOM_GLYPH, OTTAVA_GLYPHS,
+  CLEF_GLYPHS, REST_GLYPHS, TIME_SIG_DIGITS, FLAG_GLYPHS, BRACE_GLYPH, OTTAVA_GLYPHS,
 } from '../assets/glyphs.js';
 import { SCORE_GLYPHS, DRAWN_GLYPHS } from '../assets/scoreGlyphs.js';
 
@@ -34,8 +33,6 @@ export const GLYPHS = {
   noteheadX: NOTEHEAD_X_BLACK_GLYPH,
   dot: AUGMENTATION_DOT_GLYPH,
   brace: BRACE_GLYPH,
-  bracketTop: BRACKET_TOP_GLYPH,
-  bracketBottom: BRACKET_BOTTOM_GLYPH,
   ...ARTICULATION_GLYPHS,
   ...ACCIDENTAL_GLYPHS,
   ...CLEF_GLYPHS,
@@ -72,7 +69,14 @@ const set = (chars, w) => { for (const c of chars) EM[c] = w; };
 set('bdghknopquvxy0123456789$', 0.5); set('acez', 0.444); set('fr-()[]', 0.333); set('ijlt/\\', 0.278);
 set('s?', 0.4); set('m', 0.778); set('w', 0.722); set('ADGHKNOQUVXY', 0.722); set('BCR', 0.667);
 set('ELTZ', 0.611); set('FPS', 0.556); set('I', 0.333); set('J', 0.389); set('M', 0.889); set('W', 0.944);
-set(' .,', 0.25); set(':;!', 0.29); set("'’‘", 0.25); set('"“”', 0.42); set('=+<>', 0.564); set('–', 0.5); set('—', 1); set('♭♮♯', 0.6);
+set(' .,', 0.25); set(':;!', 0.29); set("'’‘", 0.25); set('"“”', 0.42); set('=+<>', 0.564); set('–', 0.5); set('—', 1); set('|', 0.2); set('&', 0.778); set('%', 0.833);
+/** Flats, sharps and naturals in a text are music signs, drawn as large as the music at four staff spaces of type. */
+export const SIGNS = { '♭': 'flat', '♮': 'natural', '♯': 'sharp' };
+export const signScale = (size) => size / (4 * SP);
+/** Between a letter and the sign after it, and the height of a capital, in em. */
+export const LETTER_GAP = 0.06;
+export const CAPITAL = 0.66;
+for (const [c, glyph] of Object.entries(SIGNS)) EM[c] = LETTER_GAP + width(glyph) * signScale(1);
 
 export function textWidth(text, size, style = {}) {
   let w = 0;
