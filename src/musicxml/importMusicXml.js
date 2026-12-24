@@ -718,6 +718,7 @@ export function importMusicXml(xml) {
         voices.push({
           id,
           staff: staffId,
+          part: part.id,
           clef: opening.clef || 'treble',
           keySignature: opening.keySignature || 'C',
           ...(slot === 0 && part.staffCount === 1 && meta.name ? { name: meta.name } : {}),

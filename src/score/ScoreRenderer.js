@@ -149,27 +149,8 @@ export class ScoreRenderer {
       const crossing = h.staff.voices.flatMap((v) => v.beams).find((b) => b.cross && b.entries.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
       if (crossing) h.staff = model.staves[Math.max(...crossing.entries.flatMap((e) => e.notes.map((n) => n.staff.index)))];
     }
-    // Slurs may cross the staves of one braced instrument.
-    const scopeOf = (staff) => {
-      const g = model.groups.find((q) => q.type === 'brace' && staff.voices.some((v) => q.voiceIds.includes(v.id)));
-      return g ? g.voiceIds[0] : staff.voices[0].id;
-    };
-    const open = new Map();
-    const ends = model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((e) => !e.hidden).sort((a, b) => a.at - b.at);
-    const take = (list, scope, at, ref) => {
-      const marks = [].concat(list || []);
-      for (const m of marks.filter((q) => q.type === 'stop')) {
-        const key = `${scope}|${m.id}`;
-        const o = open.get(key);
-        if (o) { open.delete(key); this.addSlur(o.ref, ref, o.mark); }
-      }
-      for (const m of marks.filter((q) => q.type === 'start')) open.set(`${scope}|${m.id}`, { ref, mark: m });
-    };
-    for (const e of ends) {
-      const scope = scopeOf(e.staff);
-      e.graces.filter((g) => !g.after).forEach((g) => take(g.src.slurs, scope, e.at, { e, g }));
-      take(e.el.slurs, scope, e.at, { e });
-      e.graces.filter((g) => g.after).forEach((g) => take(g.src.slurs, scope, e.at, { e, g }));
+    this.pairSlurs();
+    for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
       // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
       const old = e.ev.notes.map((n) => n.slur).filter(Boolean);
       for (const t of old) {
@@ -201,6 +182,68 @@ export class ScoreRenderer {
       hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
       lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
     };
+  }
+
+  /**
+   * Numbered slurs. Two voices or hands may use one number at the same time,
+   * so a stop looks for its start in its own voice first. What that leaves
+   * over pairs within the staff, then across the staves of one instrument.
+   */
+  pairSlurs() {
+    const { model } = this;
+    const instrumentOf = (voice) => {
+      if (voice.part !== undefined) return `p:${voice.part}`;
+      const g = model.groups.find((q) => q.type === 'brace' && q.voiceIds.includes(voice.id));
+      return g ? `g:${g.voiceIds[0]}` : `s:${voice.staff.index}`;
+    };
+    const pairs = [];
+    let starts = [];
+    let stops = [];
+    for (const voice of model.voices) {
+      const instrument = instrumentOf(voice);
+      const open = [];
+      for (const { entry: e } of voice.events) {
+        const take = (list, g) => {
+          const marks = [].concat(list || []);
+          // A grace note before the beat comes earlier than any note on it.
+          const at = e.at + (!g ? 0 : g.after ? EPS : -EPS);
+          for (const mark of marks.filter((m) => m.type === 'stop')) {
+            const end = { ref: { e, g }, mark, at, voice, instrument };
+            const i = open.map((o) => o.mark.id).lastIndexOf(mark.id);
+            if (i >= 0) pairs.push([open.splice(i, 1)[0], end]); else stops.push(end);
+          }
+          for (const mark of marks.filter((m) => m.type === 'start')) open.push({ ref: { e, g }, mark, at, voice, instrument });
+        };
+        e.graces.filter((g) => !g.after).forEach((g) => take(g.src.slurs, g));
+        take(e.el.slurs);
+        e.graces.filter((g) => g.after).forEach((g) => take(g.src.slurs, g));
+      }
+      starts.push(...open);
+    }
+    for (const near of [(o, z) => o.voice.staff === z.voice.staff, (o, z) => o.instrument === z.instrument]) {
+      starts.sort((a, b) => a.at - b.at);
+      stops = stops.sort((a, b) => a.at - b.at).filter((z) => {
+        const o = starts.filter((q) => q.at < z.at - EPS / 2 && q.mark.id === z.mark.id && near(q, z)).pop();
+        if (!o) return true;
+        starts = starts.filter((q) => q !== o);
+        pairs.push([o, z]);
+        return false;
+      });
+    }
+    // Two slurs that swap voices leave a stop, then a start, inside one pair.
+    for (const z of stops) {
+      const lies = ([a, b], o) => a.at < z.at - EPS / 2 && z.at <= o.at && o.at < b.at - EPS / 2;
+      const alike = (o) => o.instrument === z.instrument && o.mark.id === z.mark.id;
+      const pair = pairs.find((q) => alike(q[0]) && starts.some((o) => alike(o) && lies(q, o)));
+      if (!pair) continue; // eslint-disable-line no-continue
+      const o = starts.find((q) => alike(q) && lies(pair, q));
+      starts = starts.filter((q) => q !== o);
+      pairs.push([o, pair[1]]);
+      pair[1] = z;
+    }
+    const shown = ({ e, g }) => Boolean(g) || !e.hidden;
+    pairs.sort(([, a], [, b]) => a.at - b.at);
+    for (const [o, z] of pairs) if (shown(o.ref) && shown(z.ref)) this.addSlur(o.ref, z.ref, o.mark);
   }
 
   addSlur(from, to, mark) {

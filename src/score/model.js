@@ -179,7 +179,7 @@ export function buildModel(input) {
     if (!staff.name && v.name) staff.name = v.name;
     if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
     const voice = {
-      id, staff, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
+      id, staff, part: v.part, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
     };
     staff.voices.push(voice);
     return voice;
