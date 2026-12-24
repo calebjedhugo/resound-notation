@@ -49,6 +49,11 @@ function headShape(note, value) {
   return filled === false && value.head === 'black' ? 'half' : value.head;
 }
 
+// A box round free notes: from their ink to the middle of its side, on to the
+// next ink, and the least length of the heavy line that shows how long they go on.
+export const BOX_SIDE = 13.5;
+const BOX_ROOM = 2 * BOX_SIDE;
+const LINE_ROOM = 70;
 // A rolled chord's wave: its centre, and the room it takes, left of all other ink.
 const ROLL_X = 14;
 const ROLL_ROOM = 18;
@@ -149,7 +154,7 @@ function placeParens(entry, ink, scale) {
 }
 
 /** The ink of an entry's heads, with their accidentals, dots, ledger lines and flag. */
-function headInk(entry, scale, flagged, dx = 0) {
+export function headInk(entry, scale, flagged, dx = 0) {
   const ink = [];
   for (const h of entry.heads) {
     const { staff, pos } = h.note;
@@ -169,7 +174,7 @@ function headInk(entry, scale, flagged, dx = 0) {
   return ink;
 }
 
-const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
+export const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
 
 /** Lay a run of grace notes out from x = 0. The width ends where the next ink may start. */
 function graceRun(list, stemDown) {
@@ -456,6 +461,7 @@ export function measureBar(model, bi, common) {
   const closing = [];
   const glisses = model.glisses.filter((q) => q.from.e.bar === bi);
   for (const { from } of glisses) if (from.g) from.g.gliss = true;
+  const over = model.durations.filter((l) => l.from < bar.start + bar.beats - EPS && l.to > bar.start + EPS);
   // Chords rolled together: find the leftmost ink on any staff first.
   for (const staff of model.staves) {
     const rolled = staff.bars[bi].entries.filter((e) => (e.rolls || []).some((r) => r.low.staff !== r.high.staff));
@@ -472,8 +478,11 @@ export function measureBar(model, bi, common) {
     }
     const list = [];
     for (const [k, entries] of byBeat) {
-      if (entries.every((e) => e.hidden)) continue; // eslint-disable-line no-continue
+      // A rest that is hidden under a heavy line still takes its time.
+      const lined = entries.every((e) => e.hidden);
+      if (lined && !entries.some((e) => over.some((l) => l.staves.includes(staff) && l.from < e.at + e.dur - EPS && l.to > e.at + EPS))) continue; // eslint-disable-line no-continue
       const s = layoutStack(entries);
+      if (lined) s.right = LINE_ROOM;
       s.key = k;
       s.size = staff.size;
       s.staff = staff;
@@ -481,6 +490,12 @@ export function measureBar(model, bi, common) {
       if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = 0.7; const w = clefWidth(c.clef) * 0.7; s.left -= w + 12; c.dx = s.left + 2; }
       list.push(s);
       if (!columns.has(k)) columns.set(k, { beat: k / 4096, staves: [] });
+    }
+    for (const { entries } of model.boxes.filter((q) => q.staff === staff)) {
+      const stackOf = (e) => (e.bar === bi && list.find((s) => s.key === Math.round(e.beat * 4096))) || {};
+      const [first, last] = [stackOf(entries[0]), stackOf(entries[entries.length - 1])];
+      first.left = Math.min(first.left, first.ledgerL) - BOX_ROOM;
+      last.right = Math.max(last.right, last.markR) + BOX_ROOM;
     }
     staffStacks.push(list);
     // Graces that lead to the end of a note's time, or to an invisible one, and

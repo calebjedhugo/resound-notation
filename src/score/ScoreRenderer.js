@@ -21,6 +21,10 @@ const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
 const VOICE_FEE = 4;
 const STAFF_FEE = 8;
 
+// Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
+const SNAP = 0.15;
+const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
+
 /**
  * Joins the slur starts and stops of one instrument and number. Voices and
  * hands may use a number at the same time, so a stop takes the latest open
@@ -104,6 +108,7 @@ export class ScoreRenderer {
     if (this.options.multiMeasureRests) gatherRests(this.model);
     this.pairGlisses();
     this.pairTrills();
+    this.pairLines();
     this.needed = undefined;
     this.common = commonValue(this.model);
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i, this.common)), this.common);
@@ -206,6 +211,53 @@ export class ScoreRenderer {
   }
 
   /**
+   * The lines of brackets and dashes. Solid ones without hooks may frame free
+   * music: one above and one below a staff with the same ends are a box round
+   * the notes between them, and a line that starts at the end of a box, or runs
+   * over a staff that prints no lines, shows how long the music goes on. Both are
+   * drawn heavy and have no words. Runs before the bars are measured, because
+   * they need room.
+   */
+  pairLines() {
+    const { model } = this;
+    this.lines = [];
+    model.boxes = [];
+    model.durations = [];
+    const plain = (l) => l.dash === 'solid' && !l.begin && !l.end;
+    for (const staff of model.staves) {
+      const open = new Map();
+      const found = [];
+      for (const { el, at, voice } of staff.bars.flatMap((b) => b.markers).filter((m) => m.el.line)) {
+        const key = `${voice.id}|${el.id || ''}`;
+        const last = open.get(key);
+        if (el.line === 'start') open.set(key, { staff, from: at, dash: el.dash, begin: el.end, above: el.placement !== 'below', placed: Boolean(el.placement) });
+        else if (last) { found.push({ ...last, to: at, end: el.end }); open.delete(key); }
+      }
+      const lines = found.filter((l) => !plain(l) || l.to - l.from > LINE_LEAST);
+      const near = (a, b) => Math.abs(a - b) < SNAP;
+      const notes = staff.bars.flatMap((b) => b.entries).filter((e) => !e.hidden).sort((a, b) => a.at - b.at);
+      const sides = new Set();
+      for (const top of lines.filter((l) => plain(l) && l.above && l.placed)) {
+        const foot = lines.find((l) => plain(l) && !l.above && near(l.from, top.from) && near(l.to, top.to));
+        const entries = notes.filter((e) => e.at > top.from - SNAP && e.at < top.to - SNAP);
+        if (!foot || !entries.length) continue; // eslint-disable-line no-continue
+        model.boxes.push({ staff, from: top.from, to: top.to, entries });
+        sides.add(top).add(foot);
+      }
+      for (const l of lines.filter((q) => !sides.has(q))) {
+        const box = plain(l) && model.boxes.find((b) => b.staff === staff && near(b.to, l.from));
+        if (box) model.durations.push({ ...l, box, staves: [staff] });
+        else if (plain(l) && bareIn(staff, l)) {
+          // One line for both hands, if neither has a staff to show.
+          const hands = model.staves.filter((s) => this.instrumentOf(s.voices[0]) === this.instrumentOf(staff.voices[0]));
+          const staves = hands.every((s) => bareIn(s, l)) ? hands : [staff];
+          model.durations.push({ ...l, staves, staff: staves[0] });
+        } else this.lines.push(l);
+      }
+    }
+  }
+
+  /**
    * Which word a line of dashes continues, and which word follows it: the
    * three are one line of text. A word like "accel." comes before any other
    * text near the start of the line. A bracket that opens with a hook stands
@@ -243,7 +295,6 @@ export class ScoreRenderer {
     this.ties = [];
     this.slurs = [];
     this.hairpins = [];
-    this.lines = [];
     const end = model.bars.reduce((s, b) => s + b.beats, 0);
     for (const staff of model.staves) {
       const entries = staff.bars.flatMap((b) => b.entries).filter((e) => !e.hidden).sort((a, b) => a.at - b.at || a.voice.slot - b.voice.slot);
@@ -291,20 +342,19 @@ export class ScoreRenderer {
       };
       for (const m of staff.bars.flatMap((b) => b.markers)) {
         const { el } = m;
-        const key = `${el.hairpin ? 'h' : 'l'}|${m.voice.id}|${el.id || ''}`;
+        const key = `${m.voice.id}|${el.id || ''}`;
         if (el.hairpin) {
           const last = open.get(key);
           if ((el.stop || el.start) && last) { this.hairpins.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
           if (el.stop && !last) strayStops.set(key, m.at);
           if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', stray: strayStops.get(key) }); strayStops.delete(key); }
-        } else if (el.line) {
-          if (el.line === 'stop' && open.has(key)) { this.lines.push({ ...open.get(key), to: m.at, end: el.end }); open.delete(key); }
-          if (el.line === 'start') open.set(key, { staff, from: m.at, dash: el.dash, begin: el.end, above: el.placement !== 'below' });
         }
       }
       const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);
-      for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
+      for (const h of open.values()) this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
+    // A tie does not cross the side of a box: it rings on up to it.
+    for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
     for (const t of this.trills) Object.assign(t, this.endTrill(t));
     this.joinLines();
     this.leaveCrossBeams();
@@ -348,6 +398,8 @@ export class ScoreRenderer {
       glisses: byStaff(this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at),
       hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
       lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
+      boxes: byStaff(this.model.boxes, own, (q) => q.entries[0].at, (q) => q.entries[q.entries.length - 1].at),
+      durations: byStaff(this.model.durations, own, (q) => q.from + SNAP, (q) => q.to - SNAP),
     };
   }
 
@@ -649,6 +701,12 @@ export class ScoreRenderer {
     this.frame = null;
     if (this.container) this.container.innerHTML = '';
   }
+}
+
+/** Does a staff print no lines somewhere under this line? */
+function bareIn(staff, { from, to }) {
+  const changes = [{ at: -Infinity, lines: staff.lines }, ...(staff.lineChanges || [])];
+  return changes.some((c, i) => c.lines === 0 && c.at < to - EPS && (i + 1 === changes.length || changes[i + 1].at > from + EPS));
 }
 
 /** The dynamics on the hairpin's side of its staff. */

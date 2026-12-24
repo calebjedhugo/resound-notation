@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, graceTieSide, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, graceTieSide, headInk, hasFlag, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, BOX_SIDE,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -58,6 +58,12 @@ const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes
 const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
 const OTTAVA_STEP = 1.5 * SP; // a dash of the line and the gap after it, equally long
 const OTTAVA_LINE = 2.8;
+// Boxes round free notes, and the lines that show how long these go on.
+const HEAVY = 7;
+const BOX_PAST = 2 * SP; // from the staff to the box, at least
+const BOX_AIR = 2.5 * SP; // from its notes to its side, at most, beyond the least room
+const LINE_GAP = 0.5 * SP; // from such a line to other ink
+const STAFF_BACK = SP; // staff lines that come back start so far before the note
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
@@ -230,6 +236,7 @@ export class SystemDrawer {
     this.hideSilent();
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
+    this.staves.forEach((s) => { this.useStaff(s); this.placeCells(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
     this.staves.forEach((s) => this.attachMarks(s));
     this.staves.forEach((s) => {
@@ -245,6 +252,7 @@ export class SystemDrawer {
       this.drawTuplets(s);
       this.drawOrnaments(s);
       this.drawStringNames(s);
+      this.drawCells(s);
       this.drawOttavas(s, true);
       this.drawLyrics(s);
       // Under a keyboard staff the octave line goes below the dynamics, under any other staff it stays next to the notes.
@@ -270,6 +278,8 @@ export class SystemDrawer {
     const { staff } = s;
     // All ink but the staff itself, for slurs, which may run inside it.
     s.sky.boxes = [];
+    s.rests = [];
+    s.times = [];
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
@@ -278,12 +288,7 @@ export class SystemDrawer {
       const from = this.bars.find((b) => c.at < b.bar.start + b.bar.beats - EPS);
       changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) - (c.forNotes ? 72 : 6)), lines: c.lines });
     }
-    const d = changes.map((c, i) => {
-      const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
-      const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
-      return ys.map((y) => `M${r1(c.x)} ${y}H${r1(to)}`).join('');
-    }).join('');
-    if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${STAFF_LINE}" fill="none"/>`);
+    s.runs = changes.map((c, i) => ({ x0: c.x, x1: i + 1 < changes.length ? changes[i + 1].x : this.endX, lines: c.lines }));
     // Prelude: clef, key, time.
     const sb0 = staff.bars[this.first];
     const gap = SIG_GAP / this.k;
@@ -321,6 +326,22 @@ export class SystemDrawer {
       if (size.keyW) cx += size.keyW / this.k + gap;
       if (size.timeW) this.drawTime(s, next, cx);
     }
+  }
+
+  /** Print another number of staff lines between two places. */
+  setLines(s, x0, x1, lines) {
+    s.runs = s.runs.flatMap((r) => {
+      const [from, to] = [Math.max(r.x0, x0), Math.min(r.x1, x1)];
+      return from >= to ? [r] : [{ ...r, x1: from }, { x0: from, x1: to, lines }, { ...r, x0: to }].filter((q) => q.x1 > q.x0);
+    });
+  }
+
+  /** Print the staff between two places, though the file hides it there. */
+  staffBack(s, x0, x1, at) { if (this.linesAt(s.staff, at) === 0) this.setLines(s, x0, x1, s.staff.lines || 5); }
+
+  drawStaffLines(s) {
+    const d = s.runs.flatMap((r) => (r.lines === 1 ? [40] : Array.from({ length: r.lines }, (_, k) => k * SP)).map((y) => `M${r1(r.x0)} ${y}H${r1(r.x1)}`)).join('');
+    if (d) s.out.unshift(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${STAFF_LINE}" fill="none"/>`);
   }
 
   drawClef(s, clef, x, scale) {
@@ -373,6 +394,7 @@ export class SystemDrawer {
       s.sky.add(x, x + timeWidth(bar) / this.k, 40 - 40 * k, 40 + 40 * k);
       return;
     }
+    if (s.times) s.times.push({ x0: x, x1: x + timeWidth(bar), y0: 0, y1: 80 });
     if (bar.timeSymbol) { s.out.push(this.glyph(bar.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
     const w = timeWidth(bar);
     const row = (digits, y) => {
@@ -447,6 +469,7 @@ export class SystemDrawer {
       out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
       s.sky.add(mid - 12, mid + 12, y, y + 12);
       e.x = mid - width(g) / 2;
+      s.rests.push(e);
       return;
     }
     let x = this.entryX(e);
@@ -470,6 +493,7 @@ export class SystemDrawer {
     }
     if (late) [x, y] = this.clearRest(sb, e, x, y, box(g));
     e.x = x;
+    s.rests.push(e);
     out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
     if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
     const bx = box(g);
@@ -1173,7 +1197,7 @@ export class SystemDrawer {
     const b = this.bars.find((q) => e.at < q.bar.start + q.bar.beats - EPS);
     const after = staff.bars[b.bi + 1];
     const past = g && !g.after ? e.at : e.at + e.dur;
-    let end = Infinity;
+    let end = Math.min(...this.staves[staff.index].cells.filter((c) => c.opens && c.x0 > xa).map((c) => c.x0));
     for (const o of this.staves.flatMap((q) => q.staff.bars[b.bi].entries)) {
       if (o.hidden || o.at < past - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
       const ink = (o.heads || []).flatMap((h) => [h.dx, h.accidental ? h.accidental.dx : 0]);
@@ -1863,6 +1887,13 @@ export class SystemDrawer {
   /** Left edge of a note with its accidentals and the graces before it. */
   leftInk(e) { return Math.min(leftOf(e.x, e.heads || []), this.leftOfGraces(e, false)); }
 
+  /** Both edges of a note or rest, with accidentals, ledger lines, dots, flag, graces and the breath after it. */
+  inkOf(e) {
+    const ink = e.heads ? headInk(e, e.scale, hasFlag(e), e.x) : [{ x0: e.x, x1: e.x + width(restGlyph(e.value)) + (e.dots ? 7 + e.dots * 11 : 0) }];
+    const signs = (e.signs || []).map((q) => q.absX + width(q.glyph));
+    return [Math.min(...ink.map((k) => k.x0), this.leftOfGraces(e, false)), Math.max(...ink.map((k) => k.x1), ...signs)];
+  }
+
   leftOfGraces(e, after) {
     return Math.min(...e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).map((g) => leftOf(g.absX, g.heads)));
   }
@@ -2139,6 +2170,94 @@ export class SystemDrawer {
       }
       push();
     }
+  }
+
+  /** The bar a beat lies in, and where its music may start and must end. */
+  barSpan(at) {
+    const b = this.bars.find((q) => at < q.bar.start + q.bar.beats) || this.bars[this.bars.length - 1];
+    return { b, from: b.colX[0] - b.size.lead / this.k, to: b.x1 - b.size.barlineW / this.k };
+  }
+
+  /** Notes and rests of a staff, in the order of time. */
+  shownEntries(s) { return [...this.staffEntries(s).filter((e) => !e.rest), ...s.rests].sort((a, b) => a.at - b.at); }
+
+  /** Where the boxes round free notes stand: at their own beats, but near the notes inside and clear of all ink. */
+  placeCells(s) {
+    const entries = this.shownEntries(s);
+    s.cells = (this.spanners.boxes.get(s.staff) || []).map((q) => {
+      const [start, end] = [q.entries[0].at, q.entries[q.entries.length - 1].at];
+      const opens = start > this.start - EPS;
+      const closes = end < this.end - EPS;
+      const inks = entries.filter((e) => q.entries.includes(e)).map((e) => this.inkOf(e));
+      const before = entries.filter((e) => e.at < start - EPS).map((e) => this.inkOf(e)[1] + BOX_SIDE);
+      const after = entries.filter((e) => e.at > end + EPS).map((e) => this.inkOf(e)[0] - BOX_SIDE);
+      const left = Math.min(...inks.map((i) => i[0])) - BOX_SIDE;
+      const right = Math.max(...inks.map((i) => i[1])) + BOX_SIDE;
+      return {
+        q, opens, closes,
+        x0: opens ? Math.min(left, Math.max(this.barSpan(start + EPS).from + BOX_SIDE, left - BOX_AIR, ...before, Math.min(this.xAt(q.from), left - SP / 2))) : this.x0 + this.preludeW,
+        x1: closes ? Math.max(right, Math.min(this.barSpan(end + EPS).to - BOX_SIDE, right + BOX_AIR, ...after, Math.max(this.xAt(q.to, true), right + SP / 2))) : this.x1,
+      };
+    });
+  }
+
+  /** The boxes, round all ink of their notes, which always stand on a staff, and the heavy lines after them. */
+  drawCells(s) {
+    for (const { q, opens, closes, x0, x1 } of s.cells) {
+      const ink = s.sky.boxes.filter((b) => b.x0 < x1 && b.x1 > x0);
+      const y0 = Math.min(-BOX_PAST, ...ink.map((b) => b.y0 - BOX_SIDE));
+      const y1 = Math.max(80 + BOX_PAST, ...ink.map((b) => b.y1 + BOX_SIDE));
+      // Broken over two lines of music, it stays open at the break.
+      const d = closes ? `M${r1(x0)} ${r1(y0)}H${r1(x1)}V${r1(y1)}H${r1(x0)}${opens ? 'Z' : ''}`
+        : `M${r1(x1)} ${r1(y0)}H${r1(x0)}${opens ? 'V' : `M${r1(x0)} `}${r1(y1)}H${r1(x1)}`;
+      s.out.push(`<path class="cell-box" d="${d}" fill="none" stroke="currentColor" stroke-width="${HEAVY}"/>`);
+      this.staffBack(s, x0, x1, q.from);
+      s.sky.add(x0 - HEAVY / 2, x1 + HEAVY / 2, y0 - HEAVY / 2, y1 + HEAVY / 2);
+    }
+    for (const l of this.spanners.durations.get(s.staff) || []) this.drawDuration(s, l);
+    this.drawStaffLines(s);
+  }
+
+  /**
+   * A heavy line on the middle line of the staff, or midway between the two
+   * hands, from its box or the last ink before it to what comes next. It takes
+   * the place of the staff's own lines, which come back for the notes after it,
+   * goes on over barlines and breaks, and opens only round a sign that stands in
+   * its way, such as a new time.
+   */
+  drawDuration(s, l) {
+    const staves = this.staves.filter((t) => l.staves.includes(t.staff));
+    const entries = staves.flatMap((t) => this.shownEntries(t));
+    let x0 = this.x0 + this.preludeW;
+    const cell = s.cells.find((c) => c.q === l.box);
+    if (l.from > this.start - EPS) {
+      const { b, from } = this.barSpan(l.from + EPS);
+      const before = entries.filter((e) => e.at < l.from + EPS).map((e) => this.inkOf(e)[1] + LINE_GAP);
+      x0 = cell ? cell.x1 : Math.max(l.from < b.bar.start + EPS ? from + LINE_GAP : this.xAt(l.from), ...before);
+    }
+    let { x1 } = this;
+    let back = x1;
+    if (l.to < this.end + EPS) {
+      const { b, to } = this.barSpan(l.to - EPS);
+      const next = s.cells.find((c) => c.opens && c.x0 > x0 && c.q.from < b.bar.start + b.bar.beats + EPS);
+      const after = entries.filter((e) => e.at > l.from + EPS && e.at < b.bar.start + b.bar.beats - EPS).map((e) => this.inkOf(e)[0]).filter((x) => x > x0);
+      const ink = Math.min(...after) - LINE_GAP;
+      const returns = staves.flatMap((t) => t.runs.filter((r, i) => i && r.x0 > x0 && r.lines && !t.runs[i - 1].lines)).map((r) => r.x0 - LINE_GAP);
+      if (next && next.x0 < ink) { x1 = next.x0; back = x1; } else {
+        x1 = Math.min(to - LINE_GAP, ink - STAFF_BACK, ...returns);
+        back = Math.min(b.x1, x1 + LINE_GAP);
+        if (x1 === ink - STAFF_BACK) staves.forEach((t) => this.staffBack(t, back, b.x1, l.to));
+      }
+    }
+    if (x1 - x0 < LINE_GAP) return;
+    staves.forEach((t) => this.setLines(t, cell ? x0 : x0 - LINE_GAP, back, 0));
+    const y = 40 + (staves.length > 1 ? this.floorBetween(s, staves[staves.length - 1]) / 2 / this.k : 0);
+    let d = `M${r1(x0)} ${r1(y)}`;
+    for (const b of [...s.sky.boxes, ...s.times].filter((q) => q.y0 < y + HEAVY / 2 && q.y1 > y - HEAVY / 2 && q.x0 > x0 && q.x1 < x1).sort((p, q) => p.x0 - q.x0)) {
+      d += `H${r1(b.x0 - LINE_GAP)}M${r1(b.x1 + LINE_GAP)} ${r1(y)}`;
+    }
+    s.out.push(`<path class="duration-line" d="${d}H${r1(x1)}" fill="none" stroke="currentColor" stroke-width="${HEAVY}"/>`);
+    s.sky.add(x0, x1, y - HEAVY / 2, y + HEAVY / 2);
   }
 
   /** How far a mark on the dynamics line reaches above and below its middle. */
@@ -2858,7 +2977,9 @@ export class SystemDrawer {
 
   hideSilent() {
     if (!this.options.hideEmptyStaves || this.isFirst) return;
-    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty || s.staff.bars[b.bi].markers.some((m) => m.el.text !== undefined));
+    const [from, to] = [this.model.bars[this.first], this.model.bars[this.last]].map((b, i) => b.start + i * b.beats);
+    const lined = (s) => this.model.durations.some((l) => l.staves.includes(s.staff) && l.from < to - EPS && l.to > from + EPS);
+    const plays = (s) => lined(s) || this.bars.some((b) => !s.staff.bars[b.bi].empty || s.staff.bars[b.bi].markers.some((m) => m.el.text !== undefined));
     const braces = this.model.groups.filter((g) => g.type === 'brace');
     const keep = this.staves.map(plays);
     for (const g of braces) {
