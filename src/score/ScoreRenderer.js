@@ -84,6 +84,51 @@ export class ScoreRenderer {
 
   // ---- spanners ------------------------------------------------------------
 
+  /**
+   * A beam between two staves fills the space between them. Hairpins, texts
+   * and marks placed above go outside: below the lower staff, or above the
+   * upper one. A dynamic goes along when it belongs to a line down there.
+   * Any other may stay between the staves, if drawDynamics finds it room.
+   */
+  leaveCrossBeams() {
+    const { staves } = this.model;
+    const beams = this.model.voices.flatMap((v) => v.beams).filter((b) => b.cross).map((b) => {
+      const notes = b.entries.filter((e) => !e.rest);
+      const on = notes.flatMap((e) => e.notes.map((n) => n.staff.index));
+      return { notes, from: notes[0].at, to: notes[notes.length - 1].at, hi: Math.min(...on), lo: Math.max(...on) };
+    });
+    if (!beams.length) return;
+    const outside = (b, above) => staves[above ? b.hi : b.lo];
+    const between = (b, staff, above) => staff.index >= b.hi && staff.index <= b.lo && staff !== outside(b, above);
+    for (const h of this.hairpins) {
+      const beam = beams.find((b) => between(b, h.staff, h.above) && b.notes.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
+      if (beam) h.staff = outside(beam, h.above);
+    }
+    const dynamics = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && m.el.placement !== 'above'));
+    /** Does this dynamic start, end or continue the line below the lower staff? */
+    const joins = (m, b) => {
+      const low = dynamics[b.lo].filter((d) => d !== m);
+      const free = (from, to) => !low.some((d) => d.at >= from - EPS && d.at <= to + EPS);
+      const lines = this.hairpins.filter((h) => !h.above && h.staff.index === b.lo);
+      if (lines.some((h) => (h.from > m.at + EPS && h.from <= m.at + 1 && free(h.from - 1, h.from)) || (h.to <= m.at + EPS && h.to >= m.at - 0.5 && free(h.to, m.at)))) return true;
+      return low.some((d) => d.at >= b.from - EPS && d.at < m.at - EPS)
+        && !dynamics[m.staff.index].some((d) => d !== m && d.at >= b.from - EPS && d.at < m.at)
+        && !this.hairpins.some((h) => !h.above && h.staff === m.staff && h.from > m.at - EPS && h.from <= m.at + 1);
+    };
+    for (const m of staves.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
+      const { el } = m;
+      const dynamic = el.dynamic !== undefined;
+      if (!dynamic && (el.text === undefined || el.system)) continue; // eslint-disable-line no-continue
+      const above = dynamic ? el.placement === 'above' : el.placement !== 'below';
+      const beam = beams.find((b) => between(b, m.staff, above) && m.at >= b.from - EPS && m.at <= b.to + EPS);
+      if (!beam || (dynamic && !above && !joins(m, beam))) continue; // eslint-disable-line no-continue
+      const old = m.staff.bars[m.bar].markers;
+      old.splice(old.indexOf(m), 1);
+      m.staff = outside(beam, above);
+      m.staff.bars[m.bar].markers.push(m);
+    }
+  }
+
   collectSpanners() {
     const { model } = this;
     this.ties = [];
@@ -143,12 +188,7 @@ export class ScoreRenderer {
       for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push({ ...h, to: Math.min(end, h.from + 4) });
     }
     this.hairpins = this.hairpins.filter((h) => h.to > h.from + EPS);
-    // A hairpin under notes beamed down to the next staff goes below that staff.
-    for (const h of this.hairpins) {
-      if (h.above) continue; // eslint-disable-line no-continue
-      const crossing = h.staff.voices.flatMap((v) => v.beams).find((b) => b.cross && b.entries.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
-      if (crossing) h.staff = model.staves[Math.max(...crossing.entries.flatMap((e) => e.notes.map((n) => n.staff.index)))];
-    }
+    this.leaveCrossBeams();
     // Slurs may cross the staves of one braced instrument.
     const scopeOf = (staff) => {
       const g = model.groups.find((q) => q.type === 'brace' && staff.voices.some((v) => q.voiceIds.includes(v.id)));

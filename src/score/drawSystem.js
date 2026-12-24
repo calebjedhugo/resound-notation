@@ -21,6 +21,10 @@ const THICK = 10;
 const BEAM = 10;
 const BEAM_GAP = 5;
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
+const CROSS_CLEAR = 0.5 * SP; // from a beam between two staves down to a dynamic
+const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem hanging to such a beam; the second if nothing else fits
+const CROSS_GAP = 8 * SP; // the widest gap two staves open to keep a dynamic between them
+const F_LEAN = 8; // an f leans this far past its width
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const LYRIC = 34;
 const r1 = (v) => Math.round(v * 100) / 100;
@@ -154,6 +158,7 @@ export class SystemDrawer {
     this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
+    this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTies(s);
@@ -178,6 +183,7 @@ export class SystemDrawer {
     this.drawSystemMarks(top);
     this.useStaff(null);
     this.placeStaves();
+    if (this.crossBeamsMoved()) return this.draw(systemWidth);
     this.later.forEach((fn) => fn());
     return this.assemble();
   }
@@ -600,8 +606,11 @@ export class SystemDrawer {
           upper: top, lower: Math.max(...inLower.map((e) => e.notes[0].staff.index)),
           reach: Math.max(...inUpper.flatMap((e) => e.heads.map((h) => h.y))) - Math.min(...inLower.flatMap((e) => e.heads.map((h) => h.y))) + 5.2 * SP + (levels - 1) * 15,
         });
+        const c = this.crossBeams[this.crossBeams.length - 1];
+        Object.assign(c, { beam, notes, hang: inUpper, levels });
+        if (beam.split) return;
         inUpper.forEach((e) => this.staves[top].sky.add(e.stemX - 2, e.stemX + 2, e.top, e.bottom + 1.6 * SP));
-        this.later.push(() => this.drawCrossBeam(beam, notes, inUpper, inLower));
+        this.later.push(() => this.drawCrossBeam(c));
         return;
       }
     }
@@ -624,11 +633,11 @@ export class SystemDrawer {
   /** The beam's slope and height, then its stems and strokes. */
   beamInk(notes, dir, toY, rests = []) {
     const near = notes.map((e) => {
-      const ys = e.heads.map((h) => toY(e, h.y));
+      const ys = e.heads.map((h) => toY(e, h.y, h));
       return dir > 0 ? Math.max(...ys) : Math.min(...ys);
     });
     const far = notes.map((e) => {
-      const ys = e.heads.map((h) => toY(e, h.y));
+      const ys = e.heads.map((h) => toY(e, h.y, h));
       return dir > 0 ? Math.min(...ys) : Math.max(...ys);
     });
     const n = notes.length;
@@ -710,25 +719,129 @@ export class SystemDrawer {
     return b.el.beamBreak !== undefined && b.el.beamBreak <= level + 1 && a.dur > 0;
   }
 
-  /** A beam whose notes sit on two staves, drawn once the staves are placed. */
-  drawCrossBeam(beam, notes, hang, reach) {
-    const yOfHead = (e, y, h) => this.staves[(h || e.heads[0]).note.staff.index].y + y;
-    const lowest = Math.max(...hang.flatMap((e) => e.heads.map((h) => yOfHead(e, h.y, h))));
-    const highest = Math.min(...reach.flatMap((e) => e.heads.map((h) => yOfHead(e, h.y, h))));
+  /**
+   * Place a beam between two staves before the marks, so that they can keep
+   * clear of it. That takes the distance between the staves: a guess at first,
+   * and `crossBeamsMoved` draws the system again if the marks widened it.
+   */
+  shapeCrossBeam(c) {
+    if (!this.apart) this.apart = new Map();
+    if (!this.crossRoom) this.crossRoom = new Map();
+    const key = `${c.upper}|${c.lower}`;
+    const [up, low] = [this.staves[c.upper], this.staves[c.lower]];
+    const { room, stem } = this.crossRoom.get(c.beam) || {}; // the beam stays above `room`, in the lower staff's units
+    const wanted = Math.min(80 + 9 * SP, c.beam.split ? 0 : c.reach);
+    const held = room === undefined ? 0 : this.crossLowest(c, 0) + stem + c.levels * 15 - room;
+    c.apart = Math.max(this.floorBetween(up, low), wanted, held, this.apart.get(key) || 0);
+    this.apart.set(key, c.apart);
+    c.ink = [];
+    if (c.beam.split) { this.drawSplitBeam(c); return; }
+    const { yAt, stems, xs } = this.crossBeamShape(c, 0, c.apart);
+    stems.forEach(([x, y0, y1], i) => c.ink.push({ x0: x - 2, x1: x + 2, y0: Math.min(y0, y1), y1: Math.max(y0, y1), stands: !c.hang.includes(c.notes[i]) }));
+    for (let i = 1; i < xs.length; i += 1) c.ink.push({ x0: xs[i - 1], x1: xs[i], y0: Math.min(yAt(xs[i - 1]), yAt(xs[i])) - c.levels * 15 + 5, y1: Math.max(yAt(xs[i - 1]), yAt(xs[i])) });
+  }
+
+  /** The lowest head whose stem hangs down to the beam. */
+  crossLowest({ hang }, y) { return y + Math.max(...hang.flatMap((e) => e.heads.map((h) => h.y))); }
+
+  /** Whether the staves ended up farther apart than the beams between them assumed. */
+  crossBeamsMoved() {
+    this.passes = (this.passes || 0) + 1;
+    let moved = false;
+    for (const c of this.crossBeams) {
+      const apart = this.staves[c.lower].y - this.staves[c.upper].y;
+      if (apart > c.apart + 0.5 || c.retry) { this.apart.set(`${c.upper}|${c.lower}`, apart); moved = true; }
+    }
+    return moved && this.passes < 6;
+  }
+
+  /** Slope, height and stems of a beam between staves whose top lines lie at `top` and `bottom`. */
+  crossBeamShape(c, top, bottom) {
+    const { notes, hang, levels } = c;
+    const yOfHead = (h) => (h.note.staff.index === c.upper ? top : h.note.staff.index === c.lower ? bottom : this.staves[h.note.staff.index].y) + h.y;
+    const highest = Math.min(...notes.filter((e) => !hang.includes(e)).flatMap((e) => e.heads.map(yOfHead)));
     const xs = notes.map((e) => e.stemX);
-    const levels = Math.max(...notes.map((e) => e.value.flags));
-    const mid = (lowest + highest) / 2 + ((levels - 1) * 15) / 2;
     const a = notes[0].heads[0].y;
     const slope = notes[0].heads[0].note.staff === notes[notes.length - 1].heads[0].note.staff
       ? Math.max(-10, Math.min(10, (notes[notes.length - 1].heads[0].y - a) * 0.3)) : 0;
+    let mid = (this.crossLowest(c, top) + highest) / 2 + ((levels - 1) * 15) / 2;
+    if (this.crossRoom.has(c.beam)) mid = Math.min(mid, bottom + this.crossRoom.get(c.beam).room - Math.abs(slope) / 2);
     const yAt = (x) => mid + slope * ((x - xs[0]) / (xs[xs.length - 1] - xs[0] || 1) - 0.5);
-    notes.forEach((e, i) => {
-      const abs = e.heads.map((h) => yOfHead(e, h.y, h));
+    const stems = notes.map((e, i) => {
+      const abs = e.heads.map(yOfHead);
       // The main beam is the lower edge, so stems from above run through to it.
-      const tip = yAt(xs[i]) - (hang.includes(e) ? 0 : (e.value.flags - 1) * 15);
-      this.overlay.push(line(xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), xs[i], tip, STEM));
+      return [xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), yAt(xs[i]) - (hang.includes(e) ? 0 : (e.value.flags - 1) * 15)];
     });
-    this.overlay.push(this.beamStrokes(notes, xs, yAt, 1));
+    return { xs, yAt, stems };
+  }
+
+  /** A beam whose notes sit on two staves, drawn once the staves are placed. */
+  drawCrossBeam(c) {
+    const { xs, yAt, stems } = this.crossBeamShape(c, this.staves[c.upper].y, this.staves[c.lower].y);
+    stems.forEach(([x, y0, y1]) => this.overlay.push(line(x, y0, x, y1, STEM)));
+    this.overlay.push(this.beamStrokes(c.notes, xs, yAt, 1));
+  }
+
+  /** The beam of a chord on both staves lies outside them, like that of one staff. */
+  drawSplitBeam(c) {
+    const down = c.notes[0].stemDown;
+    const index = down ? c.lower : c.upper;
+    const t = this.staves[index];
+    const shift = (staff) => (staff.index === index ? 0 : down ? -c.apart : c.apart);
+    t.late.push(this.beamInk(c.notes, down ? 1 : -1, (e, y, h) => (h ? y + shift(h.note.staff) : NaN)).svg);
+    c.notes.forEach((e, i) => {
+      const ys = e.heads.map((h) => h.y + shift(h.note.staff));
+      if (i) t.sky.add(c.notes[i - 1].stemX, e.stemX, Math.min(c.notes[i - 1].stemTip, e.stemTip), Math.max(c.notes[i - 1].stemTip, e.stemTip));
+      const toUpper = down ? c.apart : 0;
+      c.ink.push({ x0: e.stemX - 2, x1: e.stemX + 2, y0: Math.min(e.stemTip, ...ys) + toUpper, y1: Math.max(e.stemTip, ...ys) + toUpper, stands: true });
+    });
+    c.notes.forEach((e) => { e.stemTip -= shift(e.notes[0].staff); });
+  }
+
+  /**
+   * Room between the staves for a dynamic beside or under a beam that joins
+   * them: it moves up to 2.5 spaces left, or a little right, to clear stems and
+   * barlines. Under a beam it sits close, and the beam gives way upward.
+   * False if there is none.
+   */
+  fitBetween(s, it, others) {
+    const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
+    const meets = (x0, x1, pad) => (o) => o.x1 > x0 - pad && o.x0 < x1 + pad;
+    const inks = beams.flatMap((c) => c.ink.map((k) => ({ ...k, c })));
+    const lean = /f$/.test(it.el.dynamic) ? F_LEAN : 0;
+    if (!inks.some(meets(it.x0, it.x1 + lean, 4))) return true;
+    const [top, bottom] = this.dynamicInk(it.size);
+    const walls = [...others, ...[this.x0, ...this.bars.map((b) => b.x1)].map((x) => ({ x0: x - 2, x1: x + 2 }))];
+    for (const by of [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50]) {
+      const [x0, x1] = [it.x0 + by, it.x1 + by + lean];
+      const over = inks.filter(meets(x0, x1, 4));
+      if (walls.some(meets(x0, x1, 4)) || over.some((k) => k.stands)) continue; // eslint-disable-line no-continue
+      const low = this.staves[beams[0].lower];
+      const floor = Math.min(0, low.sky.topIn(x0, x1)) - 12 - (bottom - top); // the highest the mark's top may lie, from the lower staff
+      const under = s.sky.bottomIn(x0, x1);
+      const need = (stem) => (over.length ? Math.max(...over.map((k) => this.crossLowest(k.c, 0) + stem + k.c.levels * 15)) + CROSS_CLEAR : Math.max(80, under) + 7);
+      const stem = CROSS_STEMS.find((v) => need(v) - floor <= 80 + CROSS_GAP);
+      if (!stem) continue; // eslint-disable-line no-continue
+      it.x0 = x0;
+      it.x1 = x1 - lean;
+      if (over.length) {
+        const beamLow = Math.max(...over.map((k) => k.y1));
+        const room = floor - CROSS_CLEAR;
+        for (const { c } of over) {
+          if (beamLow <= c.apart + room + 0.5) continue; // eslint-disable-line no-continue
+          const old = this.crossRoom.get(c.beam) || { room, stem };
+          this.crossRoom.set(c.beam, { room: Math.min(room, old.room), stem: Math.min(stem, old.stem) });
+          c.retry = true;
+        }
+        it.mid = Math.max(beamLow, under) + CROSS_CLEAR - top - 8;
+      } else {
+        // Beside the beam: toward the middle of the space, up to 1.75 spaces lower than it has to be.
+        const high = Math.max(80, under) + 7;
+        it.mid = high + Math.max(0, Math.min(1.75 * SP, (beams[0].apart + floor - high) / 2)) - top - 8;
+      }
+      return true;
+    }
+    return false;
   }
 
   // ---- marks attached to notes ------------------------------------------
@@ -809,11 +922,15 @@ export class SystemDrawer {
       // With two spaces free inside the staff a slur starts at the note, under the stack; else outside it.
       const room = stemSide || (above ? e.top >= 2 * SP : e.bottom <= 2 * SP);
       if (afterSlurs !== (strong && room && this.slurEnds(e, above))) continue; // eslint-disable-line no-continue
-      const t = e.crossStaff ? this.staves[e.notes[0].staff.index] : s;
+      // A chord on two staves carries its marks on the staff at that end.
+      const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
+      const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
+      const split = near.length && near.length < e.heads.length;
       const cx = e.x + (HEAD_W * e.scale) / 2;
       const dir = above ? -1 : 1;
       const mx = stemSide && !lifted ? e.stemX : cx;
       let y = above ? e.top : e.bottom;
+      if (split) y = above ? Math.min(...near) - 10 : Math.max(...near) + 10;
       if (stemSide) y = above ? Math.min(e.stemTip, e.top) : Math.max(e.stemTip, e.bottom);
       if (strong) y = above ? Math.min(y, t.sky.topIn(mx - 9, mx + 9)) : Math.max(y, t.sky.bottomIn(mx - 9, mx + 9));
       let gap = strong || dotted ? 0.4 * SP : 5;
@@ -1110,12 +1227,18 @@ export class SystemDrawer {
   }
 
   /** An f leans over its neighbour, so its advance is less than its ink. */
-  dynAdvance(c) { return box(`dyn-${c}`).x1 - (c === 'f' ? 8 : 0); }
+  dynAdvance(c) { return box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0); }
 
   dynamicSize(text) {
     const letters = [...text];
     if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return { w: textWidth(text, 32, { bold: true }), text: true };
     return { w: letters.reduce((a, c) => a + this.dynAdvance(c), 0) - box(`dyn-${letters[0]}`).x0, letters };
+  }
+
+  /** How far a dynamic reaches above and below its baseline. */
+  dynamicInk({ letters }) {
+    const boxes = (letters || []).map((c) => box(`dyn-${c}`));
+    return letters ? [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))] : [-24, 10];
   }
 
   /** Dynamics and the hairpins between them share one level. */
@@ -1133,12 +1256,20 @@ export class SystemDrawer {
         items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el: { dynamic: d }, above: false });
       }
     }
+    items.push(...(s.guests || []));
     // Two dynamics close together sit side by side, never on top of each other.
     items.sort((a, b) => a.x0 - b.x0);
     items.forEach((it, i) => {
       const prev = items.slice(0, i).reverse().find((o) => o.above === it.above);
       if (prev && it.x0 < prev.x1 + 5) { const by = prev.x1 + 5 - it.x0; it.x0 += by; it.x1 += by; }
     });
+    for (const it of [...items]) {
+      if (it.above || this.fitBetween(s, it, items.filter((o) => o !== it && !o.above))) continue; // eslint-disable-line no-continue
+      // No room under a beam between two staves: the mark goes below the lower one.
+      items.splice(items.indexOf(it), 1);
+      const low = this.staves[this.crossBeams.find((c) => c.upper === s.staff.index).lower];
+      (low.guests = low.guests || []).push(it);
+    }
     const points = [...items];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
       if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
@@ -1162,12 +1293,13 @@ export class SystemDrawer {
     items.sort((a, b) => a.x0 - b.x0);
     const lines = [];
     for (const it of items) {
+      if (it.mid !== undefined) { lines.push({ x1: -Infinity, mid: it.mid, items: [it] }); continue; } // eslint-disable-line no-continue
       const l = lines.find((q) => q.above === it.above && it.x0 - q.x1 < 60 && it.x0 > q.x1 - 14);
       if (l) { l.items.push(it); l.x1 = Math.max(l.x1, it.x1); } else lines.push({ above: it.above, x1: it.x1, items: [it] });
     }
     for (const l of lines) {
-      const mid = l.above
-        ? Math.min(...l.items.map((i) => Math.min(-6, s.sky.topIn(i.x0, i.x1) - 6) - (i.hairpin ? 12 : 12)))
+      const mid = l.mid !== undefined ? l.mid : l.above
+        ? Math.min(...l.items.map((i) => Math.min(-6, s.sky.topIn(i.x0, i.x1) - 6) - (i.hairpin ? 12 : Math.max(12, 8 + this.dynamicInk(i.size)[1]))))
         : Math.max(...l.items.map((i) => Math.max(88, s.sky.bottomIn(i.x0, i.x1) + 7) + (i.hairpin ? 12 : 18)));
       for (const it of l.items) {
         if (it.hairpin) {
@@ -1183,7 +1315,8 @@ export class SystemDrawer {
             let x = it.x0 - box(`dyn-${it.size.letters[0]}`).x0;
             s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
           }
-          s.sky.add(it.x0, it.x1, y - 24, y + 10);
+          const [top, bottom] = it.above || it.mid !== undefined ? this.dynamicInk(it.size) : [-24, 10];
+          s.sky.add(it.x0, it.x1, y + top, y + bottom);
         }
       }
     }
@@ -1399,13 +1532,17 @@ export class SystemDrawer {
 
   // ---- vertical ----------------------------------------------------------
 
+  /** The least distance from one staff to the next. */
+  floorBetween(up, s) {
+    const together = this.model.groups.some((g) => {
+      const has = (t) => t.staff.voices.some((v) => g.voiceIds.includes(v.id));
+      return g.type === 'brace' && has(up) && has(s);
+    });
+    return 80 * up.k + (together ? this.options.braceGap : this.options.staffGap);
+  }
+
   placeStaves() {
     this.overlay = [];
-    const { groups } = this.model;
-    const together = (a, b) => groups.some((g) => {
-      const has = (st) => st.voices.some((v) => g.voiceIds.includes(v.id));
-      return has(a) && has(b) && g.type === 'brace';
-    });
     let y = 0;
     const shown = this.shown();
     shown.forEach((s, i) => {
@@ -1420,9 +1557,8 @@ export class SystemDrawer {
           const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
           if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + 12);
         }
-        for (const c of this.crossBeams) if (c.lower === s.staff.index && c.upper === up.staff.index) need = Math.max(need, Math.min(80 + 9 * SP, c.reach));
-        const floor = 80 * up.k + (together(up.staff, s.staff) ? this.options.braceGap : this.options.staffGap);
-        y += Math.max(floor, need);
+        for (const c of this.crossBeams) if (c.lower === s.staff.index && c.upper === up.staff.index) need = Math.max(need, c.apart);
+        y += Math.max(this.floorBetween(up, s), need);
       }
       s.y = y;
     });
