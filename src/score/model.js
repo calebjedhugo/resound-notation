@@ -558,6 +558,9 @@ function assignStems(voices) {
       const first = notes[0];
       if (!first) continue; // eslint-disable-line no-continue
       b.cross = notes.some((e) => e.crossStaff) && new Set(notes.flatMap((e) => e.notes.map((n) => n.staff.index))).size > 1;
+      // One chord on both staves leaves no room between them: the beam goes
+      // outside, on the side of the staff that holds more of its notes.
+      b.split = b.cross && notes.some((e) => new Set(e.notes.map((n) => n.staff)).size > 1);
       const asked = notes.find((e) => e.el.stem === 'up' || e.el.stem === 'down');
       const down = asked ? asked.el.stem === 'down'
         : notes.some((e) => e.forced && !e.alone) ? first.forced === 'down'
@@ -565,6 +568,7 @@ function assignStems(voices) {
       b.stemDown = down;
       notes.forEach((e) => {
         // A beam between staves: upper-staff notes hang down, lower ones reach up.
+        if (b.split) { const top = Math.min(...notes.map((x) => x.notes[0].staff.index)); e.stemDown = notes.filter((x) => x.notes[0].staff.index !== top || x.notes.some((n) => n.staff !== x.notes[0].staff)).length * 2 >= notes.length; return; }
         e.stemDown = b.cross ? e.notes[0].staff.index === Math.min(...notes.map((x) => x.notes[0].staff.index)) : down;
       });
     }
