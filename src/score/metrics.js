@@ -59,11 +59,11 @@ export function textWidth(text, size, style = {}) {
   return w * size * (style.bold ? 1.06 : 1);
 }
 
-/** Heights a staff's ink reaches, sampled every half space along the system. */
+/** Heights a staff's ink reaches, sampled every half space (`step`) along the system. */
 export class Skyline {
-  constructor(x0, x1) {
+  constructor(x0, x1, step = 10) {
     this.x0 = x0;
-    this.step = 10;
+    this.step = step;
     const n = Math.max(1, Math.ceil((x1 - x0) / this.step) + 1);
     this.top = new Float64Array(n).fill(Infinity);
     this.bottom = new Float64Array(n).fill(-Infinity);
@@ -76,7 +76,8 @@ export class Skyline {
     return [lo, hi];
   }
 
-  add(x0, x1, y0, y1) {
+  add(x0, x1, y0, y1, voice) {
+    if (this.boxes) this.boxes.push({ x0, x1, y0, y1, voice });
     const [lo, hi] = this.range(x0, x1);
     for (let i = lo; i <= hi; i += 1) {
       if (y0 < this.top[i]) this.top[i] = y0;

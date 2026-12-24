@@ -107,14 +107,24 @@ describe('augmentation dots', () => {
     });
   });
 
-  test('a tie from a flagged chord starts after the dots', () => {
-    const chord = (length, extra) => [n('E4', length, extra), n('G4', length, extra)];
+  // An outer tie passes over the dots (rule ties); one between the notes starts after them.
+  test('ties from a flagged chord never touch its dots', () => {
+    const chord = (length, extra) => ['E4', 'G4', 'B4'].map((pitch) => n(pitch, length, extra));
     const source = song(voice([chord('1/8', { dotted: true, tie: 'start' }), chord('1/4', { tie: 'stop' }), { rest: true, length: '1/16' }, { rest: true, length: '1/2' }]));
     const { body } = new ScoreRenderer().setSong(source).layout(1000);
-    const ties = [...body.matchAll(/class="tie" d="M([\d.-]+)/g)].map((m) => Number(m[1]));
-    const dot = read(source).pick(/^dot$/)[0];
-    expect(ties).toHaveLength(2);
-    ties.forEach((x) => expect(x).toBeGreaterThan(dot.x1));
+    const ties = [...body.matchAll(/class="tie" d="M([\d.-]+) ([\d.-]+)C([\d. -]+)/g)].map((m) => [m[1], m[2], ...m[3].trim().split(' ')].map(Number)).sort((p, q) => p[1] - q[1]);
+    const dots = read(source).pick(/^dot$/);
+    expect(ties).toHaveLength(3);
+    expect(dots).toHaveLength(3);
+    expect(ties[1][0]).toBeGreaterThan(dots[0].x1);
+    for (const [x0, y0, x1, y1, x2, y2, x3, y3] of ties) {
+      for (let i = 0; i <= 40; i += 1) {
+        const [t, m] = [i / 40, 1 - i / 40];
+        const at = (a, b, c, d) => m * m * m * a + 3 * m * m * t * b + 3 * m * t * t * c + t * t * t * d;
+        const [x, y] = [at(x0, x1, x2, x3), at(y0, y1, y2, y3)];
+        dots.forEach((d) => expect(x > d.x0 - 1 && x < d.x1 + 1 && y > d.y0 - 1 && y < d.y1 + 1).toBe(false));
+      }
+    }
   });
 });
 

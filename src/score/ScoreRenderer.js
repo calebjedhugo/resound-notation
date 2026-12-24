@@ -43,6 +43,7 @@ export class ScoreRenderer {
     this.song = song;
     this.model = buildModel(song);
     if (this.options.multiMeasureRests) gatherRests(this.model);
+    this.pairGlisses();
     this.needed = undefined;
     this.common = commonValue(this.model);
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i, this.common)), this.common);
@@ -92,7 +93,6 @@ export class ScoreRenderer {
     this.ties = [];
     this.slurs = [];
     this.trills = [];
-    this.glisses = [];
     this.hairpins = [];
     this.lines = [];
     const end = model.bars.reduce((s, b) => s + b.beats, 0);
@@ -104,7 +104,9 @@ export class ScoreRenderer {
         for (const n of e.notes) {
           if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
           if (n.tie !== 'start' && n.tie !== 'continue') continue; // eslint-disable-line no-continue
-          const next = (byStart.get(Math.round((e.at + e.dur) * 1024)) || []).filter((o) => !o.rest);
+          let next = (byStart.get(Math.round((e.at + e.dur) * 1024)) || []).filter((o) => !o.rest);
+          // Hidden rests, as after a fermata, do not break a tie.
+          if (!next.length) next = [entries.find((o) => o.voice === e.voice && o.at > e.at + EPS)].filter((o) => o && !o.rest);
           next.sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
           for (const o of next) {
             const m = o.notes.find((q) => (n.pitch ? q.pitch === n.pitch : q.pos === n.pos) && (q.tie === 'stop' || q.tie === 'continue')) || (o.voice === e.voice && o.notes.find((q) => q.pitch === n.pitch));
@@ -123,16 +125,6 @@ export class ScoreRenderer {
         }
       }
       openTrill.forEach((e) => this.trills.push({ staff, from: e, to: null }));
-      const openGliss = new Map();
-      for (const e of entries) {
-        for (const n of e.notes) {
-          for (const g of [].concat(n.src.gliss || []).sort((a) => (a.type === 'stop' ? -1 : 1))) {
-            const key = `${e.voice.id}|${g.id}`;
-            if (g.type === 'start') openGliss.set(key, { from: e, fromNote: n, line: g.line });
-            else if (openGliss.has(key)) { this.glisses.push({ ...openGliss.get(key), to: e, toNote: n }); openGliss.delete(key); }
-          }
-        }
-      }
       const open = new Map();
       const strayStops = new Map();
       // A hairpin whose stop is missing ends at the next one or the next dynamic.
@@ -171,27 +163,8 @@ export class ScoreRenderer {
       const past = h.to - bar.start;
       if (h.from < bar.start - EPS && (past < 0.1 || (past < 0.25 && nextDynamic(h, bar.start - EPS) < h.to))) h.toAtBreak = bar.start;
     }
-    // Slurs may cross the staves of one braced instrument.
-    const scopeOf = (staff) => {
-      const g = model.groups.find((q) => q.type === 'brace' && staff.voices.some((v) => q.voiceIds.includes(v.id)));
-      return g ? g.voiceIds[0] : staff.voices[0].id;
-    };
-    const open = new Map();
-    const ends = model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((e) => !e.hidden).sort((a, b) => a.at - b.at);
-    const take = (list, scope, at, ref) => {
-      const marks = [].concat(list || []);
-      for (const m of marks.filter((q) => q.type === 'stop')) {
-        const key = `${scope}|${m.id}`;
-        const o = open.get(key);
-        if (o) { open.delete(key); this.addSlur(o.ref, ref, o.mark); }
-      }
-      for (const m of marks.filter((q) => q.type === 'start')) open.set(`${scope}|${m.id}`, { ref, mark: m });
-    };
-    for (const e of ends) {
-      const scope = scopeOf(e.staff);
-      e.graces.filter((g) => !g.after).forEach((g) => take(g.src.slurs, scope, e.at, { e, g }));
-      take(e.el.slurs, scope, e.at, { e });
-      e.graces.filter((g) => g.after).forEach((g) => take(g.src.slurs, scope, e.at, { e, g }));
+    this.pairSlurs();
+    for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
       // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
       const old = e.ev.notes.map((n) => n.slur).filter(Boolean);
       for (const t of old) {
@@ -219,17 +192,153 @@ export class ScoreRenderer {
       ties: byStaff(this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at),
       slurs: this.slurs.filter((q) => q.from.e.at < end - EPS && q.to.e.at >= start - EPS),
       trills: byStaff(this.trills, own, (q) => q.from.at, (q) => (q.to || q.from).at + (q.to || q.from).dur),
-      glisses: byStaff(this.glisses, (q) => q.from.staff, (q) => q.from.at, (q) => q.to.at),
+      glisses: byStaff(this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at),
       hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
       lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
     };
+  }
+
+  /** The part a voice belongs to; without `part`, its brace, else its staff. */
+  instrumentOf(voice) {
+    if (voice.part !== undefined) return `p:${voice.part}`;
+    const g = this.model.groups.find((q) => q.type === 'brace' && q.voiceIds.includes(voice.id));
+    return g ? `g:${g.voiceIds[0]}` : `s:${voice.staff.index}`;
+  }
+
+  /**
+   * Glissandi, and the rolled chords some programs write as a wavy glissando
+   * whose two ends share a beat. Runs before the bars are measured, because
+   * both need room. A start or stop left alone is dropped.
+   */
+  pairGlisses() {
+    const { model } = this;
+    model.glisses = [];
+    let starts = [];
+    let stops = [];
+    for (const voice of model.voices) {
+      const instrument = this.instrumentOf(voice);
+      for (const { entry: e } of voice.events) {
+        const take = (notes, g, at) => {
+          for (const n of notes) {
+            for (const mark of [].concat(n.src.gliss || [])) (mark.type === 'start' ? starts : stops).push({ e, g, n, at, mark, voice, instrument });
+          }
+        };
+        const before = e.graces.filter((g) => !g.after);
+        before.forEach((g, i) => take(g.notes, g, e.at - EPS * (before.length - i)));
+        if (!e.hidden) take(e.notes, undefined, e.at);
+        e.graces.filter((g) => g.after).forEach((g, i) => take(g.notes, g, e.at + EPS * (i + 1)));
+        if (e.el.arpeggio && !e.hidden && e.notes.length) this.addRoll({ e, n: e.notes[0] }, { e, n: e.notes[e.notes.length - 1] });
+      }
+    }
+    const together = (o, z) => Math.abs(o.at - z.at) < EPS / 2 && (o.n === z.n || (o.mark.line === 'wavy' && !o.g && !z.g));
+    // A glissando ends where its own voice next plays, whichever voice it joins.
+    const next = (o, z) => o.at < z.at - EPS / 2 && !o.voice.events.some(({ entry: q }) => q.at > o.e.at + EPS && q.at < z.e.at - EPS
+      && !q.hidden && q.notes.some((n) => n.tie !== 'stop' && n.tie !== 'continue'));
+    const sameVoice = (o, z) => o.voice === z.voice;
+    const sameStaff = (o, z) => o.voice.staff === z.voice.staff;
+    const pair = (tests) => {
+      stops = stops.filter((z) => {
+        const mine = starts.filter((o) => o.instrument === z.instrument && o.mark.id === z.mark.id);
+        const o = tests.map((t) => mine.filter((q) => t(q, z)).pop()).find(Boolean);
+        if (!o) return true;
+        starts = starts.filter((q) => q !== o);
+        if (together(o, z) && o.n !== z.n) this.addRoll(o, z);
+        else model.glisses.push({ from: o, to: z, line: o.mark.line });
+        return false;
+      });
+    };
+    starts.sort((a, b) => a.at - b.at);
+    stops.sort((a, b) => a.at - b.at);
+    pair([
+      (o, z) => sameVoice(o, z) && next(o, z),
+      (o, z) => sameVoice(o, z) && together(o, z),
+      (o, z) => sameStaff(o, z) && together(o, z),
+      together,
+    ]);
+    pair([(o, z) => sameStaff(o, z) && next(o, z), next]);
+  }
+
+  /** A rolled chord from one note to another, on one staff or across several. */
+  addRoll(a, b) {
+    const [low, high] = a.n.staff.index > b.n.staff.index || (a.n.staff === b.n.staff && a.n.pos < b.n.pos) ? [a.n, b.n] : [b.n, a.n];
+    const roll = { at: a.e.at, low, high };
+    const first = Math.min(high.staff.index, a.e.staff.index, b.e.staff.index);
+    const last = Math.max(low.staff.index, a.e.staff.index, b.e.staff.index);
+    for (const staff of this.model.staves.slice(first, last + 1)) {
+      for (const e of staff.bars[a.e.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
+    }
+  }
+
+  /**
+   * Numbered slurs. Two voices or hands may use one number at the same time,
+   * so a stop looks for its start in its own voice first. What that leaves
+   * over pairs within the staff, then across the staves of one instrument.
+   */
+  pairSlurs() {
+    const { model } = this;
+    const pairs = [];
+    let starts = [];
+    let stops = [];
+    for (const voice of model.voices) {
+      const instrument = this.instrumentOf(voice);
+      const open = [];
+      for (const { entry: e } of voice.events) {
+        const take = (list, g) => {
+          const marks = [].concat(list || []);
+          // A grace note before the beat comes earlier than any note on it.
+          const at = e.at + (!g ? 0 : g.after ? EPS : -EPS);
+          for (const mark of marks.filter((m) => m.type === 'stop')) {
+            const end = { ref: { e, g }, mark, at, voice, instrument };
+            const i = open.map((o) => o.mark.id).lastIndexOf(mark.id);
+            if (i >= 0) pairs.push([open.splice(i, 1)[0], end]); else stops.push(end);
+          }
+          for (const mark of marks.filter((m) => m.type === 'start')) open.push({ ref: { e, g }, mark, at, voice, instrument });
+        };
+        e.graces.filter((g) => !g.after).forEach((g) => take(g.src.slurs, g));
+        take(e.el.slurs);
+        e.graces.filter((g) => g.after).forEach((g) => take(g.src.slurs, g));
+      }
+      starts.push(...open);
+    }
+    for (const near of [(o, z) => o.voice.staff === z.voice.staff, (o, z) => o.instrument === z.instrument]) {
+      starts.sort((a, b) => a.at - b.at);
+      stops = stops.sort((a, b) => a.at - b.at).filter((z) => {
+        const o = starts.filter((q) => q.at < z.at - EPS / 2 && q.mark.id === z.mark.id && near(q, z)).pop();
+        if (!o) return true;
+        starts = starts.filter((q) => q !== o);
+        pairs.push([o, z]);
+        return false;
+      });
+    }
+    // Two slurs that swap voices leave a stop, then a start, inside one pair.
+    for (const z of stops) {
+      const lies = ([a, b], o) => a.at < z.at - EPS / 2 && z.at <= o.at && o.at < b.at - EPS / 2;
+      const alike = (o) => o.instrument === z.instrument && o.mark.id === z.mark.id;
+      const pair = pairs.find((q) => alike(q[0]) && starts.some((o) => alike(o) && lies(q, o)));
+      if (!pair) continue; // eslint-disable-line no-continue
+      const o = starts.find((q) => alike(q) && lies(pair, q));
+      starts = starts.filter((q) => q !== o);
+      pairs.push([o, pair[1]]);
+      pair[1] = z;
+    }
+    const shown = ({ e, g }) => Boolean(g) || !e.hidden;
+    pairs.sort(([, a], [, b]) => a.at - b.at);
+    for (const [o, z] of pairs) if (shown(o.ref) && shown(z.ref)) this.addSlur(o.ref, z.ref, o.mark);
   }
 
   addSlur(from, to, mark) {
     if (from.e === to.e && !from.g && !to.g) return;
     let up;
     const { e } = from;
-    if (e.forced && !e.alone) up = e.forced === 'up';
+    const crossing = !from.g && !to.g && [e, to.e].some((o) => o.beam && o.beam.cross);
+    if (crossing) {
+      // On a beam between two staves Finale's stored side is not the one it prints: the
+      // slur lies on the notehead side. Ends that face both ways take it above, unless
+      // they are on two staves and the file says below.
+      const twoStaves = e.notes[0].staff !== to.e.notes[0].staff;
+      up = e.stemDown === to.e.stemDown ? e.stemDown : !(twoStaves && mark.side === 'below');
+    } else if (mark.side) up = mark.side === 'above';
+    else if (e.forced && !e.alone) up = e.forced === 'up';
     else {
       // Above unless every stem under it points up.
       const { events } = e.voice;

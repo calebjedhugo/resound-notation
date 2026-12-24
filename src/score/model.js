@@ -180,7 +180,7 @@ export function buildModel(input) {
     if (v.largeTime) staff.largeTime = true;
     if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
     const voice = {
-      id, staff, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
+      id, staff, part: v.part, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
     };
     staff.voices.push(voice);
     return voice;
@@ -287,8 +287,9 @@ export function buildModel(input) {
           dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: [...new Set(asList(lead.articulation))], ornaments: asList(lead.ornament),
         };
         ev.entry = entry;
+        const shifted = (n) => (n.staffShift && staves[staff.index + n.staffShift]) || staff;
         entry.notes = pitched.map((n) => {
-          const target = n.staffShift && staves[staff.index + n.staffShift] ? staves[staff.index + n.staffShift] : staff;
+          const target = shifted(n);
           const note = { src: n, staff: target, head: n.notehead || (n.position !== undefined ? 'x' : undefined), tie: n.tie, hidden: Boolean(n.hidden) };
           if (n.position !== undefined) note.pos = n.position - 5;
           else {
@@ -308,8 +309,9 @@ export function buildModel(input) {
           notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
             const p = parsePitchName(n.pitch || n.unpitched);
             const at = after ? ev.at + ev.dur - 2 * EPS : ev.at;
+            const on = shifted(n);
             return {
-              src: n, staff, pos: p.index - staff.middleAt(at) - staff.ottavaAt(at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff: on, pos: p.index - on.middleAt(at) - on.ottavaAt(at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));

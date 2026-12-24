@@ -461,7 +461,7 @@ function readPart(partEl, partId, report, grid) {
         if (ties.includes('start') && ties.includes('stop')) note.tie = 'continue';
         else if (ties.includes('start')) note.tie = 'start';
         else if (ties.includes('stop')) note.tie = 'stop';
-        else if (ties.includes('let-ring')) note.letRing = true;
+        if (ties.includes('let-ring')) note.letRing = true;
         const head = childText(el, 'notehead');
         if (head && head !== 'normal') note.notehead = head;
         const look = child(el, 'notehead') ? child(el, 'notehead').attrs : {};
@@ -735,9 +735,12 @@ export function importMusicXml(xml) {
           for (const e of (v !== null && m.voices.get(v)) || []) {
             if (e.beat - at > EPS) items.push({ beat: at, dur: e.beat - at, ratio: [1, 1], tuplets: [], where: m.where, element: hiddenRest(e.beat - at) });
             // A chord moves whole; a member may also sit on another staff again.
-            for (const n of e.notes) {
-              const shift = e.staff - staff + (n.staffShift || 0);
-              if (shift) n.staffShift = shift; else delete n.staffShift;
+            // So does a grace note, which may go with its own note or stay behind.
+            for (const c of [e, ...(e.graces || []), ...(e.gracesAfter || [])]) {
+              for (const n of c.notes) {
+                const shift = c.staff - staff + (n.staffShift || 0);
+                if (shift) n.staffShift = shift; else delete n.staffShift;
+              }
             }
             items.push({ ...e, element: withTrueBeats(entryElement(e), e) });
             at = e.beat + e.dur;
@@ -784,6 +787,7 @@ export function importMusicXml(xml) {
         voices.push({
           id,
           staff: staffId,
+          part: part.id,
           clef: opening.clef || 'treble',
           keySignature: opening.keySignature || 'C',
           ...(opening.keyHidden ? { keyHidden: true } : {}),
