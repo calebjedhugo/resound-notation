@@ -6,10 +6,10 @@
 import { buildModel } from './model.js';
 import { layoutLyrics } from './lyrics.js';
 import {
-  measureBar, sizeEmptyBars, breakSystems, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
+  measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
+  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
 } from './drawSystem.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
@@ -22,6 +22,65 @@ const NAMES_SHARE = 0.25; // of a line's width, the most that full names may tak
 export const FONT_STACK = "'Times New Roman', Times, 'Liberation Serif', serif";
 // 1.75 mm to a staff space at 96 dpi, as in NotationRenderer.
 const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
+
+// What it costs a slur, in quarter notes of length, to end in another voice or on another staff.
+const VOICE_FEE = 4;
+const STAFF_FEE = 8;
+
+// Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
+const SNAP = 0.15;
+const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
+const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
+
+/**
+ * Joins the slur starts and stops of one instrument and number. Voices and
+ * hands may use a number at the same time, so a stop takes the latest open
+ * start of its own voice. A slur that changes voice leaves an end over there,
+ * or makes its voices pair ends that lie far apart: an end left over takes the
+ * nearest partner, also out of a pair that is longer, whose other end then
+ * looks on in the same way.
+ */
+const matchSlurs = (starts, stops) => {
+  const mate = new Map();
+  const free = (q) => !mate.has(q);
+  const join = (o, z) => { mate.set(o, z); mate.set(z, o); };
+  const before = (o, z) => o.at < z.at - EPS / 2;
+  const cost = (a, b) => {
+    const [o, z] = a.mark.type === 'start' ? [a, b] : [b, a];
+    if (!before(o, z)) return Infinity;
+    if (o.voice === z.voice) return z.at - o.at;
+    return z.at - o.at + (o.voice.staff === z.voice.staff ? VOICE_FEE : STAFF_FEE);
+  };
+  starts.sort((a, b) => a.at - b.at);
+  stops.sort((a, b) => a.at - b.at);
+  for (const z of stops) {
+    const o = starts.filter((q) => q.voice === z.voice && free(q) && before(q, z)).pop();
+    if (o) join(o, z);
+  }
+  // Each exchange puts a cheaper pair in the place of a dearer one, so this ends.
+  const left = [...stops, ...starts].filter(free);
+  while (left.length) {
+    const end = left.shift();
+    let best;
+    let least = Infinity;
+    for (const q of free(end) ? (end.mark.type === 'start' ? stops : starts) : []) {
+      const price = cost(end, q);
+      if (price < least && (free(q) || price < cost(q, mate.get(q)))) { best = q; least = price; }
+    }
+    if (best) {
+      const other = mate.get(best);
+      if (other) { mate.delete(other); left.push(other); }
+      join(best, end);
+    }
+  }
+  // Two short slurs that swap voices leave a stop, then a start, inside one pair.
+  for (const z of stops.filter(free)) {
+    const inside = (s) => starts.find((o) => free(o) && o.at >= z.at && before(o, mate.get(s)));
+    const s = starts.find((q) => !free(q) && before(q, z) && inside(q));
+    if (s) { join(inside(s), mate.get(s)); join(s, z); }
+  }
+  return starts.filter((o) => !free(o)).map((o) => [o, mate.get(o)]);
+};
 
 export class ScoreRenderer {
   /**
@@ -61,6 +120,8 @@ export class ScoreRenderer {
     gatherRests(this.model, this.options.multiMeasureRests);
     layoutLyrics(this.model);
     this.pairGlisses();
+    this.pairTrills();
+    this.pairLines();
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
@@ -136,8 +197,10 @@ export class ScoreRenderer {
     };
     // A line of dashes takes its words along.
     for (const l of this.lines) {
-      const from = l.word ? Math.min(l.word.at, l.from) : l.from;
-      const beam = !l.system && beams.find((b) => between(b, l.staff, l.above) && b.to >= from - EPS && b.from < l.to - EPS);
+      const run = this.lines.filter((q) => q.head === l.head);
+      const from = Math.min(...run.map((q) => q.from), l.head.word ? l.head.word.at : Infinity);
+      const to = Math.max(...run.map((q) => q.to));
+      const beam = !l.system && beams.find((b) => between(b, l.staff, l.above) && b.to >= from - EPS && b.from < to - EPS);
       if (!beam) continue; // eslint-disable-line no-continue
       const staff = outside(beam, l.above);
       for (const m of [l.word, l.next]) if (m && m.staff === l.staff) move(m, staff);
@@ -166,35 +229,96 @@ export class ScoreRenderer {
   }
 
   /**
+   * The lines of brackets and dashes. Solid ones without hooks may frame free
+   * music: one above and one below a staff with the same ends are a box round
+   * the notes between them, and a line that starts at the end of a box, or runs
+   * over a staff that prints no lines, shows how long the music goes on. Both are
+   * drawn heavy and have no words. Runs before the bars are measured, because
+   * they need room.
+   */
+  pairLines() {
+    const { model } = this;
+    this.lines = [];
+    model.boxes = [];
+    model.durations = [];
+    const plain = (l) => l.dash === 'solid' && !l.begin && !l.end;
+    for (const staff of model.staves) {
+      const open = new Map();
+      const found = [];
+      for (const { el, at, voice } of staff.bars.flatMap((b) => b.markers).filter((m) => m.el.line)) {
+        const key = `${voice.id}|${el.id || ''}`;
+        const last = open.get(key);
+        if (el.line === 'start') open.set(key, { staff, from: at, dash: el.dash, begin: el.end, above: el.placement !== 'below', placed: Boolean(el.placement) });
+        else if (last) { found.push({ ...last, to: at, end: el.end }); open.delete(key); }
+      }
+      const lines = found.filter((l) => !plain(l) || l.to - l.from > LINE_LEAST);
+      const near = (a, b) => Math.abs(a - b) < SNAP;
+      const notes = staff.bars.flatMap((b) => b.entries).filter((e) => !e.hidden).sort((a, b) => a.at - b.at);
+      const sides = new Set();
+      for (const top of lines.filter((l) => plain(l) && l.above && l.placed)) {
+        const foot = lines.find((l) => plain(l) && !l.above && near(l.from, top.from) && near(l.to, top.to));
+        const entries = notes.filter((e) => e.at > top.from - SNAP && e.at < top.to - SNAP);
+        if (!foot || !entries.length) continue; // eslint-disable-line no-continue
+        model.boxes.push({ staff, from: top.from, to: top.to, entries });
+        sides.add(top).add(foot);
+      }
+      for (const l of lines.filter((q) => !sides.has(q))) {
+        const box = plain(l) && model.boxes.find((b) => b.staff === staff && near(b.to, l.from));
+        if (box) model.durations.push({ ...l, box, staves: [staff] });
+        else if (plain(l) && bareIn(staff, l)) {
+          // One line for both hands, if neither has a staff to show.
+          const hands = model.staves.filter((s) => this.instrumentOf(s.voices[0]) === this.instrumentOf(staff.voices[0]));
+          const staves = hands.every((s) => bareIn(s, l)) ? hands : [staff];
+          model.durations.push({ ...l, staves, staff: staves[0] });
+        } else this.lines.push(l);
+      }
+    }
+  }
+
+  /**
    * Which word a line of dashes continues, and which word follows it: the
    * three are one line of text. A word like "accel." comes before any other
-   * text near the start of the line. A bracket that opens with a hook stands
-   * for itself. What touches a mark of the whole system is printed with it.
+   * text near the start of the line, then the last text there, and of several on
+   * one beat the one about playing, "sul G". A line without a word of its own that
+   * starts soon after the last one goes on with it (`head`). A bracket that opens
+   * with a hook stands for itself. What touches a mark of the whole system is
+   * printed with it.
    */
   joinLines() {
     const { staves, bars } = this.model;
     const change = (m) => CHANGE.test(wordsOf(m.el));
+    const playing = (m) => PLAYING.test(wordsOf(m.el));
     const used = new Set();
+    const nexts = new Set();
     const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el))));
+    for (const l of this.lines) l.head = l;
     const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
-    for (const l of joined) {
+    joined.forEach((l, i) => {
       const top = l.staff.index === 0;
-      const pool = all.flatMap((list, i) => list.filter((m) => (m.el.system ? top && l.above : i === l.staff.index) && wordsAbove(m.el) === l.above));
+      const pool = all.flatMap((list, k) => list.filter((m) => (m.el.system ? top && l.above : k === l.staff.index) && wordsAbove(m.el) === l.above));
       pool.sort((a, b) => a.at - b.at || Boolean(a.el.system) - Boolean(b.el.system));
       const bar = bars.findIndex((b) => l.from < b.start + b.beats - EPS);
-      const since = bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
-      const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && !used.has(m)).reverse();
+      const last = l.dash !== 'solid' && joined.slice(0, i).reverse().find((q) => q.staff === l.staff && q.above === l.above && q.dash === l.dash && !q.end && l.from > q.to - EPS && l.from <= q.to + LINE_PAUSE);
+      const since = last ? last.to - 0.5 : bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
+      const own = (m) => !used.has(m) && (change(m) || !m.el.system);
+      const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && own(m)).reverse();
       const inside = pool.find((m) => m.at > l.from && m.at < l.from + ((l.to - l.from) * 2) / 3 && change(m));
-      l.word = before.find(change) || inside || before[0];
+      l.word = before.find(change) || before.find((m) => playing(m) && m.at > before[0].at - EPS) || inside || before[0];
       if (l.word) used.add(l.word);
-      const after = pool.filter((m) => m !== l.word && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1);
+      else if (last) l.head = last.head;
+      // A line about playing does not lead to a new tempo, which has a line of its own.
+      const plays = l.head.word && !change(l.head.word) && playing(l.head.word);
+      const after = pool.filter((m) => m !== l.word && !nexts.has(m) && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1 && !(plays && change(m)));
       l.next = after.find(change) || after[0];
-    }
-    for (const l of joined.reverse()) {
-      const words = [l.word, l.next].filter(Boolean);
-      l.system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
-      if (l.system) for (const m of words) m.el = { ...m.el, system: true };
-      l.level = Boolean(l.word) && !l.system && levelWord(l.word.el);
+      if (l.next) nexts.add(l.next);
+    });
+    for (const head of joined.filter((l) => l.head === l).reverse()) {
+      const run = joined.filter((l) => l.head === head);
+      const words = [head.word, ...run.map((l) => l.next)].filter(Boolean);
+      const system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
+      if (system) for (const m of words) m.el = { ...m.el, system: true };
+      const level = Boolean(head.word) && !system && levelWord(head.word.el);
+      for (const l of run) Object.assign(l, { system, level });
     }
   }
 
@@ -202,63 +326,68 @@ export class ScoreRenderer {
     const { model } = this;
     this.ties = [];
     this.slurs = [];
-    this.trills = [];
     this.hairpins = [];
-    this.lines = [];
     const end = model.bars.reduce((s, b) => s + b.beats, 0);
     for (const staff of model.staves) {
       const entries = staff.bars.flatMap((b) => b.entries).filter((e) => !e.hidden).sort((a, b) => a.at - b.at || a.voice.slot - b.voice.slot);
       const byStart = new Map();
       for (const e of entries) { const k = Math.round(e.at * 1024); if (!byStart.has(k)) byStart.set(k, []); byStart.get(k).push(e); }
       for (const e of entries) {
-        for (const n of e.notes) {
-          if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
-          if (n.tie !== 'start' && n.tie !== 'continue') continue; // eslint-disable-line no-continue
+        const following = () => {
           let next = (byStart.get(Math.round((e.at + e.dur) * 1024)) || []).filter((o) => !o.rest);
           // Hidden rests, as after a fermata, do not break a tie.
           if (!next.length) next = [entries.find((o) => o.voice === e.voice && o.at > e.at + EPS)].filter((o) => o && !o.rest);
-          next.sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
+          return next.sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
+        };
+        const partner = (n, next) => {
           for (const o of next) {
-            const m = o.notes.find((q) => (n.pitch ? q.pitch === n.pitch : q.pos === n.pos) && (q.tie === 'stop' || q.tie === 'continue')) || (o.voice === e.voice && o.notes.find((q) => q.pitch === n.pitch));
-            if (m) { this.ties.push({ from: e, note: n, to: o, toNote: m }); break; }
+            const stops = o.notes.filter((q) => q.tie === 'stop' || q.tie === 'continue');
+            const toNote = stops.find((q) => (n.pitch ? q.pitch === n.pitch : q.pos === n.pos))
+              || (o.voice === e.voice && o.notes.find((q) => q.pitch === n.pitch))
+              // Where an 8va starts or ends between them, the file may give the same written note an octave apart.
+              || (n.pitch && stops.find((q) => q.pos === n.pos && q.step === n.step && q.alter === n.alter));
+            if (toNote) return { to: o, toNote };
+          }
+          return null;
+        };
+        for (const n of e.notes) {
+          if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
+          const end = (n.tie === 'start' || n.tie === 'continue') && partner(n, following());
+          if (end) this.ties.push({ from: e, note: n, ...end });
+        }
+        for (const g of e.graces.filter((o) => !o.hidden)) {
+          for (const n of g.notes.filter(tiedOn)) {
+            const end = partner(n, g.after ? following() : [e]) || (n.src.letRing && { to: null });
+            if (end) this.ties.push({ from: e, g, note: n, ...end });
           }
         }
       }
-      const openTrill = [];
-      // The stop of a trill line may stand on the note after it. Only a tie carries the trill on to that note.
-      const lastTrilled = (from, stop) => (this.ties.some((t) => t.to === stop) ? stop
-        : entries.filter((e) => e.voice === from.voice && !e.rest && e.at > from.at && e.at < stop.at - 1e-4).pop() || from);
-      for (const e of entries) {
-        for (const t of [].concat(e.el.trillLine || [])) {
-          if (t === 'start') openTrill.push(e);
-          else if (openTrill.length) { const from = openTrill.shift(); this.trills.push({ staff, from, to: lastTrilled(from, e) }); }
-        }
-      }
-      openTrill.forEach((e) => this.trills.push({ staff, from: e, to: null }));
       const open = new Map();
       const strayStops = new Map();
       // A hairpin whose stop is missing ends at the next one or the next dynamic.
       const unstopped = (h, to) => {
+        // A stop at the barline is kept with the bar before, so before its start.
+        if (Math.abs(h.stray - h.from) < EPS) return { ...h, to: h.from };
         // Its stop came first: drawn from right to left, so it opens the other way.
         if (h.stray >= h.from - 4) return { ...h, type: h.type === 'crescendo' ? 'diminuendo' : 'crescendo', from: h.stray, to: h.from };
         return { ...h, to: Math.min(to, nextDynamic(h, h.from + 0.25)) };
       };
       for (const m of staff.bars.flatMap((b) => b.markers)) {
         const { el } = m;
-        const key = `${el.hairpin ? 'h' : 'l'}|${m.voice.id}|${el.id || ''}`;
+        const key = `${m.voice.id}|${el.id || ''}`;
         if (el.hairpin) {
           const last = open.get(key);
           if ((el.stop || el.start) && last) { this.hairpins.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
           if (el.stop && !last) strayStops.set(key, m.at);
           if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', stray: strayStops.get(key) }); strayStops.delete(key); }
-        } else if (el.line) {
-          if (el.line === 'stop' && open.has(key)) { this.lines.push({ ...open.get(key), to: m.at, end: el.end }); open.delete(key); }
-          if (el.line === 'start') open.set(key, { staff, from: m.at, dash: el.dash, begin: el.end, above: el.placement !== 'below' });
         }
       }
-      for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push(unstopped(h, Math.min(end, h.from + 4)));
+      const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);
+      for (const h of open.values()) this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
-    this.hairpins = this.hairpins.filter((h) => h.to > h.from + EPS);
+    // A tie does not cross the side of a box: it rings on up to it.
+    for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
+    for (const t of this.trills) Object.assign(t, this.endTrill(t));
     this.joinLines();
     this.leaveCrossBeams();
     this.hairpins = withoutOverlaps(this.hairpins);
@@ -297,10 +426,12 @@ export class ScoreRenderer {
     return {
       ties: byStaff(this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at),
       slurs: this.slurs.filter((q) => q.from.e.at < end - EPS && q.to.e.at >= start - EPS),
-      trills: byStaff(this.trills, own, (q) => q.from.at, (q) => (q.to || q.from).at + (q.to || q.from).dur),
+      trills: byStaff(this.trills, own, (q) => q.from.at, (q) => q.end),
       glisses: byStaff(this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at),
       hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
       lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
+      boxes: byStaff(this.model.boxes, own, (q) => q.entries[0].at, (q) => q.entries[q.entries.length - 1].at),
+      durations: byStaff(this.model.durations, own, (q) => q.from + SNAP, (q) => q.to - SNAP),
     };
   }
 
@@ -333,9 +464,10 @@ export class ScoreRenderer {
         before.forEach((g, i) => take(g.notes, g, e.at - EPS * (before.length - i)));
         if (!e.hidden) take(e.notes, undefined, e.at);
         e.graces.filter((g) => g.after).forEach((g, i) => take(g.notes, g, e.at + EPS * (i + 1)));
-        if (e.el.arpeggio && !e.hidden && e.notes.length) this.addRoll({ e, n: e.notes[0] }, { e, n: e.notes[e.notes.length - 1] });
+        if (e.el.arpeggio && !e.hidden && e.notes.length) this.addRoll(e, e);
       }
     }
+    const begun = [...starts];
     const together = (o, z) => Math.abs(o.at - z.at) < EPS / 2 && (o.n === z.n || (o.mark.line === 'wavy' && !o.g && !z.g));
     // A glissando ends where its own voice next plays, whichever voice it joins.
     const next = (o, z) => o.at < z.at - EPS / 2 && !o.voice.events.some(({ entry: q }) => q.at > o.e.at + EPS && q.at < z.e.at - EPS
@@ -348,8 +480,8 @@ export class ScoreRenderer {
         const o = tests.map((t) => mine.filter((q) => t(q, z)).pop()).find(Boolean);
         if (!o) return true;
         starts = starts.filter((q) => q !== o);
-        if (together(o, z) && o.n !== z.n) this.addRoll(o, z);
-        else model.glisses.push({ from: o, to: z, line: o.mark.line });
+        if (together(o, z) && o.n !== z.n) this.addRoll(o.e, z.e);
+        else model.glisses.push({ from: o, to: z, line: o.mark.line, text: o.mark.text });
         return false;
       });
     };
@@ -362,72 +494,100 @@ export class ScoreRenderer {
       together,
     ]);
     pair([(o, z) => sameStaff(o, z) && next(o, z), next]);
+    // What is left passes over written notes, up to the next start in its voice.
+    pair([(o, z) => sameVoice(o, z) && o.at < z.at - EPS / 2
+      && !begun.some((p) => sameVoice(p, z) && p.mark.id === z.mark.id && p.at > o.at + EPS / 2 && p.at < z.at - EPS / 2)]);
   }
 
-  /** A rolled chord from one note to another, on one staff or across several. */
+  /** One wave for all notes of a chord, or of the two chords that hold its ends, on one staff or across several. */
   addRoll(a, b) {
-    const [low, high] = a.n.staff.index > b.n.staff.index || (a.n.staff === b.n.staff && a.n.pos < b.n.pos) ? [a.n, b.n] : [b.n, a.n];
-    const roll = { at: a.e.at, low, high };
-    const first = Math.min(high.staff.index, a.e.staff.index, b.e.staff.index);
-    const last = Math.max(low.staff.index, a.e.staff.index, b.e.staff.index);
+    const depth = (n) => n.staff.index * 1000 - n.pos;
+    const notes = [...a.notes, ...b.notes].sort((p, q) => depth(p) - depth(q));
+    const [high, low] = [notes[0], notes[notes.length - 1]];
+    if ((a.rolls || []).some((r) => r.low === low && r.high === high)) return;
+    const roll = { at: a.at, low, high };
+    const first = Math.min(high.staff.index, a.staff.index, b.staff.index);
+    const last = Math.max(low.staff.index, a.staff.index, b.staff.index);
     for (const staff of this.model.staves.slice(first, last + 1)) {
-      for (const e of staff.bars[a.e.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
+      for (const e of staff.bars[a.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
     }
   }
 
   /**
-   * Numbered slurs. Two voices or hands may use one number at the same time,
-   * so a stop looks for its start in its own voice first. What that leaves
-   * over pairs within the staff, then across the staves of one instrument.
+   * Trill lines, by staff. Either end may stand on a rest, often a hidden one that
+   * only holds its place. The line then starts over the note that sounds there, or
+   * over the next one within a beat. A line always begins with "tr", also when the
+   * file does not list the sign. Runs before the bars are measured, because it needs room.
    */
-  pairSlurs() {
-    const { model } = this;
-    const pairs = [];
-    let starts = [];
-    let stops = [];
-    for (const voice of model.voices) {
-      const instrument = this.instrumentOf(voice);
+  pairTrills() {
+    this.trills = [];
+    for (const staff of this.model.staves) {
+      const entries = staff.bars.flatMap((b) => b.entries).sort((a, b) => a.at - b.at || a.voice.slot - b.voice.slot);
+      const shown = (e) => !e.hidden && !e.rest;
+      const noteAt = (at) => entries.filter((e) => shown(e) && e.at <= at + EPS && e.at + e.dur > at + EPS).pop()
+        || entries.find((e) => shown(e) && e.at > at && e.at <= at + 1 + EPS);
       const open = [];
-      for (const { entry: e } of voice.events) {
-        const take = (list, g) => {
-          const marks = [].concat(list || []);
-          // A grace note before the beat comes earlier than any note on it.
-          const at = e.at + (!g ? 0 : g.after ? EPS : -EPS);
-          for (const mark of marks.filter((m) => m.type === 'stop')) {
-            const end = { ref: { e, g }, mark, at, voice, instrument };
-            const i = open.map((o) => o.mark.id).lastIndexOf(mark.id);
-            if (i >= 0) pairs.push([open.splice(i, 1)[0], end]); else stops.push(end);
+      for (const e of entries) {
+        for (const type of [].concat(e.el.trillLine || [])) {
+          if (type === 'start') {
+            const from = shown(e) ? e : noteAt(e.at);
+            if (from) {
+              open.push({ staff, voice: e.voice, from });
+              from.trillLine = true;
+              if (!from.ornaments.includes('trill')) from.ornaments = [...from.ornaments, 'trill'];
+            }
+          } else {
+            const own = open.filter((t) => t.voice === e.voice).pop() || open[open.length - 1];
+            if (own) { open.splice(open.indexOf(own), 1); this.trills.push({ ...own, stop: e }); }
           }
-          for (const mark of marks.filter((m) => m.type === 'start')) open.push({ ref: { e, g }, mark, at, voice, instrument });
-        };
-        e.graces.filter((g) => !g.after).forEach((g) => take(g.src.slurs, g));
-        take(e.el.slurs);
-        e.graces.filter((g) => g.after).forEach((g) => take(g.src.slurs, g));
+        }
       }
-      starts.push(...open);
+      this.trills.push(...open);
     }
-    for (const near of [(o, z) => o.voice.staff === z.voice.staff, (o, z) => o.instrument === z.instrument]) {
-      starts.sort((a, b) => a.at - b.at);
-      stops = stops.sort((a, b) => a.at - b.at).filter((z) => {
-        const o = starts.filter((q) => q.at < z.at - EPS / 2 && q.mark.id === z.mark.id && near(q, z)).pop();
-        if (!o) return true;
-        starts = starts.filter((q) => q !== o);
-        pairs.push([o, z]);
-        return false;
-      });
+  }
+
+  /**
+   * The last note under a trill's line and the time where the line ends. That note is
+   * the last one that begins before the stop, or the stop's own note if it is tied on.
+   * Without a stop only ties carry the trill on. No line passes a rest. A
+   * hidden rest that holds the stop, after the last note's time, takes the line on.
+   */
+  endTrill({ from, stop }) {
+    let last = from;
+    let next;
+    for (const { entry: e } of from.voice.events) {
+      if (e.hidden || e.at <= from.at + EPS) continue; // eslint-disable-line no-continue
+      const before = stop && e.at < stop.at - EPS;
+      const tied = (!stop || e === stop) && this.ties.some((t) => t.to === e && !t.g);
+      if (e.rest || !(before || tied)) { next = e; break; }
+      last = e;
     }
-    // Two slurs that swap voices leave a stop, then a start, inside one pair.
-    for (const z of stops) {
-      const lies = ([a, b], o) => a.at < z.at - EPS / 2 && z.at <= o.at && o.at < b.at - EPS / 2;
-      const alike = (o) => o.instrument === z.instrument && o.mark.id === z.mark.id;
-      const pair = pairs.find((q) => alike(q[0]) && starts.some((o) => alike(o) && lies(q, o)));
-      if (!pair) continue; // eslint-disable-line no-continue
-      const o = starts.find((q) => alike(q) && lies(pair, q));
-      starts = starts.filter((q) => q !== o);
-      pairs.push([o, pair[1]]);
-      pair[1] = z;
+    const reach = stop && stop.hidden ? Math.min(stop.at + stop.dur, next ? next.at : Infinity) : 0;
+    return { to: last, end: Math.max(last.at + last.dur, reach) };
+  }
+
+  /** Numbered slurs: every end, by instrument and number, then joined in pairs. */
+  pairSlurs() {
+    const ends = new Map();
+    for (const voice of this.model.voices) {
+      const instrument = this.instrumentOf(voice);
+      for (const { entry: e } of voice.events) {
+        const take = (list, g, at) => {
+          for (const mark of [].concat(list || [])) {
+            const key = `${instrument} ${mark.id}`;
+            if (!ends.has(key)) ends.set(key, { start: [], stop: [] });
+            const same = ends.get(key)[mark.type];
+            if (same) same.push({ ref: { e, g }, mark, at, voice });
+          }
+        };
+        const before = e.graces.filter((g) => !g.after);
+        before.forEach((g, i) => take(g.src.slurs, g, e.at - EPS * (before.length - i)));
+        take(e.el.slurs, undefined, e.at);
+        e.graces.filter((g) => g.after).forEach((g, i) => take(g.src.slurs, g, e.at + EPS * (i + 1)));
+      }
     }
     const shown = ({ e, g }) => Boolean(g) || !e.hidden;
+    const pairs = [...ends.values()].flatMap(({ start, stop }) => matchSlurs(start, stop));
     pairs.sort(([, a], [, b]) => a.at - b.at);
     for (const [o, z] of pairs) if (shown(o.ref) && shown(z.ref)) this.addSlur(o.ref, z.ref, o.mark);
   }
@@ -590,11 +750,34 @@ export class ScoreRenderer {
   }
 }
 
-/** The first dynamic after a beat, on the hairpin's side of its staff. */
-function nextDynamic({ staff, above }, after) {
+/** Does a staff print no lines somewhere under this line? */
+function bareIn(staff, { from, to }) {
+  const changes = [{ at: -Infinity, lines: staff.lines }, ...(staff.lineChanges || [])];
+  return changes.some((c, i) => c.lines === 0 && c.at < to - EPS && (i + 1 === changes.length || changes[i + 1].at > from + EPS));
+}
+
+/** The dynamics on the hairpin's side of its staff. */
+function dynamicsBeside({ staff, above }) {
   const marks = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && (m.el.placement === 'above') === above);
   const onNotes = above ? [] : staff.bars.flatMap((b) => b.entries).filter((e) => e.el.dynamics);
-  return Math.min(...[...marks, ...onNotes].map((m) => m.at).filter((at) => at > after));
+  return [...marks, ...onNotes];
+}
+
+/** The first of them after a beat. */
+const nextDynamic = (hairpin, after) => Math.min(...dynamicsBeside(hairpin).map((m) => m.at).filter((at) => at > after));
+
+/**
+ * A hairpin that starts and stops at one point lost its length in the file. It
+ * runs from the last note or dynamic before it, or from the hairpin there, to
+ * the next dynamic or hairpin; without one, for 4 beats at most.
+ */
+function stretch(h, before, hairpins) {
+  const near = [...dynamicsBeside(h), ...h.staff.bars.flatMap((b) => b.entries).filter((e) => !e.rest && !e.hidden)].map((m) => m.at);
+  h.from = Math.max(0, ...near.filter((at) => at <= h.from - 0.5), before ? before.to : 0);
+  const next = hairpins.filter((o) => o.staff === h.staff && o.above === h.above && o.from > h.from + EPS && o.to > o.from + EPS).map((o) => o.from);
+  h.to = Math.min(nextDynamic(h, h.from + EPS), ...next);
+  const { bar } = h.staff.bars[h.staff.bars.length - 1];
+  if (h.to === Infinity) h.to = Math.min(h.from + 4, bar.start + bar.beats);
 }
 
 /**
@@ -607,6 +790,7 @@ function withoutOverlaps(hairpins) {
   for (const h of [...hairpins].sort((a, b) => a.from - b.from || b.to - a.to)) {
     const key = `${h.staff.index}|${h.above}`;
     const before = last.get(key);
+    if (h.to < h.from + EPS) stretch(h, before, hairpins);
     if (before && h.to <= before.to + EPS) continue; // eslint-disable-line no-continue
     if (before && h.from < before.to - EPS) before.to = Math.min(h.from, nextDynamic(before, before.from + 0.25));
     last.set(key, h);

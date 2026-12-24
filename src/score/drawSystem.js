@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -54,6 +54,7 @@ const DYN_CLEAR = SP; // between the line and other ink
 const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
 const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
 const DYN_ASIDE = SP; // a dynamic steps this far sideways at most, to stay out of such a drop
+const DYN_JOIN = 3; // between two dynamics on one beat
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
@@ -81,12 +82,23 @@ const BAR_NUMBER = {
 };
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const DESCENT = 7; // what a line of text keeps free under its baseline
+const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes as text
+const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
+const OTTAVA_STEP = 2 * DASH; // a dash of the line and the gap after it
+// Boxes round free notes, and the lines that show how long these go on.
+const HEAVY = 7;
+const BOX_PAST = 2 * SP; // from the staff to the box, at least
+const BOX_AIR = 2.5 * SP; // from its notes to its side, at most, beyond the least room
+const LINE_GAP = 0.5 * SP; // from such a line to other ink
+const STAFF_BACK = SP; // staff lines that come back start so far before the note
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
+/** Words that say how to play, and for how long if a line follows. */
+export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
 /** A text mark's words, one string. */
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
@@ -102,6 +114,15 @@ const dashes = (length) => {
   const n = Math.max(1, Math.round(length / DASH / 2 + 0.5));
   return ` stroke-dasharray="${r1(length / (2 * n - 1))}"`;
 };
+// The wave of a rolled chord, and of a wavy glissando: its glyph, and how much it covers.
+const WAVE = 'wiggleArpeggiatoUp';
+const WAVE_STEP = GLYPHS[WAVE].advance * FU;
+const waveLength = (n) => width(WAVE) + (n - 1) * WAVE_STEP;
+const wavesFor = (length, round = Math.ceil) => Math.max(1, round((length - width(WAVE)) / WAVE_STEP) + 1);
+const ROLL_PAST = 6; // beyond the edge of the outer heads, at least
+const GLISS_TEXT = 26;
+/** Left edge of some heads and their accidentals. */
+const leftOf = (x, heads) => Math.min(...heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0)));
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
 
 /** Where the song keeps the marks of a note, or of a grace note. */
@@ -282,6 +303,7 @@ export class SystemDrawer {
     this.reserveHooks();
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
+    this.staves.forEach((s) => { this.useStaff(s); this.placeCells(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
     this.staves.forEach((s) => this.attachMarks(s));
     this.staves.forEach((s) => {
@@ -297,6 +319,7 @@ export class SystemDrawer {
       this.drawTuplets(s);
       this.drawOrnaments(s);
       this.drawStringNames(s);
+      this.drawCells(s);
       this.drawOttavas(s, true);
       this.drawLyrics(s);
       // Under a keyboard staff the octave line goes below the dynamics, under any other staff it stays next to the notes.
@@ -323,6 +346,8 @@ export class SystemDrawer {
     const { staff } = s;
     // All ink but the staff itself, for slurs, which may run inside it.
     s.sky.boxes = [];
+    s.rests = [];
+    s.times = [];
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
     for (const b of this.bars) {
@@ -339,12 +364,7 @@ export class SystemDrawer {
       changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) + Math.min(c.forNotes ? -LINES_BACK : -6, clef ? clef.dx - SIG_GAP : 0)), lines: c.lines });
     }
     changes.sort((p, q) => p.x - q.x); // at one place the file's own change holds
-    const d = changes.map((c, i) => {
-      const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
-      const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
-      return ys.map((y) => `M${r1(c.x)} ${y}H${r1(to)}`).join('');
-    }).join('');
-    if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${this.pen.staff}" fill="none"/>`);
+    s.runs = changes.map((c, i) => ({ x0: c.x, x1: i + 1 < changes.length ? changes[i + 1].x : this.endX, lines: c.lines }));
     // Prelude: clef, key, time.
     const sb0 = staff.bars[this.first];
     const gap = SIG_GAP / this.k;
@@ -385,6 +405,22 @@ export class SystemDrawer {
       if (size.keyW) cx += size.keyW / this.k + gap;
       if (sb.timeShown && this.linesAt(staff, this.end - 2 * EPS) > 0) this.drawTime(s, sb.timeShown, cx);
     }
+  }
+
+  /** Print another number of staff lines between two places. */
+  setLines(s, x0, x1, lines) {
+    s.runs = s.runs.flatMap((r) => {
+      const [from, to] = [Math.max(r.x0, x0), Math.min(r.x1, x1)];
+      return from >= to ? [r] : [{ ...r, x1: from }, { x0: from, x1: to, lines }, { ...r, x0: to }].filter((q) => q.x1 > q.x0);
+    });
+  }
+
+  /** Print the staff between two places, though the file hides it there. */
+  staffBack(s, x0, x1, at) { if (this.linesAt(s.staff, at) === 0) this.setLines(s, x0, x1, s.staff.lines || 5); }
+
+  drawStaffLines(s) {
+    const d = s.runs.flatMap((r) => (r.lines === 1 ? [40] : Array.from({ length: r.lines }, (_, k) => k * SP)).map((y) => `M${r1(r.x0)} ${y}H${r1(r.x1)}`)).join('');
+    if (d) s.out.unshift(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${this.pen.staff}" fill="none"/>`);
   }
 
   drawClef(s, clef, x, scale) {
@@ -436,6 +472,7 @@ export class SystemDrawer {
       s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k);
       return;
     }
+    if (s.times) s.times.push({ x0: x, x1: x + timeWidth(meter), y0: 0, y1: 80 });
     if (meter.timeSymbol) { s.out.push(this.glyph(meter.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
     const w = timeWidth(meter);
     const row = (digits, y) => {
@@ -523,6 +560,7 @@ export class SystemDrawer {
       out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
       s.sky.add(mid - 12, mid + 12, y, y + 12);
       e.x = mid - width(g) / 2;
+      s.rests.push(e);
       return;
     }
     let x = this.entryX(e);
@@ -546,6 +584,7 @@ export class SystemDrawer {
     }
     if (late) [x, y] = this.clearRest(sb, e, x, y, box(g));
     e.x = x;
+    s.rests.push(e);
     out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
     if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, this.pen.ledger));
     const bx = box(g);
@@ -799,17 +838,19 @@ export class SystemDrawer {
     return line(stemX - SLASH.left, from, stemX + SLASH.right, to, SLASH.thick, ' class="grace-slash"');
   }
 
-  /** The wave left of a rolled chord, half a space past its outer notes. */
+  /** The wave left of a rolled chord, clear past its outer noteheads. */
   drawArpeggio(s, parts, roll) {
     if (roll.drawn === this.staves) return; // each pass has its own staves
     roll.drawn = this.staves;
-    const wave = (x, top, bottom) => `<g class="arpeggio" transform="translate(${r1(x)} ${r1(bottom)}) rotate(-90)">${this.centredWave(bottom - top, 'wiggleArpeggiatoUp')}</g>`;
+    const wave = (x, top, bottom) => `<g class="arpeggio" transform="translate(${r1(x)} ${r1(bottom)}) rotate(-90)">${this.wave(bottom - top)}</g>`;
     const [up, low] = [roll.high, roll.low].map((n) => this.staves[n.staff.index]);
-    const top = yOf(roll.high.pos) - 10;
-    const bottom = yOf(roll.low.pos) + 10;
+    const top = yOf(roll.high.pos) - 10 - ROLL_PAST;
+    const bottom = yOf(roll.low.pos) + 10 + ROLL_PAST;
+    // Whole waves reach a little farther; how far is known once the staves are placed.
+    const more = up === low ? (waveLength(wavesFor(bottom - top)) - (bottom - top)) / 2 : WAVE_STEP / 2;
     const at = this.views.get(1).bars.find((b) => roll.at < b.bar.start + b.bar.beats - EPS);
     const x = at.colX[at.size.cols.findIndex((c) => Math.abs(at.bar.start + c.beat - roll.at) < EPS)] + roll.x;
-    for (const t of up === low ? [up] : [up, low]) t.sky.add(x / t.k - 5, x / t.k + 5, t === up ? top : 0, t === low ? bottom : 80);
+    for (const t of up === low ? [up] : [up, low]) t.sky.add(x / t.k - 5, x / t.k + 5, t === up ? top - more : 0, t === low ? bottom + more : 80);
     if (up === low && up === s) parts.push(wave(x / s.k, top, bottom));
     else {
       this.waves.push({ x, up: up.staff.index, low: low.staff.index });
@@ -1295,12 +1336,18 @@ export class SystemDrawer {
     }
   }
 
+  /** A grace note as `drawTies` sees a note. */
+  tiedGrace(e, g) {
+    return { ...e, sys: g.sys, x: g.absX, heads: g.heads, stemX: g.stemX, stemDown: g.stemDown, value: g.value, el: g.src, beam: g.beam, dots: 0, articulations: [], scale: GRACE };
+  }
+
   drawTies(s) {
     for (const t of this.spanners.ties.get(s.staff) || []) {
       const a = t.from.at >= this.start - EPS && t.from.at < this.end - EPS;
       const z = t.to && t.to.at >= this.start - EPS && t.to.at < this.end - EPS;
       if (!a && !z) continue; // eslint-disable-line no-continue
-      const src = a ? t.from : t.to;
+      const origin = t.g ? this.tiedGrace(t.from, t.g) : t.from;
+      const src = a ? origin : t.to;
       const note = a ? t.note : t.toNote;
       if (src.sys !== this || !src.heads) continue; // eslint-disable-line no-continue
       const target = note.staff === s.staff ? s : this.staves[note.staff.index];
@@ -1311,8 +1358,10 @@ export class SystemDrawer {
       const lead = t.from.stemSide ? t.from : src;
       const far = lead === t.from ? t.to : t.from;
       const turns = lead.stemSide && far && (far.stemDown !== lead.stemDown || (far.forced && !far.stemSide));
+      const small = t.g && graceTieSide(t.from, t.g, t.note);
       let up;
-      if (turns) up = !lead.stemDown;
+      if (small) up = small.up;
+      else if (turns) up = !lead.stemDown;
       else if (src.forced && !src.alone) up = (src.forced === 'up') !== Boolean(src.crossed);
       else if (chord.length > 1) up = this.chordTieUp(chord, note.pos);
       else up = src.stemDown;
@@ -1323,19 +1372,19 @@ export class SystemDrawer {
       const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
       const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
       // Beside a harmonic's diamond too.
-      const inner = within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
+      const inner = small ? small.inner : within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
       const own = src.heads.find((h) => h.note === note);
-      const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * src.scale;
-      let xa = a ? this.tieEnd(t.from, t.note, up, inner, true) : 0;
+      const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * (small ? 1 : src.scale);
+      let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
       let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
-      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa, ya);
+      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa, ya, t.g);
       // From the line before: from just after the signatures, nearer to them when its note is close.
       if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
       // Where the notes stand close it comes nearer to them, but is always there to see.
       const lack = Math.max(0, TIE_MIN - (xz - xa));
       if (a) xa -= Math.min(10, z ? lack / 2 : lack);
       if (z) xz += Math.min(10, a ? lack / 2 : lack);
-      for (const [e, there] of [[t.from, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
+      for (const [e, there] of [[origin, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
       const h = this.tieHeight(target.staff, ya, d, (xz - xa) / SP);
       const arm = (xz - xa) * 0.2;
       const curve = (from, to, k) => `C${r1(from)} ${r1(ya + d * k)} ${r1(to)} ${r1(ya + d * k)}`;
@@ -1392,19 +1441,20 @@ export class SystemDrawer {
   }
 
   /** A tie that only rings on reaches toward what its staff shows next, or to the barline. */
-  ringEnd(e, staff, xa, y) {
+  ringEnd(e, staff, xa, y, g) {
     const b = this.bars.find((q) => e.at < q.bar.start + q.bar.beats - EPS);
     const after = staff.bars[b.bi + 1];
-    let end = Infinity;
+    const past = g && !g.after ? e.at : e.at + e.dur;
+    let end = Math.min(...this.staves[staff.index].cells.filter((c) => c.opens && c.x0 > xa).map((c) => c.x0));
     for (const o of this.staves.flatMap((q) => q.staff.bars[b.bi].entries)) {
-      if (o.hidden || o.at < e.at + e.dur - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
+      if (o.hidden || o.at < past - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
       const ink = (o.heads || []).flatMap((h) => [h.dx, h.accidental ? h.accidental.dx : 0]);
-      end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((g) => g.absX ?? Infinity));
+      end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((q) => q.absX).filter((x) => x > xa));
     }
     // Also toward the strokes of a tremolo at its height.
     for (const k of this.staves[staff.index].sky.boxes) if (k.floatsFrom >= e.at - EPS && k.y0 < y + SP && k.y1 > y - SP) end = Math.min(end, k.x0);
     if (end < Infinity) return end - Math.max(5, Math.min(0.8 * SP, end - xa - 2 * SP));
-    return b.x1 - 3 - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
+    return b.x1 - Math.max(3, b.size.barlineW / this.k) - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
   }
 
   /** Height of a tie's control points: more for a long one, and its top never on a staff line. */
@@ -2074,8 +2124,7 @@ export class SystemDrawer {
 
   /** Where a trill's line that starts at x0 ends, in whole waves; null if it is not on this line or has no room. */
   trillLine(entries, t, x0) {
-    const last = t.to || t.from;
-    const z = last.at + last.dur;
+    const { to: last, end: z } = t;
     if (z <= this.start + EPS) return null;
     const sign = z <= this.end + EPS && last.signs[0];
     const step = GLYPHS.wiggleTrill.advance * FU;
@@ -2093,10 +2142,23 @@ export class SystemDrawer {
     const gap = SP / 2;
     const bar = this.bars.find((b) => z < b.bar.start + b.bar.beats + EPS) || this.bars[this.bars.length - 1];
     const atBarline = z > bar.bar.start + bar.bar.beats - EPS;
-    const ink = (x, heads) => heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0));
-    const graces = (e, after) => e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).flatMap((g) => ink(g.absX, g.heads));
-    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [trillAccidental(e, e.x + (HEAD_W * e.scale) / 2)?.x0 ?? e.x - 14] : [])]);
-    return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, ...graces(last, true).map((x) => x - gap));
+    const onset = Math.min(...entries.map((e) => e.at).filter((at) => at > z - EPS));
+    const next = entries.filter((e) => Math.abs(e.at - onset) < EPS).flatMap((e) => [this.leftInk(e), ...(e.ornaments.length || e.articulations.includes('fermata') ? [trillAccidental(e, e.x + (HEAD_W * e.scale) / 2)?.x0 ?? e.x - 14] : [])]);
+    return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, this.leftOfGraces(last, true) - gap);
+  }
+
+  /** Left edge of a note with its accidentals and the graces before it. */
+  leftInk(e) { return Math.min(leftOf(e.x, e.heads || []), this.leftOfGraces(e, false)); }
+
+  /** Both edges of a note or rest, with accidentals, ledger lines, dots, flag, graces and the breath after it. */
+  inkOf(e) {
+    const ink = e.heads ? headInk(e, e.scale, hasFlag(e), e.x) : [{ x0: e.x, x1: e.x + width(restGlyph(e.value)) + (e.dots ? 7 + e.dots * DOT_PITCH : 0) }];
+    const signs = (e.signs || []).map((q) => q.absX + width(q.glyph));
+    return [Math.min(...ink.map((k) => k.x0), this.leftOfGraces(e, false)), Math.max(...ink.map((k) => k.x1), ...signs)];
+  }
+
+  leftOfGraces(e, after) {
+    return Math.min(...e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).map((g) => leftOf(g.absX, g.heads)));
   }
 
   /**
@@ -2132,13 +2194,16 @@ export class SystemDrawer {
     return `<g class="wavy">${out.join('')}</g>`;
   }
 
-  /** Wiggles centred on a length, about y = 0; `inside` never lets them pass its ends. */
-  centredWave(length, name, inside = false) {
-    const b = box(name);
-    const step = GLYPHS[name].advance * FU;
-    const n = Math.max(1, inside ? Math.floor((length - b.x1 + b.x0) / step) + 1 : Math.round(length / step));
-    const from = (length - (n - 1) * step - b.x0 - b.x1) / 2;
-    return this.wavy(from, from + n * step, 0, name);
+  /**
+   * A bold wave along a length, about y = 0: as many whole wiggles as cover it,
+   * centred, or with `fit` stretched or squeezed to end exactly where it does.
+   */
+  wave(length, fit = false) {
+    const n = wavesFor(length, fit ? Math.round : Math.ceil);
+    const ink = waveLength(n);
+    const from = (fit ? 0 : (length - ink) / 2) - box(WAVE).x0;
+    const waves = this.wavy(from, from + n * WAVE_STEP, 0, WAVE);
+    return fit ? `<g transform="scale(${Math.round((length / ink) * 1e4) / 1e4} 1)">${waves}</g>` : waves;
   }
 
   /** The ink beside one end of a glissando: its own head and whatever is level with it. */
@@ -2170,49 +2235,128 @@ export class SystemDrawer {
     if (x1 - x0 < 8) return;
     const stroke = (y0, y1) => {
       if (q.line !== 'wavy') return line(x0, y0, x1, y1, 2.4, ' class="glissando"');
-      return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.centredWave(Math.hypot(x1 - x0, y1 - y0), 'wiggleGlissando', true)}</g>`;
+      return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wave(Math.hypot(x1 - x0, y1 - y0), true)}</g>`;
     };
     const [from, to] = [q.from.n.staff.index, q.to.n.staff.index].map((i) => this.staves[i]);
     if (from !== to || from !== s) {
       this.later.push(() => {
         const mid = (from.y + ya * from.k + to.y + yz * to.k) / 2;
-        this.overlay.push(stroke(a ? from.y + ya * from.k : mid, z ? to.y + yz * to.k : mid));
+        const ends = [a ? from.y + ya * from.k : mid, z ? to.y + yz * to.k : mid];
+        const ink = [from, to].flatMap((t) => t.sky.boxes.map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: t.y + b.y0 * t.k, y1: t.y + b.y1 * t.k })));
+        const text = a && this.glissText(q, ink, [x0, ends[0]], [x1, ends[1]]);
+        this.overlay.push(stroke(...ends), text ? text.svg : '');
       });
       return;
     }
     const y0 = a ? ya : (ya + yz) / 2;
     const y1 = fall ? ya + 2 * SP : z ? yz : (ya + yz) / 2;
     s.out.push(stroke(y0, y1));
-    const steps = Math.ceil((x1 - x0) / 10);
-    for (let i = 0; i < steps; i += 1) {
-      const [p, r] = [i, i + 1].map((t) => y0 + ((y1 - y0) * t) / steps);
-      s.sky.add(x0 + ((x1 - x0) * i) / steps, x0 + ((x1 - x0) * (i + 1)) / steps, Math.min(p, r) - 3, Math.max(p, r) + 3);
+    const text = a && this.glissText(q, s.sky.boxes, [x0, y0], [x1, y1]);
+    const slant = (head, tail, half) => {
+      const steps = Math.ceil((tail[0] - head[0]) / 10);
+      const at = (i) => head.map((v, k) => v + ((tail[k] - v) * i) / steps);
+      for (let i = 0; i < steps; i += 1) {
+        const [[xa, p], [xb, r]] = [at(i), at(i + 1)];
+        s.sky.add(xa, xb, Math.min(p, r) - half, Math.max(p, r) + half);
+      }
+    };
+    slant([x0, y0], [x1, y1], q.line === 'wavy' ? 5 : 3);
+    if (text) {
+      s.out.push(text.svg);
+      slant(text.from, text.to, text.half);
     }
   }
 
+  /**
+   * The words of a glissando, slanted along its line and centred on it, in the
+   * first free place above; left out where the line is shorter. `ink` is what
+   * they must not touch. Returns the svg and the middle axis of the words.
+   */
+  glissText(q, ink, [x0, y0], [x1, y1]) {
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    const w = q.text ? textWidth(q.text, GLISS_TEXT) : Infinity;
+    if (w > length) return null;
+    const [cos, sin] = [(x1 - x0) / length, (y1 - y0) / length];
+    const [descent, h] = [GLISS_TEXT * 0.22, GLISS_TEXT * 0.92];
+    const span = [(length - w) / 2, (length + w) / 2];
+    // Each box as seen from the line: how far along it, and how far above.
+    const over = ink.map((b) => [[b.x0, b.y0], [b.x0, b.y1], [b.x1, b.y0], [b.x1, b.y1]].map(([x, y]) => [x - x0, y - y0]))
+      .map((corners) => ({ along: corners.map(([x, y]) => x * cos + y * sin), up: corners.map(([x, y]) => x * sin - y * cos) }))
+      .filter((b) => Math.max(...b.along) > span[0] - 3 && Math.min(...b.along) < span[1] + 3)
+      .map((b) => [Math.min(...b.up), Math.max(...b.up)])
+      .sort((p, r) => p[0] - r[0]);
+    let up = 0.4 * SP + (q.line === 'wavy' ? 5 : 1.2);
+    for (const [low, high] of over) if (low < up + h + 3 && high > up - 3) up = high + 3;
+    const point = (along) => [x0 + along * cos + (up + h / 2) * sin, y0 + along * sin - (up + h / 2) * cos];
+    return {
+      svg: `<text class="glissando-text" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(sin, cos) * 180) / Math.PI)})" x="${r1(length / 2)}" y="${r1(-up - descent)}" font-size="${GLISS_TEXT}" font-style="italic" text-anchor="middle">${esc(q.text)}</text>`,
+      from: point(span[0]), to: point(span[1]), half: h / 2 / cos,
+    };
+  }
+
   drawOttavas(s, above) {
-    const items = [];
-    for (const o of s.staff.ottavas) {
-      if (o.type.endsWith('a') !== above || o.start >= this.end - EPS || o.end <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const x0 = o.start >= this.start - EPS ? this.xAt(o.start) - 4 : this.x0 + this.preludeW - 12;
-      // The line reaches the last note under it, not the note after.
-      const ends = o.end <= this.end + EPS;
-      let lastX = x0 + 60;
-      for (const e of this.staffEntries(s)) if (e.at < Math.min(o.end, this.end) - EPS && e.at >= o.start - EPS) lastX = Math.max(lastX, e.x + HEAD_W + 4);
-      const x1 = ends ? lastX : this.x1 - 6;
-      items.push({ o, x0, x1, ends });
-    }
+    const items = s.staff.ottavas.filter((o) => o.type.endsWith('a') === above && o.first < this.end - EPS && o.last > this.start - EPS).map((o) => this.ottavaSpan(s, o));
     // Lines below the staff share one height: 26 is that of the figure, the line lies 4 above its foot.
     const under = (x0, x1) => Math.max(80, s.sky.bottomIn(x0, x1)) + ROW_GAP;
-    const foot = above ? 0 : Math.max(...items.map(({ x0, x1, ends }) => Math.max(under(x0, x0 + 62) + 28, under(x0, x1) + 4, ends ? under(x1 - 4, x1 + 4) + 18 : 0)));
-    for (const { o, x0, x1, ends } of items) {
+    const foot = above ? 0 : Math.max(...items.map(({ x0, from, x1, closes }) => Math.max(under(x0, from) + 28, under(x0, x1) + 4, closes ? under(x1 - 4, x1 + 4) + 4 + HOOK : 0)));
+    for (const { label, x0, from, x1, closes } of items) {
       const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, 14) : [foot - 28, foot];
-      if (!above) { s.sky.add(x0, x0 + 62, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (ends) s.sky.add(x1 - 2, x1 + 2, y1 - 18, y1); }
-      const name = above ? 'ottavaAlta' : 'ottavaBassaVb';
-      const label = o.type.startsWith('8') ? this.glyph(name, x0, y1 - 1, 0.8) : `<text x="${r1(x0)}" y="${r1(y1)}" font-size="30" font-style="italic">${o.type}</text>`;
+      if (!above) { s.sky.add(x0, from, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (closes) s.sky.add(x1 - 2, x1 + 2, y1 - 4 - HOOK, y1); }
       const ly = above ? y0 + 6 : y1 - 4;
-      s.out.push(`<g class="ottava">${label}<path d="M${r1(x0 + 62)} ${r1(ly)}H${r1(Math.max(x0 + 64, x1))}" stroke="currentColor" stroke-width="2.4" stroke-dasharray="10 7" fill="none"/>${ends ? line(x1, ly, x1, ly + (above ? 14 : -14), 2.4) : ''}</g>`);
+      // Whole dashes: one at the start, and one at a line break; before the hook a gap.
+      const parts = closes ? 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP)) : 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP + 0.5)) - 1;
+      s.out.push(`<g class="ottava">${label(y1 - 1)}<path d="M${r1(from)} ${r1(ly)}H${r1(x1)}" stroke="currentColor" stroke-width="${this.pen.staff}" stroke-dasharray="${r1((x1 - from) / parts)}" fill="none"/>${closes ? line(x1, ly, x1, ly + (above ? HOOK : -HOOK), this.pen.staff) : ''}</g>`);
     }
+  }
+
+  /** The figure of an octave line, in brackets where it goes on from the line before: its width, and what draws it at x on a baseline. */
+  ottavaLabel(type, again) {
+    const name = { '8va': 'ottavaAlta', '8vb': 'ottavaBassaVb' }[type];
+    const w = name ? width(name) * OTTAVA : textWidth(type, 30);
+    const bracket = again ? width('accidentalParensLeft') * OTTAVA : 0;
+    return {
+      w: w + 2 * bracket,
+      draw: (x, y) => {
+        const figure = name ? this.glyph(name, x + bracket, y, OTTAVA) : `<text x="${r1(x + bracket)}" y="${r1(y)}" font-size="30" font-style="italic">${type}</text>`;
+        const middle = y + ((box('ottavaAlta').y0 + box('ottavaAlta').y1) / 2) * OTTAVA;
+        return again ? this.glyph('accidentalParensLeft', x, middle, OTTAVA) + figure + this.glyph('accidentalParensRight', x + bracket + w, middle, OTTAVA) : figure;
+      },
+    };
+  }
+
+  /**
+   * Where an octave line runs in this system: from the head of its first note
+   * to where the song stops it, or to the barline if nothing more starts in the
+   * bar. It keeps clear of the last note under it and of the next one, but there
+   * is always room for one dash and the hook, first up to the next note or the
+   * barline, then to the left.
+   */
+  ottavaSpan(s, o) {
+    const opens = o.first > this.start - EPS;
+    const closes = o.last < this.end - EPS;
+    const { w, draw } = this.ottavaLabel(o.type, !opens);
+    const entries = this.staffEntries(s).filter((e) => e.heads);
+    const covered = entries.filter((e) => e.at > o.first - EPS && e.at < o.last + EPS);
+    const left = (e) => Math.min(...e.heads.map((h) => e.x + h.dx), ...e.graces.filter((g) => !g.after && !g.hidden).flatMap((g) => g.heads.map((h) => g.absX + h.dx)));
+    let x0 = this.x0 + this.preludeW - 12;
+    if (opens) x0 = covered.length ? Math.min(...covered.filter((e) => e.at < o.first + EPS).map(left)) : this.xAt(o.start) - 4;
+    const least = w + OTTAVA_GAP + OTTAVA_STEP;
+    const barlineOf = (b) => b.x1 - Math.max(3, b.size.barlineW / this.k);
+    let x1 = barlineOf(this.bars[this.bars.length - 1]) - 3;
+    if (closes) {
+      const stop = Math.min(o.end, this.end);
+      const bar = this.bars.find((b) => stop < b.bar.start + b.bar.beats + EPS);
+      const barline = barlineOf(bar) - 0.3 * SP;
+      const more = s.staff.bars[bar.bi].entries.some((e) => !e.hidden && e.at > o.last + EPS);
+      const after = this.staves.flatMap((t) => this.staffEntries(t)).filter((e) => e.at > stop - EPS && e.heads && e.heads.some((h) => h.note.staff === s.staff));
+      const next = Math.min(x1, ...after.map((e) => this.leftInk(e)));
+      const head = Math.max(...covered.flatMap((e) => e.heads.map((h) => e.x + h.dx + h.w)));
+      // With too little room between the two notes it ends midway.
+      x1 = Math.min(Math.max(more ? this.xAt(stop, true) : barline, head + SP / 2), barline, Math.max(next - SP / 2, (head + next) / 2));
+      x1 = Math.max(x1, Math.min(x0 + least, next, barline));
+    }
+    x0 = Math.min(x0, x1 - least);
+    return { x0, from: x0 + w + OTTAVA_GAP, x1, closes, label: (y) => draw(x0, y) };
   }
 
   // ---- marks between and around staves -----------------------------------
@@ -2240,15 +2384,24 @@ export class SystemDrawer {
 
   /**
    * Dynamics close together sit side by side, never on top of each other, and
-   * each stays between the barlines of its bar.
+   * each stays between the barlines of its bar. Those of one beat are one mark,
+   * "fmp", in the order of the song, but an accent comes before the level: "sfz p".
    */
   spreadDynamics(items) {
     const bars = this.bars.map((b, i) => [i ? b.x0 + 4 : -Infinity, b.x1 - 4]);
     const by = (it, d) => { it.x0 += d; it.x1 += d; };
     for (const side of [true, false]) {
-      const row = items.filter((o) => o.above === side).sort((a, b) => a.x0 - b.x0);
+      const joined = (a, b) => Boolean(a && b) && Math.abs(a.at - b.at) < EPS;
+      const accent = (it) => /^(s|r|f+z)/.test(it.el.dynamic);
+      const row = items.filter((o) => o.above === side).sort((a, b) => (joined(a, b) ? accent(b) - accent(a) : a.at - b.at));
       const ink = (it) => it.x1 + (/f$/.test(it.el.dynamic) ? F_LEAN : 0);
-      const push = () => row.forEach((it, i) => { if (i && it.x0 < row[i - 1].x1 + 5) by(it, row[i - 1].x1 + 5 - it.x0); });
+      const gap = (a, b) => (joined(a, b) ? DYN_JOIN : 5);
+      const push = () => row.forEach((it, i) => { if (i) by(it, Math.max(0, row[i - 1].x1 + gap(row[i - 1], it) - it.x0)); });
+      row.forEach((it, i) => {
+        if (joined(row[i - 1], it)) return;
+        // Half of what follows on the same beat goes to the left of it.
+        for (let k = i + 1; joined(it, row[k]); k += 1) by(it, -(row[k].x1 - row[k].x0 + DYN_JOIN) / 2);
+      });
       for (const it of row) {
         const [lo, hi] = bars[it.bar];
         by(it, Math.min(0, hi - ink(it)));
@@ -2259,10 +2412,98 @@ export class SystemDrawer {
         const it = row[i];
         const next = row[i + 1];
         const [lo, hi] = bars[it.bar];
-        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - ink(it), next ? next.x0 - 5 - it.x1 : 0)));
+        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - ink(it), next ? next.x0 - gap(it, next) - it.x1 : 0)));
       }
       push();
     }
+  }
+
+  /** The bar a beat lies in, and where its music may start and must end. */
+  barSpan(at) {
+    const b = this.bars.find((q) => at < q.bar.start + q.bar.beats) || this.bars[this.bars.length - 1];
+    return { b, from: b.colX[0] - b.size.lead / this.k, to: b.x1 - b.size.barlineW / this.k };
+  }
+
+  /** Notes and rests of a staff, in the order of time. */
+  shownEntries(s) { return [...this.staffEntries(s).filter((e) => !e.rest), ...s.rests].sort((a, b) => a.at - b.at); }
+
+  /** Where the boxes round free notes stand: at their own beats, but near the notes inside and clear of all ink. */
+  placeCells(s) {
+    const entries = this.shownEntries(s);
+    s.cells = (this.spanners.boxes.get(s.staff) || []).map((q) => {
+      const [start, end] = [q.entries[0].at, q.entries[q.entries.length - 1].at];
+      const opens = start > this.start - EPS;
+      const closes = end < this.end - EPS;
+      const inks = entries.filter((e) => q.entries.includes(e)).map((e) => this.inkOf(e));
+      const before = entries.filter((e) => e.at < start - EPS).map((e) => this.inkOf(e)[1] + BOX_SIDE);
+      const after = entries.filter((e) => e.at > end + EPS).map((e) => this.inkOf(e)[0] - BOX_SIDE);
+      const left = Math.min(...inks.map((i) => i[0])) - BOX_SIDE;
+      const right = Math.max(...inks.map((i) => i[1])) + BOX_SIDE;
+      return {
+        q, opens, closes,
+        x0: opens ? Math.min(left, Math.max(this.barSpan(start + EPS).from + BOX_SIDE, left - BOX_AIR, ...before, Math.min(this.xAt(q.from), left - SP / 2))) : this.x0 + this.preludeW,
+        x1: closes ? Math.max(right, Math.min(this.barSpan(end + EPS).to - BOX_SIDE, right + BOX_AIR, ...after, Math.max(this.xAt(q.to, true), right + SP / 2))) : this.x1,
+      };
+    });
+  }
+
+  /** The boxes, round all ink of their notes, which always stand on a staff, and the heavy lines after them. */
+  drawCells(s) {
+    for (const { q, opens, closes, x0, x1 } of s.cells) {
+      const ink = s.sky.boxes.filter((b) => b.x0 < x1 && b.x1 > x0);
+      const y0 = Math.min(-BOX_PAST, ...ink.map((b) => b.y0 - BOX_SIDE));
+      const y1 = Math.max(80 + BOX_PAST, ...ink.map((b) => b.y1 + BOX_SIDE));
+      // Broken over two lines of music, it stays open at the break.
+      const d = closes ? `M${r1(x0)} ${r1(y0)}H${r1(x1)}V${r1(y1)}H${r1(x0)}${opens ? 'Z' : ''}`
+        : `M${r1(x1)} ${r1(y0)}H${r1(x0)}${opens ? 'V' : `M${r1(x0)} `}${r1(y1)}H${r1(x1)}`;
+      s.out.push(`<path class="cell-box" d="${d}" fill="none" stroke="currentColor" stroke-width="${HEAVY}"/>`);
+      this.staffBack(s, x0, x1, q.from);
+      s.sky.add(x0 - HEAVY / 2, x1 + HEAVY / 2, y0 - HEAVY / 2, y1 + HEAVY / 2);
+    }
+    for (const l of this.spanners.durations.get(s.staff) || []) this.drawDuration(s, l);
+    this.drawStaffLines(s);
+  }
+
+  /**
+   * A heavy line on the middle line of the staff, or midway between the two
+   * hands, from its box or the last ink before it to what comes next. It takes
+   * the place of the staff's own lines, which come back for the notes after it,
+   * goes on over barlines and breaks, and opens only round a sign that stands in
+   * its way, such as a new time.
+   */
+  drawDuration(s, l) {
+    const staves = this.staves.filter((t) => l.staves.includes(t.staff));
+    const entries = staves.flatMap((t) => this.shownEntries(t));
+    let x0 = this.x0 + this.preludeW;
+    const cell = s.cells.find((c) => c.q === l.box);
+    if (l.from > this.start - EPS) {
+      const { b, from } = this.barSpan(l.from + EPS);
+      const before = entries.filter((e) => e.at < l.from + EPS).map((e) => this.inkOf(e)[1] + LINE_GAP);
+      x0 = cell ? cell.x1 : Math.max(l.from < b.bar.start + EPS ? from + LINE_GAP : this.xAt(l.from), ...before);
+    }
+    let { x1 } = this;
+    let back = x1;
+    if (l.to < this.end + EPS) {
+      const { b, to } = this.barSpan(l.to - EPS);
+      const next = s.cells.find((c) => c.opens && c.x0 > x0 && c.q.from < b.bar.start + b.bar.beats + EPS);
+      const after = entries.filter((e) => e.at > l.from + EPS && e.at < b.bar.start + b.bar.beats - EPS).map((e) => this.inkOf(e)[0]).filter((x) => x > x0);
+      const ink = Math.min(...after) - LINE_GAP;
+      const returns = staves.flatMap((t) => t.runs.filter((r, i) => i && r.x0 > x0 && r.lines && !t.runs[i - 1].lines)).map((r) => r.x0 - LINE_GAP);
+      if (next && next.x0 < ink) { x1 = next.x0; back = x1; } else {
+        x1 = Math.min(to - LINE_GAP, ink - STAFF_BACK, ...returns);
+        back = Math.min(b.x1, x1 + LINE_GAP);
+        if (x1 === ink - STAFF_BACK) staves.forEach((t) => this.staffBack(t, back, b.x1, l.to));
+      }
+    }
+    if (x1 - x0 < LINE_GAP) return;
+    staves.forEach((t) => this.setLines(t, cell ? x0 : x0 - LINE_GAP, back, 0));
+    const y = 40 + (staves.length > 1 ? this.floorBetween(s, staves[staves.length - 1]) / 2 / this.k : 0);
+    let d = `M${r1(x0)} ${r1(y)}`;
+    for (const b of [...s.sky.boxes, ...s.times].filter((q) => q.y0 < y + HEAVY / 2 && q.y1 > y - HEAVY / 2 && q.x0 > x0 && q.x1 < x1).sort((p, q) => p.x0 - q.x0)) {
+      d += `H${r1(b.x0 - LINE_GAP)}M${r1(b.x1 + LINE_GAP)} ${r1(y)}`;
+    }
+    s.out.push(`<path class="duration-line" d="${d}H${r1(x1)}" fill="none" stroke="currentColor" stroke-width="${HEAVY}"/>`);
+    s.sky.add(x0, x1, y - HEAVY / 2, y + HEAVY / 2);
   }
 
   /** How far a mark on the dynamics line reaches above and below its middle. */
@@ -2296,8 +2537,8 @@ export class SystemDrawer {
     const out = [];
     for (const l of (this.spanners.lines.get(s.staff) || []).filter((q) => q.level)) {
       const r = this.ruleSpan(l);
-      const own = s.level.get(l.word);
-      if (own) r.x = own.x1 + RULE_GAP;
+      const own = s.level.get(l.head.word);
+      if (own) r.x = l.head === l ? own.x1 + RULE_GAP : Math.max(r.x, own.x1 + RULE_GAP);
       const row = points.filter((p) => p.above === l.above && p !== own && Boolean(p.apart) === Boolean(own && own.apart) && p.x1 > r.x - 8).sort((a, b) => a.x0 - b.x0);
       let { x } = r;
       const piece = (x1) => { if (x1 - x >= SP) out.push({ x0: x, x1, rule: l, above: l.above, apart: own && own.apart, own }); };
@@ -2379,14 +2620,16 @@ export class SystemDrawer {
 
   /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
-    const items = [];
+    let items = [];
     const add = (at, cx, el, above) => {
       const size = this.dynamicSize(String(el.dynamic));
-      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
+      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
     };
     for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at) + HEAD_W / 2, m.el, m.el.placement === 'above');
     for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e.at, e.x + HEAD_W / 2, { dynamic }, false);
     items.push(...(s.guests || []));
+    // The same mark twice at one spot is printed once.
+    items = items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
     // Beside, never on, a rolled chord's wave that runs through this gap.
     const { index } = s.staff;
     const waves = (above) => this.waves.filter((w) => (above ? w.up < index && index <= w.low : w.up <= index && index < w.low)).map((w) => w.x / s.k);
@@ -2563,7 +2806,7 @@ export class SystemDrawer {
       if (r.glyph) {
         const name = nameOf(r);
         if (GLYPHS[name]) {
-          const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
+          const k = /^ottava/.test(name) ? OTTAVA : size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
           const y = /^(accidental|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
           const pad = /^arrowhead/.test(name) ? size * 0.156 : 0; // clear on both sides, on top of the space the text has
@@ -2608,23 +2851,24 @@ export class SystemDrawer {
   textRows(marks, rules) {
     const rows = marks.map((t) => [t]);
     for (const r of rules) {
-      const word = marks.find((t) => t.m === r.l.word);
+      const word = marks.find((t) => t.m === r.l.head.word);
       let next = marks.find((t) => t.m === r.l.next);
-      if (word) r.x = word.x1 + RULE_GAP;
+      if (word) r.x = r.l.head === r.l ? word.x1 + RULE_GAP : Math.max(r.x, word.x1 + RULE_GAP);
       if (next) {
         // The next word gives way a little; if that is not enough it takes a line of its own.
         const by = Math.max(0, (word ? word.x1 + SP / 2 : r.x) - next.x);
-        if (by > 2 * SP || next.x1 + by > this.endX) next = undefined;
+        if (by > 2 * SP || next.x1 + by > this.endX + EPS) next = undefined;
         else { next.x += by; next.x1 += by; r.x1 = Math.min(r.x1, next.x - RULE_GAP); }
       }
-      const joined = rows.filter((row) => row.includes(word) || row.includes(next));
+      const joined = rows.filter((row) => row.includes(word) || row.includes(next) || row.some((t) => t.l && t.l.head === r.l.head));
       joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
       rows.push([...joined.flat(), ...(r.x1 - r.x >= SP || r.l.begin || r.l.end ? [r] : [])]);
       r.x1 = Math.max(r.x1, r.x + 12);
     }
-    // Words that a line passes over stand inside it.
-    const ruled = (row) => row.some((t) => !t.item);
-    return rows.filter((row) => row.length).sort((p, q) => ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
+    // Words that a line passes over stand inside it, a line about playing inside one of tempo, and an octave sign next to its note.
+    const ruled = (row) => Math.max(...row.map((t) => (t.item ? 0 : 1 + (t.l.head.word && CHANGE.test(wordsOf(t.l.head.word.el)) ? 1 : 0))));
+    const octave = (row) => row.some((t) => t.item && this.wordRuns(t.m.el).some((run) => /^ottava/.test(run.glyph)));
+    return rows.filter((row) => row.length).sort((p, q) => octave(q) - octave(p) || ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
   }
 
   /** The hooks of a rule, as [x, down]. */
@@ -2653,8 +2897,9 @@ export class SystemDrawer {
 
   drawRule(s, t, base) {
     const y = base - RULE_RISE;
-    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0), LABEL) || ''));
-    s.out.push(line(t.x, y, t.x1, y, 2.4, t.l.dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hooks.join(''));
+    const weight = this.pen.staff;
+    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), weight) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0), LABEL) || ''));
+    s.out.push(line(t.x, y, t.x1, y, weight, t.l.dash === 'solid' ? '' : dashes(t.x1 - t.x)) + hooks.join(''));
     s.sky.add(t.x, t.x1, y - 3, y + 3, LABEL);
   }
 
@@ -2699,7 +2944,7 @@ export class SystemDrawer {
     const staves = this.instrument(s);
     const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
     const pedalled = (t) => {
-      const m = t.item ? t.m : t.l.word;
+      const m = t.item ? t.m : t.l.head.word;
       return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
     };
     s.pedalWords = [];
@@ -2769,14 +3014,14 @@ export class SystemDrawer {
   /** Words stand behind the sign they would touch. False if the row of pedalling has no room for them. */
   fitPedalWords(row, signs, taken) {
     const [word, ...more] = row.filter((t) => t.item);
-    const dashes = row.find((t) => !t.item);
+    const lines = row.filter((t) => !t.item);
     let by = 0;
     if (word) for (const g of signs) if (g.x < word.x1 + by + PEDAL_GAP && g.x + g.w + PEDAL_GAP > word.x + by) by = g.x + g.w + PEDAL_GAP - word.x;
-    const x = word ? word.x + by : dashes.x;
+    const x = word ? word.x + by : lines[0].x;
     const x1 = Math.max(...row.map((t) => t.x1 + (t.item ? by : 0)));
     if (by > 5 * SP || (word && word.x1 + by > this.endX) || (by && more.length) || taken.some((t) => t.x < x1 + PEDAL_GAP && t.x1 > x - PEDAL_GAP)) return false;
     if (word) { word.x += by; word.x1 += by; }
-    if (dashes) {
+    for (const dashes of lines) {
       if (word) dashes.x = Math.max(dashes.x, word.x1 + RULE_GAP);
       for (const g of signs) if (g.x + g.w > dashes.x) dashes.x1 = Math.min(dashes.x1, g.x - PEDAL_GAP);
       if (dashes.x1 - dashes.x < SP) row.splice(row.indexOf(dashes), 1);
@@ -3163,9 +3408,10 @@ export class SystemDrawer {
     const all = this.options.hideEmptyStaves && !this.isFirst;
     if (!all && !this.staves.some((s) => s.staff.extra)) return;
     const markers = (s) => this.bars.flatMap((b) => s.staff.bars[b.bi].markers);
-    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty) || markers(s).some((m) => m.el.text !== undefined);
+    const lined = (s) => this.model.durations.some((l) => l.staves.includes(s.staff) && l.from < this.end - EPS && l.to > this.start + EPS);
+    const plays = (s) => lined(s) || this.bars.some((b) => !s.staff.bars[b.bi].empty) || markers(s).some((m) => m.el.text !== undefined);
     // An extra staff is there for notes, rests, words and dynamics; a pedal sign finds its place under the staff that is left.
-    const needed = (s) => this.staves.some((t) => this.bars.some((b) => t.staff.bars[b.bi].entries.some((e) => !e.hidden && !e.fullMeasure && (e.rest ? t === s : e.notes.some((n) => n.staff === s.staff)))))
+    const needed = (s) => lined(s) || this.staves.some((t) => this.bars.some((b) => t.staff.bars[b.bi].entries.some((e) => !e.hidden && !e.fullMeasure && (e.rest ? t === s : e.notes.some((n) => n.staff === s.staff)))))
       || markers(s).some((m) => m.el.text !== undefined || m.el.dynamic !== undefined);
     const keep = this.staves.map((s) => (s.staff.extra ? needed(s) : !all || plays(s)));
     // The other staves of an instrument stay together.

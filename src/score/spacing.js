@@ -80,6 +80,11 @@ function headShape(note, value) {
   return filled === false && value.head === 'black' ? 'half' : value.head;
 }
 
+// A box round free notes: from their ink to the middle of its side, on to the
+// next ink, and the least length of the heavy line that shows how long they go on.
+export const BOX_SIDE = 13.5;
+const BOX_ROOM = 2 * BOX_SIDE;
+const LINE_ROOM = 70;
 // A rolled chord's wave: its centre, and the room it takes, left of all other ink.
 const ROLL_X = 14;
 const ROLL_ROOM = 18;
@@ -89,6 +94,7 @@ const GLISS_MIN = 30;
 // Room after a tied note, so that the tie is long enough to see: over the heads, or between them.
 const TIE_ROOM = 14;
 const TIE_ROOM_BESIDE = 30;
+const GRACE_TIE_GAP = 4; // steps between two heads that a grace note's tie can pass through
 
 /** The glyph (or drawn shape) for one notehead. */
 export function headFor(note, value) {
@@ -251,7 +257,7 @@ function dotColumn(e, sounding) {
 }
 
 /** The ink of an entry's heads, with their accidentals, dots, ledger lines and flag. */
-function headInk(entry, scale, flagged, dx = 0) {
+export function headInk(entry, scale, flagged, dx = 0) {
   const ink = [];
   for (const h of entry.heads) {
     const { staff, pos } = h.note;
@@ -267,7 +273,7 @@ function headInk(entry, scale, flagged, dx = 0) {
   return ink;
 }
 
-const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
+export const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
 
 /** The inner beams break over a rest: a lone note at either end of the beam has a stub toward it, 1 to the right, -1 to the left. */
 function stubSide(e) {
@@ -301,6 +307,35 @@ function graceRun(list, stemDown) {
     x += Math.max(heads + ledger, heads + flag, ...pairs.map((p) => p.x1)) + GRACE_GAP + (g.gliss ? 2 * GLISS_GAP : 0);
   });
   return x;
+}
+
+/** Does a note's tie lead away from it? */
+export const tiedOn = (n) => n.src.tie === 'start' || n.src.tie === 'continue' || Boolean(n.src.letRing);
+
+/**
+ * Side of a grace note's tie: away from its stem, or the other one where a mark
+ * stands at the grace's head, or a head on the way is too near to pass between.
+ * `inner` if that leaves neither: then it lies in the gap beside the heads.
+ */
+export function graceTieSide(e, g, note) {
+  const after = Boolean(g.after);
+  const run = e.graces.slice(e.graces.indexOf(g)).filter((o) => !o.hidden && Boolean(o.after) === after);
+  const others = [...run, ...(after ? [] : [e])].flatMap((o) => o.notes).filter((n) => n.staff === note.staff);
+  const marked = [].concat(g.src.articulation || []).some((a) => ['staccato', 'tenuto', 'portato'].includes(a));
+  const free = (up) => !(marked && up === g.stemDown) && !others.some((n) => {
+    const past = (n.pos - note.pos) * (up ? 1 : -1);
+    return past > 0 && past < GRACE_TIE_GAP;
+  });
+  const side = [g.stemDown, !g.stemDown].find(free);
+  return { up: side ?? g.stemDown, inner: side === undefined };
+}
+
+/** Room the ties of graces need before their note: beside a stem, or between heads. */
+function graceTieRoom(e, list) {
+  return Math.max(0, ...list.flatMap((g) => g.notes.filter(tiedOn).map((n) => {
+    const { up, inner } = graceTieSide(e, g, n);
+    return inner ? TIE_ROOM_BESIDE : up !== g.stemDown ? TIE_ROOM : 0;
+  })));
 }
 
 const graceStemDown = (e) => e.forced === 'down' && !e.alone;
@@ -391,7 +426,7 @@ function layoutStack(entries) {
     e.dotsAt = e.dotPlaces.map(({ staff, pos }) => ({ staff, y: yOf(pos) }));
   }
   right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + dotsEnd(e)));
-  right = Math.max(right, ...sounding.filter((e) => [].concat(e.el.trillLine).includes('start')).map((e) => e.dx + TRILL_W));
+  right = Math.max(right, ...sounding.filter((e) => e.trillLine).map((e) => e.dx + TRILL_W));
   if (sounding.some((e) => e.heads.some((h) => h.note.src.headParens))) {
     const ink = sounding.flatMap((e) => headInk(e, e.scale, hasFlag(e), e.dx));
     for (const e of sounding) {
@@ -420,7 +455,7 @@ function layoutStack(entries) {
   for (const e of entries) {
     const before = e.hidden ? [] : e.graces.filter((g) => !g.after && !g.hidden);
     if (!before.length) continue; // eslint-disable-line no-continue
-    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e));
+    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e)) - graceTieRoom(e, before);
     before.forEach((g) => { g.x += from - (e.dx || 0); });
     left = from;
     graced = true;
@@ -566,6 +601,7 @@ export function measureBar(model, bi) {
   const closing = [];
   const glisses = model.glisses.filter((q) => q.from.e.bar === bi);
   for (const { from } of glisses) if (from.g) from.g.gliss = true;
+  const over = model.durations.filter((l) => l.from < bar.start + bar.beats - EPS && l.to > bar.start + EPS);
   // Chords rolled together: find the leftmost ink on any staff first.
   for (const staff of model.staves) {
     const rolled = staff.bars[bi].entries.filter((e) => (e.rolls || []).some((r) => r.low.staff !== r.high.staff));
@@ -582,11 +618,14 @@ export function measureBar(model, bi) {
     }
     const list = [];
     for (const [k, entries] of byBeat) {
-      if (entries.every((e) => e.hidden)) {
+      // A rest that is hidden under a heavy line still takes its room.
+      const lined = entries.every((e) => e.hidden);
+      if (lined && !entries.some((e) => over.some((l) => l.staves.includes(staff) && l.from < e.at + e.dur - EPS && l.to > e.at + EPS))) {
         if (entries.some((e) => e.rest)) silent.push(k);
         continue; // eslint-disable-line no-continue
       }
       const s = layoutStack(entries);
+      if (lined) s.right = LINE_ROOM;
       s.key = k;
       s.size = staff.size;
       s.staff = staff;
@@ -594,6 +633,12 @@ export function measureBar(model, bi) {
       if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = c.back ? 1 : 0.7; const w = clefWidth(c.clef) * c.scale; s.left -= w + 12; c.dx = s.left + 2; }
       list.push(s);
       if (!columns.has(k)) columns.set(k, { beat: k / 4096, staves: [] });
+    }
+    for (const { entries } of model.boxes.filter((q) => q.staff === staff)) {
+      const stackOf = (e) => (e.bar === bi && list.find((s) => s.key === Math.round(e.beat * 4096))) || {};
+      const [first, last] = [stackOf(entries[0]), stackOf(entries[entries.length - 1])];
+      first.left = Math.min(first.left, first.ledgerL) - BOX_ROOM;
+      last.right = Math.max(last.right, last.markR) + BOX_ROOM;
     }
     staffStacks.push(list);
     // Graces that lead to the end of a note's time, or to an invisible one, and
