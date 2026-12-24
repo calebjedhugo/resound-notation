@@ -558,23 +558,81 @@ function withTrueBeats(element, e) {
 
 const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
 
+/** What ends something, or stands at the barline itself, does not open a bar. */
+const closing = ({ hairpin, line, ottava, pedal, navigation }) => Boolean(navigation) || [hairpin, line, ottava, pedal].includes('stop');
+
+/**
+ * Give both ends of a hairpin an id of their own. They pair up in the order of
+ * the file, where offsets cannot move them past each other. A stop whose offset
+ * overflowed is written too early, so its beat says where it belongs.
+ */
+function pairHairpins(partMeasures) {
+  const rows = new Map();
+  for (const m of partMeasures) {
+    const wedges = m.markers.filter((x) => x.element.hairpin && !x.overflow);
+    for (const x of m.markers.filter((o) => o.element.hairpin && o.overflow)) {
+      const next = wedges.findIndex((o) => o.beat > x.beat);
+      wedges.splice(next < 0 ? wedges.length : next, 0, x);
+    }
+    for (const { staff, element } of wedges) {
+      const key = `${staff}|${element.id}`;
+      if (!rows.has(key)) rows.set(key, { count: 0, open: [], stopped: false });
+      const row = rows.get(key);
+      if (element.start) {
+        // A hairpin stored twice starts twice and then stops twice.
+        if (row.stopped) row.open = [];
+        row.count += 1;
+        row.open.push(row.count);
+      }
+      row.stopped = Boolean(element.stop);
+      // A stop without a start may belong to the next one, drawn from right to left.
+      element.id += `.${element.start ? row.count : row.open.pop() || row.count + 1}`;
+    }
+  }
+}
+
+/**
+ * Offsets are cut off at the full length of a short bar. Where a hairpin that
+ * starts there has a dynamic inside, that is where it starts, and where the
+ * hairpin before it ends.
+ */
+function placeCutHairpins(marks) {
+  for (const start of marks.filter((x) => x.cut && x.element.start)) {
+    const beside = marks.filter((x) => x.staff === start.staff && x.element.placement === start.element.placement);
+    const stop = beside.find((x) => x.element.stop && x.element.id === start.element.id);
+    const [inside] = beside.filter((x) => stop && x.element.dynamic !== undefined && x.at > start.at - EPS && x.at < stop.at - EPS).sort((a, b) => a.at - b.at);
+    const { mi } = start;
+    if (inside) for (const x of beside) if (x.cut && x.mi === mi) Object.assign(x, { mi: inside.mi, beat: inside.beat, at: inside.at });
+  }
+}
+
 /**
  * Hand every mark to the bar it falls in. An offset may pass the bar end, and
  * counts the bar at its full length even where the bar holds less.
  */
 function settleMarkers(partMeasures, measures, fullBeats) {
-  const settled = partMeasures.map(() => []);
+  const settled = [];
+  let end = 0;
+  const starts = measures.map((b) => { end += b.beats; return end - b.beats; });
   const final = partMeasures.length - 1;
+  partMeasures.forEach((m, mi) => {
+    for (const mark of m.markers) {
+      // A position before the bar that fits the bar better one range up is an overflow.
+      mark.overflow = mark.beat < -EPS && Math.abs(mark.beat + mark.wrap - measures[mi].beats) < -mark.beat;
+      if (mark.overflow) mark.beat += mark.wrap;
+    }
+  });
+  pairHairpins(partMeasures);
   partMeasures.forEach((m, from) => {
     for (const mark of m.markers) {
       let { beat } = mark;
       let mi = from;
       const { beats } = measures[mi];
-      // A position before the bar that fits the bar better one range up is an overflow.
-      if (beat < -EPS && Math.abs(beat + mark.wrap - beats) < -beat) beat += mark.wrap;
       while (beat < -EPS && mi > 0) { mi -= 1; beat += measures[mi].beats; }
       // The beats missing from a pickup are its first ones.
-      if (mi === 0 && beat > beats + EPS && beat < fullBeats[0] + EPS) beat -= fullBeats[0] - beats;
+      const missing = fullBeats[0] - beats;
+      const opens = Math.abs(beat - beats) < EPS && Math.abs(beat - missing) < EPS && !closing(mark.element);
+      if (mi === 0 && (beat > beats + EPS || opens) && beat < fullBeats[0] + EPS) beat -= missing;
       while (beat > fullBeats[mi] + EPS && mi < final) {
         beat -= fullBeats[mi];
         mi += 1;
@@ -584,10 +642,14 @@ function settleMarkers(partMeasures, measures, fullBeats) {
         const lead = time && !timeHidden ? 0.6 : 0.25;
         beat = Math.max(0, beat - lead * Math.max(0, 1 - beat / measures[mi].beats));
       }
-      settled[mi].push({ ...mark, beat: Math.min(Math.max(0, beat), measures[mi].beats) });
+      const cut = Boolean(mark.element.hairpin) && beat > measures[mi].beats + EPS && beat > fullBeats[mi] - EPS;
+      beat = Math.min(Math.max(0, beat), measures[mi].beats);
+      settled.push({ ...mark, cut, mi, beat, at: starts[mi] + beat });
     }
   });
-  partMeasures.forEach((m, mi) => { m.markers = settled[mi]; });
+  placeCutHairpins(settled);
+  for (const m of partMeasures) m.markers = [];
+  for (const mark of settled) partMeasures[mark.mi].markers.push(mark);
 }
 
 /** Put a staff's directions, clefs and keys into its first voice's stream. */

@@ -294,6 +294,8 @@ export class ScoreRenderer {
       const strayStops = new Map();
       // A hairpin whose stop is missing ends at the next one or the next dynamic.
       const unstopped = (h, to) => {
+        // A stop at the barline is kept with the bar before, so before its start.
+        if (Math.abs(h.stray - h.from) < EPS) return { ...h, to: h.from };
         // Its stop came first: drawn from right to left, so it opens the other way.
         if (h.stray >= h.from - 4) return { ...h, type: h.type === 'crescendo' ? 'diminuendo' : 'crescendo', from: h.stray, to: h.from };
         return { ...h, to: Math.min(to, nextDynamic(h, h.from + 0.25)) };
@@ -311,9 +313,9 @@ export class ScoreRenderer {
           if (el.line === 'start') open.set(key, { staff, from: m.at, dash: el.dash, begin: el.end, above: el.placement !== 'below' });
         }
       }
-      for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push(unstopped(h, Math.min(end, h.from + 4)));
+      const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);
+      for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
-    this.hairpins = this.hairpins.filter((h) => h.to > h.from + EPS);
     this.joinLines();
     this.leaveCrossBeams();
     this.hairpins = withoutOverlaps(this.hairpins);
@@ -599,11 +601,28 @@ export class ScoreRenderer {
   }
 }
 
-/** The first dynamic after a beat, on the hairpin's side of its staff. */
-function nextDynamic({ staff, above }, after) {
+/** The dynamics on the hairpin's side of its staff. */
+function dynamicsBeside({ staff, above }) {
   const marks = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && (m.el.placement === 'above') === above);
   const onNotes = above ? [] : staff.bars.flatMap((b) => b.entries).filter((e) => e.el.dynamics);
-  return Math.min(...[...marks, ...onNotes].map((m) => m.at).filter((at) => at > after));
+  return [...marks, ...onNotes];
+}
+
+/** The first of them after a beat. */
+const nextDynamic = (hairpin, after) => Math.min(...dynamicsBeside(hairpin).map((m) => m.at).filter((at) => at > after));
+
+/**
+ * A hairpin that starts and stops at one point lost its length in the file. It
+ * runs from the last note or dynamic before it, or from the hairpin there, to
+ * the next dynamic or hairpin; without one, for 4 beats at most.
+ */
+function stretch(h, before, hairpins) {
+  const near = [...dynamicsBeside(h), ...h.staff.bars.flatMap((b) => b.entries).filter((e) => !e.rest && !e.hidden)].map((m) => m.at);
+  h.from = Math.max(0, ...near.filter((at) => at <= h.from - 0.5), before ? before.to : 0);
+  const next = hairpins.filter((o) => o.staff === h.staff && o.above === h.above && o.from > h.from + EPS && o.to > o.from + EPS).map((o) => o.from);
+  h.to = Math.min(nextDynamic(h, h.from + EPS), ...next);
+  const { bar } = h.staff.bars[h.staff.bars.length - 1];
+  if (h.to === Infinity) h.to = Math.min(h.from + 4, bar.start + bar.beats);
 }
 
 /**
@@ -616,6 +635,7 @@ function withoutOverlaps(hairpins) {
   for (const h of [...hairpins].sort((a, b) => a.from - b.from || b.to - a.to)) {
     const key = `${h.staff.index}|${h.above}`;
     const before = last.get(key);
+    if (h.to < h.from + EPS) stretch(h, before, hairpins);
     if (before && h.to <= before.to + EPS) continue; // eslint-disable-line no-continue
     if (before && h.from < before.to - EPS) before.to = Math.min(h.from, nextDynamic(before, before.from + 0.25));
     last.set(key, h);

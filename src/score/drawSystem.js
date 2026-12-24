@@ -31,6 +31,7 @@ const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in
 const DYN_CLEAR = SP; // between the line and other ink
 const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
 const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
+const DYN_JOIN = 3; // between two dynamics on one beat
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
@@ -2004,15 +2005,24 @@ export class SystemDrawer {
 
   /**
    * Dynamics close together sit side by side, never on top of each other, and
-   * each stays between the barlines of its bar.
+   * each stays between the barlines of its bar. Those of one beat are one mark,
+   * "fmp", in the order of the song, but an accent comes before the level: "sfz p".
    */
   spreadDynamics(items) {
     const bars = this.bars.map((b, i) => [i ? b.x0 + 4 : -Infinity, b.x1 - 4]);
     const by = (it, d) => { it.x0 += d; it.x1 += d; };
     for (const side of [true, false]) {
-      const row = items.filter((o) => o.above === side).sort((a, b) => a.x0 - b.x0);
+      const joined = (a, b) => Boolean(a && b) && Math.abs(a.at - b.at) < EPS;
+      const accent = (it) => /^(s|r|f+z)/.test(it.el.dynamic);
+      const row = items.filter((o) => o.above === side).sort((a, b) => (joined(a, b) ? accent(b) - accent(a) : a.at - b.at));
       const ink = (it) => it.x1 + (/f$/.test(it.el.dynamic) ? F_LEAN : 0);
-      const push = () => row.forEach((it, i) => { if (i && it.x0 < row[i - 1].x1 + 5) by(it, row[i - 1].x1 + 5 - it.x0); });
+      const gap = (a, b) => (joined(a, b) ? DYN_JOIN : 5);
+      const push = () => row.forEach((it, i) => { if (i) by(it, Math.max(0, row[i - 1].x1 + gap(row[i - 1], it) - it.x0)); });
+      row.forEach((it, i) => {
+        if (joined(row[i - 1], it)) return;
+        // Half of what follows on the same beat goes to the left of it.
+        for (let k = i + 1; joined(it, row[k]); k += 1) by(it, -(row[k].x1 - row[k].x0 + DYN_JOIN) / 2);
+      });
       for (const it of row) {
         const [lo, hi] = bars[it.bar];
         by(it, Math.min(0, hi - ink(it)));
@@ -2023,7 +2033,7 @@ export class SystemDrawer {
         const it = row[i];
         const next = row[i + 1];
         const [lo, hi] = bars[it.bar];
-        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - ink(it), next ? next.x0 - 5 - it.x1 : 0)));
+        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - ink(it), next ? next.x0 - gap(it, next) - it.x1 : 0)));
       }
       push();
     }
@@ -2107,14 +2117,16 @@ export class SystemDrawer {
 
   /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
-    const items = [];
+    let items = [];
     const add = (at, cx, el, above) => {
       const size = this.dynamicSize(String(el.dynamic));
-      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
+      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
     };
     for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at) + HEAD_W / 2, m.el, m.el.placement === 'above');
     for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e.at, e.x + HEAD_W / 2, { dynamic }, false);
     items.push(...(s.guests || []));
+    // The same mark twice at one spot is printed once.
+    items = items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
     // Beside, never on, a rolled chord's wave that runs through this gap.
     const { index } = s.staff;
     const waves = (above) => this.waves.filter((w) => (above ? w.up < index && index <= w.low : w.up <= index && index < w.low)).map((w) => w.x / s.k);
