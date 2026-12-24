@@ -29,6 +29,7 @@ const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in
 const DYN_CLEAR = SP; // between the line and other ink
 const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
 const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
+const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const LYRIC = 34;
@@ -36,6 +37,16 @@ const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
+
+/**
+ * How far a hairpin is open (half) at its two ends. Broken over lines, each
+ * piece shows its direction, however little of the time it covers: the narrow
+ * end at the break is a third open and the wide one full, but a diminuendo
+ * goes on two thirds open, so that it does not read as a new one.
+ */
+const hairpinEnds = ({ hairpin, opens, closes }) => (hairpin.type === 'crescendo'
+  ? [opens ? 0 : HAIRPIN / 3, HAIRPIN]
+  : [opens ? HAIRPIN : (HAIRPIN * 2) / 3, closes ? 0 : HAIRPIN / 3]);
 
 const CLEFS = {
   treble: ['gClef', 60], french: ['gClef', 80], bass: ['fClef', 20], baritone: ['fClef', 40], percussion: ['unpitchedPercussionClef1', 40], alto: ['cClef', 40], tenor: ['cClef', 20], soprano: ['cClef', 80], mezzo: ['cClef', 60],
@@ -1350,9 +1361,7 @@ export class SystemDrawer {
         if (p.x0 < x1 + 8 && p.x1 > x1 - 24 && p.x0 > x0 + 10) x1 = Math.min(x1, p.x0 - 7);
       }
       if (x1 - x0 < 16) x1 = x0 + 16;
-      items.push({
-        x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), h.to) - h.from) / (h.to - h.from),
-      });
+      items.push({ x0, x1, hairpin: h, opens, closes, above: h.above });
     }
     // Marks that lie over each other cannot share a line: the later one goes outside.
     items.sort((a, b) => a.x0 - b.x0);
@@ -1373,9 +1382,7 @@ export class SystemDrawer {
   drawDynamic(s, it) {
     const { mid } = it;
     if (it.hairpin) {
-      const wide = (at) => { const f = it.frac(at); return 11 * (it.hairpin.type === 'crescendo' ? f : 1 - f); };
-      const a = wide(Math.max(this.start, it.hairpin.from));
-      const z = wide(Math.min(this.end, it.hairpin.to));
+      const [a, z] = hairpinEnds(it);
       s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
       s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
       return;
