@@ -321,7 +321,7 @@ export function buildModel(input) {
   }
 
   for (const voice of voices) beamVoice(voice, bars);
-  for (const staff of staves) resolveAccidentals(staff);
+  for (const staff of staves) resolveAccidentals(staff, staves);
   assignStems(voices);
   followCrossedNotes(staves);
 
@@ -385,30 +385,39 @@ function beamVoice(voice, bars) {
   });
 }
 
-/** Which notes print an accidental: a change from what is in force in the bar. */
-function resolveAccidentals(staff) {
+/**
+ * Which notes print an accidental: a change from what is in force in the bar.
+ * A note counts on the staff where it is printed, whichever voice plays it.
+ * A hand that joins on that staff also shows an accidental of its own once,
+ * even if the other hand has just shown the same one.
+ */
+function resolveAccidentals(staff, staves) {
   const NAMES = {
     '': 'natural', '#': 'sharp', b: 'flat', '##': 'doubleSharp', bb: 'doubleFlat',
   };
-  staff.bars.forEach((sb) => {
+  staff.bars.forEach((sb, bi) => {
     const key = getKeySignature(sb.key);
     const inKey = (step) => (key.accidentals.includes(step) ? (key.type === 'sharp' ? '#' : 'b') : '');
-    const memory = new Map();
+    const memory = new Map(); // the staff's own, and one for each hand on it
+    const recall = (of) => { if (!memory.has(of)) memory.set(of, new Map()); return memory.get(of); };
     const seen = [];
     for (const e of sb.entries) {
       for (const g of e.graces) for (const n of g.notes) if (n.pitch) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
-      for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push([e.beat, e, n]);
+    }
+    for (const from of staves) {
+      for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push([e.beat, e, n]);
     }
     seen.sort((a, b) => a[0] - b[0]);
-    for (const [, , n] of seen) {
+    for (const [, e, n] of seen) {
       const k = `${n.step}${n.octave}`;
-      const now = memory.has(k) ? memory.get(k) : inKey(n.step);
       const tiedIn = (n.tie === 'stop' || n.tie === 'continue');
+      const known = [recall('staff'), recall(e.staff)];
+      const isNew = (m) => (m.has(k) ? m.get(k) !== n.alter : !tiedIn && inKey(n.step) !== n.alter);
       const asked = n.src.accidental;
-      if ((n.alter !== now && !(tiedIn && !memory.has(k))) || asked) {
+      if (known.some(isNew) || asked) {
         n.accidental = NAMES[n.alter];
         n.accidentalParens = asked === 'parenthesized';
-        memory.set(k, n.alter);
+        known.forEach((m) => m.set(k, n.alter));
       }
     }
   });

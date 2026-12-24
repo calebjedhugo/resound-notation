@@ -70,14 +70,15 @@ function placeAccidentals(items, startX) {
   for (const it of order) {
     const b = box(it.glyph);
     const w = (b.x1 - b.x0) * it.scale + (it.parens ? 14 : 0);
+    const staff = it.note && it.note.staff;
     let right = startX - 4;
     for (let tries = 0; tries < 12; tries += 1) {
-      const hit = placed.find((p) => right > p.x0 - 3 && right - w < p.x1 + 1
+      const hit = placed.find((p) => p.staff === staff && right > p.x0 - 3 && right - w < p.x1 + 1
         && it.y + b.y0 * it.scale < p.y1 - 1 && it.y + b.y1 * it.scale > p.y0 + 1); // eslint-disable-line no-loop-func
       if (!hit) break;
       right = hit.x0 - 3;
     }
-    placed.push({ x0: right - w, x1: right, y0: it.y + b.y0 * it.scale, y1: it.y + b.y1 * it.scale });
+    placed.push({ staff, x0: right - w, x1: right, y0: it.y + b.y0 * it.scale, y1: it.y + b.y1 * it.scale });
     it.dx = right - (it.parens ? 7 : 0) - b.x1 * it.scale;
   }
   return placed.length ? Math.min(...placed.map((p) => p.x0)) : startX;
@@ -253,6 +254,36 @@ function layoutStack(entries) {
   return { left, right, textL, textR };
 }
 
+/**
+ * Notes printed on another staff take their room there too: for each staff they
+ * visit, a list of its own stacks and theirs together. On a beat that both
+ * share, the visitors' accidentals stand left of the staff's own ink.
+ */
+function visitedStacks(stacks, entries) {
+  const visitors = entries.filter((e) => e.crossStaff && e.heads);
+  const lists = new Map();
+  for (const home of visitors.length ? stacks : []) {
+    const heads = visitors.filter((e) => e.staff === home.staff && Math.round(e.beat * 4096) === home.key)
+      .flatMap((e) => e.heads.filter((h) => h.note.staff !== e.staff).map((h) => ({ ...h, x: e.dx + h.dx, e })));
+    for (const staff of new Set(heads.map((h) => h.note.staff))) {
+      if (!lists.has(staff)) lists.set(staff, stacks.filter((s) => s.staff === staff).map((s) => ({ ...s })));
+      const list = lists.get(staff);
+      const own = list.find((s) => s.key === home.key);
+      const here = heads.filter((h) => h.note.staff === staff);
+      const signs = here.filter((h) => h.accidental);
+      let left = Math.min(...here.map((h) => h.x));
+      if (own && signs.length) {
+        left = placeAccidentals(signs.map((h) => h.accidental), Math.min(left, own.left));
+        signs.forEach((h) => { h.accidental.dx -= h.e.dx; });
+      } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + a.dx + box(a.glyph).x0 * a.scale - (a.parens ? 7 : 0));
+      if (own) Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
+      else list.push({ ...home, staff, left, textL: 0, textR: 0 });
+    }
+  }
+  lists.forEach((list) => list.sort((a, b) => a.key - b.key));
+  return [...lists.values()];
+}
+
 /** Written values with one flag, two, and so on. */
 export const FLAG_NAMES = ['8th', '16th', '32nd', '64th', '128th', '256th', '512th', '1024th'];
 
@@ -324,6 +355,7 @@ export function measureBar(model, bi, common) {
       const s = layoutStack(entries);
       s.key = k;
       s.size = staff.size;
+      s.staff = staff;
       const clef = sb.clefChanges.filter((c) => Math.round(c.beat * 4096) <= k && !c.owner);
       if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = 0.7; const w = clefWidth(c.clef) * 0.7; s.left -= w + 12; c.dx = s.left + 2; }
       list.push(s);
@@ -332,6 +364,7 @@ export function measureBar(model, bi, common) {
     list.sort((a, b) => a.key - b.key);
     if (list.length) staffStacks.push(list);
   }
+  staffStacks.push(...visitedStacks(staffStacks.flat(), model.staves.flatMap((s) => s.bars[bi].entries)));
   const cols = [...columns.values()].sort((a, b) => a.beat - b.beat);
   const index = new Map(cols.map((c, i) => [Math.round(c.beat * 4096), i]));
   const n = cols.length;

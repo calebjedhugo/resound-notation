@@ -381,7 +381,7 @@ export class SystemDrawer {
           const a = h.accidental;
           piece.push(this.glyph(a.glyph, x + a.dx, a.y, sc, ' class="accidental"'));
           const ab = box(a.glyph);
-          if (!target) s.sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc);
+          (target ? this.staves[target.index] : s).sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc);
           if (a.parens) {
             const p = box('accidentalParensLeft');
             piece.push(this.glyph('accidentalParensLeft', x + a.dx - p.x1 * sc, a.y, sc), this.glyph('accidentalParensRight', x + a.dx + ab.x1 * sc, a.y, sc));
