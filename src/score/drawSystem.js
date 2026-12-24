@@ -11,7 +11,7 @@ import {
   GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import { clefParts } from './model.js';
-import { beamLine, stemReach } from './beamLine.js';
+import { beamLine, crossBeamRise, stemReach } from './beamLine.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -580,7 +580,7 @@ export class SystemDrawer {
   drawStem(s, parts, e) {
     if (!e.value.stem || e.el.stem === 'none' || !e.heads.length) return;
     const [upper, lower] = this.stavesOf([e]);
-    if (upper !== lower) { this.crossBeams.push({ split: true, notes: [e], upper, lower, levels: 0 }); return; }
+    if (upper !== lower) { this.crossBeams.push({ split: true, notes: [e], upper, lower }); return; }
     const { svg, y0 } = this.stemInk(e);
     const [top, bottom] = [Math.min(y0, e.stemTip), Math.max(y0, e.stemTip)];
     if (e.crossStaff) {
@@ -722,8 +722,7 @@ export class SystemDrawer {
     if (beam.cross) {
       const [upper, lower] = this.stavesOf(notes);
       if (upper !== lower) {
-        const levels = Math.max(...notes.map((e) => e.value.flags));
-        const c = { beam, split: beam.split, notes, upper, lower, levels };
+        const c = { beam, split: beam.split, notes, upper, lower };
         this.crossBeams.push(c);
         if (c.split) return;
         c.hang = notes.filter((e) => e.notes[0].staff.index === upper);
@@ -734,7 +733,7 @@ export class SystemDrawer {
     }
     const home = notes[0].notes[0].staff;
     const t = this.staves[home.index];
-    const dir = beam.stemDown ? 1 : -1;
+    const dir = notes[0].stemDown ? 1 : -1; // not the beam's: one between staves may have only one staff's notes in this line
     // A rest with another voice beyond it has nowhere to go: the beam clears it.
     const rests = home === s.staff ? beam.entries.filter((e) => e.rest && !e.hidden && !e.alone && e.restPos === undefined && e.top !== undefined && e.bar >= this.first && e.bar <= this.last) : [];
     const out = this.beamInk(notes, dir, (e, y) => y, rests);
@@ -792,15 +791,22 @@ export class SystemDrawer {
   }
 
   beamStrokes(notes, xs, yAt, dir, small = 1, strokes = []) {
-    const n = notes.length;
     const th = BEAM * small;
-    const pitch = (BEAM + BEAM_GAP) * small;
-    const stroke = (xa, xb, level) => {
-      const o = -dir * level * pitch;
+    return this.beamRuns(notes, xs, small).map(({ xa, xb, level }) => {
+      const o = -dir * level * (BEAM + BEAM_GAP) * small;
       strokes.push({ dir, xa, xb, edge: (x) => yAt(x) + o - dir * th }); // the side toward the notes
-      return `<path class="beam" d="M${r1(xa)} ${r1(yAt(xa) + o)}L${r1(xb)} ${r1(yAt(xb) + o)}v${r1(-dir * th)}L${r1(xa)} ${r1(yAt(xa) + o - dir * th)}Z"/>`;
-    };
-    let svg = '';
+      return this.beamStroke(xa, xb, (x) => yAt(x) + o, -dir * th);
+    }).join('');
+  }
+
+  beamStroke(xa, xb, edge, thick) {
+    return `<path class="beam" d="M${r1(xa)} ${r1(edge(xa))}L${r1(xb)} ${r1(edge(xb))}v${r1(thick)}L${r1(xa)} ${r1(edge(xa) + thick)}Z"/>`;
+  }
+
+  /** What the strokes of a beam join: notes `from` to `to`, the main beam (level 0) first. */
+  beamRuns(notes, xs, small = 1) {
+    const n = notes.length;
+    const runs = [];
     const levels = Math.max(...notes.map((e) => e.value.flags));
     for (let level = 0; level < levels; level += 1) {
       let i = 0;
@@ -808,18 +814,19 @@ export class SystemDrawer {
         if (notes[i].value.flags <= level) { i += 1; continue; } // eslint-disable-line no-continue
         let j = i;
         while (j + 1 < n && notes[j + 1].value.flags > level && !(level >= 1 && this.beamSplits(notes[j], notes[j + 1], level))) j += 1;
-        if (j > i) svg += stroke(xs[i] - STEM / 2, xs[j] + STEM / 2, level);
-        else {
+        let [xa, xb] = [xs[i] - STEM / 2, xs[j] + STEM / 2];
+        if (j === i) {
           // A lone short note: a stub toward the note it shares a beat with.
           const back = i === n - 1 || (i > 0 && notes[i - 1].dots > 0) || (i > 0 && notes[i].at - notes[i - 1].at > notes[i].dur + EPS && Math.floor(notes[i - 1].beat + EPS) === Math.floor(notes[i].beat + EPS));
           const room = back ? xs[i] - xs[i - 1] : xs[i + 1] - xs[i];
           const len = Math.min(22 * small, room * 0.5);
-          svg += back ? stroke(xs[i] - len, xs[i] + STEM / 2, level) : stroke(xs[i] - STEM / 2, xs[i] + len, level);
+          if (back) xa = xs[i] - len; else xb = xs[i] + len;
         }
+        runs.push({ from: i, to: j, xa, xb, level });
         i = j + 1;
       }
     }
-    return svg;
+    return runs;
   }
 
   beamSplits(a, b, level) {
@@ -843,16 +850,18 @@ export class SystemDrawer {
     c.ink = [];
     if (c.split) { this.drawSplit(c); return; }
     const { yAt, stems, xs } = this.crossBeamShape(c, 0, c.apart);
+    const pitch = BEAM + BEAM_GAP;
     stems.forEach(([x, y0, y1], i) => c.ink.push({ x0: x - 2, x1: x + 2, y0: Math.min(y0, y1), y1: Math.max(y0, y1), stands: !c.hang.includes(c.notes[i]) }));
-    for (let i = 1; i < xs.length; i += 1) c.ink.push({ x0: xs[i - 1], x1: xs[i], y0: Math.min(yAt(xs[i - 1]), yAt(xs[i])) - c.levels * 15 + 5, y1: Math.max(yAt(xs[i - 1]), yAt(xs[i])) });
+    for (let i = 1; i < xs.length; i += 1) c.ink.push({ x0: xs[i - 1], x1: xs[i], y0: Math.min(yAt(xs[i - 1]), yAt(xs[i])) - BEAM - c.over * pitch, y1: Math.max(yAt(xs[i - 1]), yAt(xs[i])) + c.under * pitch });
   }
 
   /** Slope and height of a beam between two staves, and the distance the staves need for it. */
   crossApart(c, up, low) {
-    const { notes, hang, levels } = c;
-    const [a, b] = [notes[0], notes[notes.length - 1]].map((e) => e.heads[0]);
-    c.slope = a.note.staff === b.note.staff ? Math.max(-10, Math.min(10, (b.y - a.y) * 0.3)) : 0;
-    c.tall = levels * 15 - 5 + Math.abs(c.slope);
+    const { notes, hang } = c;
+    const nearest = (e) => (hang.includes(e) ? Math.max : Math.min)(...e.heads.map((h) => h.y));
+    c.slope = -SP * crossBeamRise(notes.map((e) => ({ y: nearest(e) / SP, hangs: hang.includes(e) })), c.beam.stemDown);
+    this.crossStrokes(c);
+    c.tall = BEAM + (c.over + c.under) * (BEAM + BEAM_GAP) + Math.abs(c.slope);
     const beside = (s) => s.sky.boxes.filter((k) => k.hangsFrom !== c && k.x1 > notes[0].stemX && k.x0 < notes[notes.length - 1].stemX);
     const heads = (list) => list.flatMap((e) => e.heads.map((h) => h.y));
     c.above = { ink: Math.max(80 + CROSS_AWAY, ...beside(up).map((k) => k.y1 + CROSS_INK)), head: Math.max(...heads(hang)) };
@@ -864,6 +873,25 @@ export class SystemDrawer {
       this.crossTop(c, stem) + c.tall - this.crossBottom(c, stem),
       held ? this.crossTop(c, held.stem) + c.tall - held.room : 0,
     );
+  }
+
+  /**
+   * On which side of the main beam the others lie, and how many there are. One
+   * whose notes all come from one staff lies on that side; one that joins both
+   * staves where it would for its own hand: under a beam with stems up.
+   */
+  crossStrokes(c) {
+    c.strokes = [];
+    for (const { from, to, xa, xb, level } of this.beamRuns(c.notes, c.notes.map((e) => e.stemX))) {
+      const hanging = c.notes.slice(from, to + 1).filter((e) => c.hang.includes(e)).length;
+      const over = hanging && hanging <= to - from ? c.beam.stemDown : hanging > 0;
+      const side = level && (over ? -1 : 1);
+      const before = c.strokes.filter((k) => k.side === side && k.from <= to && k.to >= from).map((k) => k.row * side);
+      c.strokes.push({ from, to, xa, xb, side, row: level && side * (1 + Math.max(0, ...before)) });
+    }
+    const rows = c.strokes.map((k) => k.row);
+    c.over = -Math.min(...rows);
+    c.under = Math.max(...rows);
   }
 
   /** The highest place for the beam's upper edge, in the units of the upper staff, with stems of at least `stem`. */
@@ -883,7 +911,7 @@ export class SystemDrawer {
     return moved && this.passes < 6;
   }
 
-  /** Slope, height and stems of a beam between staves whose top lines lie at `top` and `bottom`. */
+  /** The main beam's lower edge and the stems of a beam between staves whose top lines lie at `top` and `bottom`. */
   crossBeamShape(c, top, bottom) {
     const { notes, hang, slope, tall } = c;
     const yOfHead = (h) => (h.note.staff.index === c.upper ? top : h.note.staff.index === c.lower ? bottom : this.staves[h.note.staff.index].y) + h.y;
@@ -895,12 +923,11 @@ export class SystemDrawer {
       low = from > to ? (from + to) / 2 : Math.max(from, Math.min(to, low));
     }
     if (this.crossRoom.has(c.beam)) low = Math.min(low, bottom + this.crossRoom.get(c.beam).room);
-    const mid = low - Math.abs(slope) / 2;
+    const mid = low - Math.abs(slope) / 2 - c.under * (BEAM + BEAM_GAP);
     const yAt = (x) => mid + slope * ((x - xs[0]) / (xs[xs.length - 1] - xs[0] || 1) - 0.5);
     const stems = notes.map((e, i) => {
       const abs = e.heads.map(yOfHead);
-      // The main beam is the lower edge, so stems from above run through to it.
-      return [xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), yAt(xs[i]) - (hang.includes(e) ? 0 : (e.value.flags - 1) * 15)];
+      return [xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), yAt(xs[i]) - (hang.includes(e) ? 0 : BEAM)];
     });
     return { xs, yAt, stems };
   }
@@ -911,9 +938,12 @@ export class SystemDrawer {
     stems.forEach(([x, y0, y1], i) => {
       const e = c.notes[i];
       if (e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, STEM));
-      e.stemTip = y1 - (c.hang.includes(e) ? 0 : BEAM) - this.staves[e.notes[0].staff.index].y;
+      // For the marks there, the tip is the far side of all strokes that pass the stem.
+      const rows = c.strokes.filter((k) => k.from <= i && k.to >= i).map((k) => k.row);
+      const beyond = c.hang.includes(e) ? Math.max(...rows) : Math.min(...rows);
+      e.stemTip = y1 + beyond * (BEAM + BEAM_GAP) - this.staves[e.notes[0].staff.index].y;
     });
-    this.overlay.push(this.beamStrokes(c.notes, xs, yAt, 1));
+    for (const { xa, xb, row } of c.strokes) this.overlay.push(this.beamStroke(xa, xb, (x) => yAt(x) + row * (BEAM + BEAM_GAP), -BEAM));
   }
 
   /**

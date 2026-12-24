@@ -613,8 +613,9 @@ function assignStems(voices) {
       // One chord on both staves leaves no room between them: the beam goes
       // outside, on the side of the staff that holds more of its notes.
       b.split = b.cross && notes.some((e) => e.split);
-      const side = notes.map(stated).find(Boolean) || (!b.split && notes.map(voiceSide).find(Boolean));
+      const side = notes.map(stated).find(Boolean) || (!b.cross && notes.map(voiceSide).find(Boolean));
       if (side) b.stemDown = side === 'down';
+      else if (b.cross && !b.split) b.stemDown = first.staff.index > upper; // its hand's side, as for visitors
       else if (b.split) b.stemDown = notes.filter(hangs).length * 2 <= notes.length;
       else b.stemDown = beamStemDown(notes.flatMap((e) => e.notes.map((n) => n.pos)));
       // A beam between staves: upper-staff notes hang down, lower ones reach up.

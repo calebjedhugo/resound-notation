@@ -60,3 +60,20 @@ export function stemReach(head, { flags, scale }) {
   const extra = flags > 2 ? 0.7 : 0; // longer flags carry their own stem
   return Math.max(0, head + (length + extra) * scale);
 }
+
+const STAVES = 3; // how far apart the slope of a beam between two staves takes them to be
+
+/**
+ * How far a beam between two staves climbs to the right, in staff spaces. As
+ * on one staff it is level where an inner note is as near to it as the nearer
+ * end, or nearer.
+ * @param {{ y: number, hangs: boolean }[]} heads  each note's head nearest to the beam, in spaces down its own staff
+ * @param {boolean} down  the side the beam would take for its own hand
+ */
+export function crossBeamRise(heads, down) {
+  const near = heads.map(({ y, hangs }) => (down ? 1 : -1) * (y + (hangs ? 0 : STAVES)));
+  const [first, last] = [near[0], near[near.length - 1]];
+  if (first === last || Math.max(...near.slice(1, -1), -Infinity) >= Math.max(first, last)) return 0;
+  const rise = heads[heads.length - 1].hangs === down ? RISE : RISE / 2;
+  return (last > first) === down ? -rise : rise;
+}
