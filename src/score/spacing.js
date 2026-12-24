@@ -95,7 +95,7 @@ function graceRun(list, stemDown) {
   list.forEach((g) => {
     g.stemDown = stemDown;
     g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
-    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: false }; return h.accidental; });
+    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: h.note.accidentalParens }; return h.accidental; });
     const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER : 0;
     x += Math.max(ledger, accs.length ? -placeAccidentals(accs, 0) : 0);
     g.x = x;

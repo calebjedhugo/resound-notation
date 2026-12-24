@@ -159,6 +159,7 @@ export class SystemDrawer {
       this.drawTies(s);
       this.drawArticulations(s, ['staccato', 'tenuto']);
     });
+    this.staves.forEach((s) => { this.useStaff(s); this.drawGraceMarks(s); });
     this.drawSlurs();
     // Accents go outside a slur that starts or ends on their note.
     this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, ['staccatissimo', 'accent', 'marcato']); });
@@ -520,6 +521,10 @@ export class SystemDrawer {
         const led = new Map();
         for (const h of g.heads) {
           if (h.accidental) parts.push(this.glyph(h.accidental.glyph, gx + h.accidental.dx, h.y, GRACE));
+          if (h.accidental && h.accidental.parens) {
+            const ax = gx + h.accidental.dx;
+            parts.push(this.glyph('accidentalParensLeft', ax - box('accidentalParensLeft').x1 * GRACE, h.y, GRACE), this.glyph('accidentalParensRight', ax + box(h.accidental.glyph).x1 * GRACE, h.y, GRACE));
+          }
           parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
@@ -784,6 +789,46 @@ export class SystemDrawer {
         t.sky.add(mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y));
       }
       if (above) e.top = Math.min(e.top, y); else e.bottom = Math.max(e.bottom, y);
+    }
+  }
+
+  /**
+   * Articulations of grace notes, at grace size. Dots and tenutos alone stand at
+   * the head, away from the stem, and a slur starts beyond them. A stack with an
+   * accent stands outside the staff on the side its slur leaves free.
+   */
+  drawGraceMarks(s) {
+    const order = ['staccato', 'staccatissimo', 'tenuto', 'accent', 'marcato'];
+    for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) for (const g of e.graces) {
+      const marks = [].concat(g.src.articulation || []).flatMap((a) => (a === 'portato' ? ['tenuto', 'staccato'] : a)).filter((a) => order.includes(a));
+      if (!marks.length || g.hidden || g.sys !== this) continue; // eslint-disable-line no-continue
+      marks.sort((a, z) => order.indexOf(a) - order.indexOf(z));
+      const strong = marks.some((a) => a !== 'staccato' && a !== 'tenuto');
+      const slurs = strong ? this.spanners.slurs.filter((q) => q.from.g === g || q.to.g === g) : [];
+      let above = g.stemDown || marks.includes('marcato');
+      if (e.forced && !e.alone) above = e.forced === 'up';
+      else if (slurs.length && slurs.every((q) => q.up === slurs[0].up)) above = !slurs[0].up;
+      const dir = above ? -1 : 1;
+      const cx = g.absX + (HEAD_W * GRACE) / 2;
+      const outside = strong || (g.value.stem && above !== g.stemDown);
+      let y = above ? g.top : g.bottom;
+      if (outside) y = above ? s.sky.topIn(cx - 9, cx + 9) : s.sky.bottomIn(cx - 9, cx + 9);
+      let gap = outside ? 0.4 * SP : 3;
+      for (const a of marks) {
+        const name = `${a}${above ? 'Above' : 'Below'}`;
+        const m = box(name);
+        const h = (m.y1 - m.y0) * GRACE;
+        const w = (m.x1 - m.x0) * GRACE;
+        let at = y + dir * gap;
+        // Beside the head: the middle of the nearest free space, never on a staff or ledger line.
+        const mid = y + dir * (h / 2 + 1.5);
+        if (!outside && (above ? mid > 0 : mid < 80)) at = (above ? Math.floor : Math.ceil)((mid - 10) / SP) * SP + 10 - dir * (h / 2);
+        s.late.push(this.glyph(name, cx - w / 2 - m.x0 * GRACE, at - (above ? m.y1 : m.y0) * GRACE, GRACE, ' class="articulation"'));
+        y = at + dir * h;
+        s.sky.add(cx - w / 2, cx + w / 2, Math.min(at, y), Math.max(at, y));
+        if (outside) gap = 0.15 * SP;
+      }
+      if (above) g.top = Math.min(g.top, y - 2); else g.bottom = Math.max(g.bottom, y + 2);
     }
   }
 
