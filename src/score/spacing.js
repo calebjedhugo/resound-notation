@@ -357,11 +357,12 @@ export function restGlyph(value) {
   return `rest-${['quarter', ...FLAG_NAMES][Math.min(8, value.flags)]}`;
 }
 
-export function keyWidth(key, from) {
+/** Room for a key signature on a staff of this size. */
+export function keyWidth(key, from, size = 1) {
   const k = getKeySignature(key);
   const n = k.count || (from ? getKeySignature(from).count : 0);
   const unit = (k.count ? k.type : from ? 'natural' : 'none') === 'flat' ? 17.5 : 20;
-  return n ? n * unit + SIG_PAD : 0;
+  return n ? n * unit * size + SIG_PAD : 0;
 }
 
 /** Room for signatures in a row: each stands clear of whatever is before it. */
@@ -382,15 +383,15 @@ function barlineWidth(model, bi) {
   return { none: 0, double: 13, final: 21, heavyLight: 17, heavyHeavy: 25, heavy: 10 }[kind] ?? 3;
 }
 
-export function timeText(bar) {
-  return bar.timeText ? bar.timeText.split('') : String(bar.time[0]).split('');
+export function timeText(meter) {
+  return meter.timeText ? meter.timeText.split('') : String(meter.time[0]).split('');
 }
-export function timeWidth(bar) {
-  if (!bar.time || bar.timeHidden) return 0;
-  if (bar.timeScale) return bar.timeScale * timeWidth({ ...bar, timeScale: 0 });
-  if (bar.timeSymbol) return width('timeSigCommon');
+export function timeWidth(meter) {
+  if (!meter) return 0;
+  if (meter.timeScale) return meter.timeScale * timeWidth({ ...meter, timeScale: 0 });
+  if (meter.timeSymbol) return width('timeSigCommon');
   const w = (digits) => digits.reduce((s, d) => s + width(`time-${d === '+' ? 'plus' : d}`) + 2, 0);
-  return Math.max(w(timeText(bar)), w(String(bar.time[1]).split('')));
+  return Math.max(w(timeText(meter)), w(String(meter.time[1]).split('')));
 }
 export const clefWidth = (clef) => {
   const { base } = clefParts(clef);
@@ -593,23 +594,24 @@ export function measureBar(model, bi, common) {
   }
   for (let i = 0; i < n; i += 1) ideal[i] = Math.max(ideal[i], min[i]);
   if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
-  if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
+  // A rest over several bars grows less than music does on a loose line.
+  if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; }
   // Changes printed at the head of the bar.
-  const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from) : 0)));
-  const timeW = timeWidth(bar);
+  const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from, s.size) : 0)));
+  const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
   const head = signatureWidth(keyW, timeW) + (bar.repeatStart ? REPEAT_START : 0);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b, i) => a + Math.max(b, min[i]), 0), minSum: min.reduce((a, b) => a + b, 0),
   };
 }
 
 /** A bar of rests is about half as wide as the music around it. */
 export function sizeEmptyBars(model, sizes, common) {
-  const near = (i, step) => { let k = i + step; while (sizes[k] && sizes[k].empty) k += step; return sizes[k]; };
+  const near = (i, step) => { let k = i + step; while (sizes[k] && (sizes[k].empty || model.bars[k].rests)) k += step; return sizes[k]; };
   sizes.forEach((s, i) => {
     if (!s.empty) return;
     const around = [near(i, -1), near(i, 1)].filter(Boolean).map((b) => b.idealSum + b.lead);

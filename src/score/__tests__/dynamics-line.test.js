@@ -145,3 +145,33 @@ describe('barlines', () => {
     }));
   });
 });
+
+describe('a dynamic steps aside for a low note that it only grazes', () => {
+  const short = (p, alter) => `<note><pitch><step>${p[0]}</step>${alter ? `<alter>${alter}</alter>` : ''}<octave>${p[1]}</octave></pitch><duration>16</duration><voice>1</voice><type>16th</type>${alter ? '<accidental>sharp</accidental>' : ''}</note>`;
+  // An f under a high note, a sharp far below the staff right after it.
+  const beside = [dyn('f'), short('A4'), short('A3', 1), short('A4'), short('A4')];
+  const widths = Array.from({ length: 21 }, (_, i) => 380 + 20 * i);
+  const centre = (d) => (d.x0 + d.x1) / 2;
+  const draws = (music) => widths.map((w) => draw(music, w)[0]);
+
+  test('it stands beside the note at every width, near its own', () => {
+    for (const s of draws(song(bar(...beside, ...high.slice(1)), bar(...high)))) {
+      const [f] = s.dynamics;
+      expect(f.mid).toBeCloseTo(80 + 2.5 * SP);
+      const own = Math.min(...s.ink.map((o) => o.x0)) + 12;
+      expect(Math.abs(centre(f) - own)).toBeLessThan(1.5 * SP);
+      s.ink.forEach((o) => expect(touch(f, o)).toBe(false));
+    }
+  });
+
+  test('it stays under its note where another mark keeps the line low', () => {
+    const low = bar(dyn('p'), note('A3'), note('A3'), note('A3'), note('A3'));
+    const plain = draws(song(bar(dyn('f'), short('A4'), short('A4'), short('A4'), short('A4'), ...high.slice(1)), low));
+    const lowered = draws(song(bar(...beside, ...high.slice(1)), low));
+    const offset = (s) => centre(s.dynamics[0]) - Math.min(...s.ink.map((o) => o.x0));
+    lowered.forEach((s, i) => {
+      expect(levels(s.dynamics)).toHaveLength(1);
+      expect(offset(s)).toBeCloseTo(offset(plain[i]), 0);
+    });
+  });
+});

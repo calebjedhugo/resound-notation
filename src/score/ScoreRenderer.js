@@ -5,7 +5,7 @@
  */
 import { buildModel } from './model.js';
 import {
-  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
+  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
@@ -25,6 +25,7 @@ export class ScoreRenderer {
    * @param {number} [options.width] - fixed width in CSS px
    * @param {number} [options.scale=1] - 1 is a 7 mm staff
    * @param {boolean} [options.multiMeasureRests=false] - gather empty bars (parts)
+   *   also where the song does not ask for it (`measures[i].multiRest`)
    * @param {boolean} [options.hideEmptyStaves=false] - after the first system,
    *   print only the staves that play
    * @param {number} [options.minScale=0.75] - how far one too-wide bar may shrink the
@@ -47,7 +48,7 @@ export class ScoreRenderer {
   setSong(song) {
     this.song = song;
     this.model = buildModel(song);
-    if (this.options.multiMeasureRests) gatherRests(this.model);
+    gatherRests(this.model, this.options.multiMeasureRests);
     this.pairGlisses();
     this.needed = undefined;
     this.common = commonValue(this.model);
@@ -60,30 +61,25 @@ export class ScoreRenderer {
     return this;
   }
 
-  // ---- widths every system shares ---------------------------------------
+  // ---- widths at the start of a system -----------------------------------
+  // Measured from the staves it prints. Which these are is known once its bars
+  // are; before that every staff counts, so that no line gets too full.
 
-  clefColumn(bi) {
-    return SIG_GAP + Math.max(...this.model.staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
+  clefColumn(bi, staves = this.model.staves) {
+    return SIG_GAP + Math.max(...staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
   }
 
-  keyColumn(bi) {
-    return Math.max(0, ...this.model.staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown))));
+  keyColumn(bi, staves = this.model.staves) {
+    return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, null, s.size))));
   }
 
-  timeInForce(bi) {
-    for (let i = bi; i >= 0; i -= 1) if (this.model.bars[i].time) return this.model.bars[i];
-    return {};
-  }
-
-  showsTime(bi) { return Boolean(this.model.bars[bi].time) && !this.model.bars[bi].timeHidden; }
-
-  preludeWidth(bi) {
-    const signatures = signatureWidth(this.keyColumn(bi), this.showsTime(bi) ? timeWidth(this.model.bars[bi]) : 0);
-    return this.clefColumn(bi) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
+  preludeWidth(bi, staves) {
+    const signatures = signatureWidth(this.keyColumn(bi, staves), this.sizes[bi].timeW);
+    return this.clefColumn(bi, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
   }
 
   /** Notes stand closer to a bare clef than to a key or time signature. */
-  bareClef(bi) { return !this.keyColumn(bi) && !this.showsTime(bi) && !this.model.bars[bi].repeatStart; }
+  bareClef(bi, staves) { return !this.keyColumn(bi, staves) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
 
   nameWidth(first) {
     const field = first ? 'name' : 'abbreviation';
@@ -476,7 +472,7 @@ export class ScoreRenderer {
     const parts = [];
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
     const placed = systems.map((range) => {
-      const sys = new SystemDrawer(this, range, this.options).draw(usable);
+      const sys = { ...new SystemDrawer(this, range, this.options).draw(usable), ...this.songBars(range) };
       const ratio = (width - 4) / sys.right;
       const q = ratio > 0.999 ? 1 : ratio;
       const top = y - sys.top * q + 6;
@@ -491,9 +487,17 @@ export class ScoreRenderer {
     };
   }
 
+  /** Bars of the model, counted as the song counts them: several rests may print as one bar. */
+  songBars([first, last]) {
+    const { bars } = this.model;
+    const at = (bar) => bar.songBar ?? bar.index;
+    return { firstBar: at(bars[first]), lastBar: at(bars[last]) + (bars[last].rests || 1) - 1 };
+  }
+
   fixedSystems() {
     const n = this.sizes.length;
-    const starts = [...new Set([0, ...this.options.lineBreaks])].filter((b) => b >= 0 && b < n).sort((a, b) => a - b);
+    const holding = (b) => this.model.bars.findIndex((_, i) => this.songBars([i, i]).lastBar >= b);
+    const starts = [...new Set([0, ...this.options.lineBreaks.filter((b) => b >= 0).map(holding)])].filter((b) => b >= 0).sort((a, b) => a - b);
     return starts.map((b, i) => [b, (starts[i + 1] ?? n) - 1]);
   }
 
@@ -585,27 +589,46 @@ function withoutOverlaps(hairpins) {
   return kept.filter((h) => h.to > h.from + EPS);
 }
 
-/** Fold runs of empty bars into one bar that shows their count. */
-function gatherRests(model) {
+/**
+ * Print several bars of rest as one that shows their number: those the song names
+ * (`multiRest`), and with `unasked` every other run of empty bars too.
+ */
+function gatherRests(model, unasked) {
   const { bars, staves } = model;
+  if (!unasked && !bars.some((b) => b.multiRest)) return;
+  const all = (k, quality) => staves.every((s) => s.bars[k][quality]);
+  const joins = (k) => !bars[k].multiRest && !bars[k].time && !bars[k].hasKeyChange && !bars[k].repeatStart && !bars[k].endings
+    && !staves.some((s) => s.bars[k].clefBefore) && !bars[k - 1].staffBarlines && (!bars[k - 1].barline || bars[k - 1].barline === 'single') && !bars[k - 1].repeatEnd;
   const keep = [];
   for (let i = 0; i < bars.length; i += 1) {
-    const plain = (k) => staves.every((s) => s.bars[k].empty);
-    const joins = (k) => plain(k) && !bars[k].time && !bars[k].hasKeyChange && !bars[k].repeatStart && !bars[k].endings
-      && !staves.some((s) => s.bars[k].clefBefore) && !bars[k - 1].staffBarlines && (!bars[k - 1].barline || bars[k - 1].barline === 'single') && !bars[k - 1].repeatEnd;
+    const { multiRest } = bars[i];
+    const rests = (k) => (multiRest ? k < i + multiRest && all(k, 'silent') : unasked && all(k, 'empty'));
     let j = i;
-    if (plain(i)) while (j + 1 < bars.length && joins(j + 1)) j += 1;
+    if (rests(i)) while (j + 1 < bars.length && joins(j + 1) && rests(j + 1)) j += 1;
     if (j > i) {
       const total = bars.slice(i, j + 1).reduce((a, b) => a + b.beats, 0);
       bars[i] = { ...bars[i], beats: total, rests: j - i + 1, barline: bars[j].barline, staffBarlines: bars[j].staffBarlines, repeatEnd: bars[j].repeatEnd };
+      for (const s of staves) s.bars[i].markers.push(...lineEnds(s.bars.slice(i + 1, j + 1).flatMap((b) => b.markers)));
     }
     keep.push(i);
     i = j;
   }
-  model.bars = keep.map((i, k) => ({ ...bars[i], index: k }));
-  const at = new Map(keep.map((i, k) => [i, k]));
+  model.bars = keep.map((i, k) => ({ ...bars[i], index: k, songBar: i }));
   for (const s of staves) {
     s.bars = keep.map((i) => s.bars[i]);
-    s.bars.forEach((b, k) => { b.bar = model.bars[k]; b.entries.forEach((e) => { e.bar = k; }); b.markers.forEach((m) => { m.bar = at.get(m.bar); }); });
+    s.bars.forEach((b, k) => { b.bar = model.bars[k]; b.entries.forEach((e) => { e.bar = k; }); b.markers.forEach((m) => { m.bar = k; }); });
   }
+}
+
+/** What is left of the marks in bars that are not printed: the ends of lines that began before them. */
+function lineEnds(markers) {
+  const begun = new Set();
+  return markers.filter(({ el, voice }) => {
+    const kind = ['hairpin', 'line', 'ottava', 'pedal'].find((k) => el[k] !== undefined);
+    if (!kind) return false;
+    const key = `${kind}|${voice.id}|${el.id || ''}`;
+    if (el.stop || el[kind] === 'stop') return !begun.delete(key);
+    begun.add(key);
+    return false;
+  });
 }

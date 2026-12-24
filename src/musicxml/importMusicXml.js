@@ -37,6 +37,26 @@ const BAR_STYLES = {
   'heavy-heavy': 'heavyHeavy', heavy: 'heavy', dashed: 'dashed', dotted: 'dotted',
   none: 'none', short: 'short', tick: 'tick', regular: 'single',
 };
+// What the letters of a symbol font show: a SMuFL name and its size, in texts whose
+// 2-space type goes with symbols of normal size. A music font is 4 spaces tall there.
+const NORMAL = 0.5;
+const SMALL = 0.65 * NORMAL; // the sharp or flat beside a trill
+const METRONOME = NORMAL / 0.7; // texts draw these notes smaller than other symbols
+const MAESTRO = {
+  '#': ['accidentalSharp', NORMAL], b: ['accidentalFlat', NORMAL], n: ['accidentalNatural', NORMAL],
+  I: ['accidentalSharp', SMALL], i: ['accidentalFlat', SMALL],
+  h: ['metNoteHalfUp', METRONOME], q: ['metNoteQuarterUp', METRONOME], e: ['metNote8thUp', METRONOME],
+  x: ['metNote16thUp', METRONOME], '.': ['metAugmentationDot', METRONOME], '%': ['segno', METRONOME],
+  '*': ['keyboardPedalUp', NORMAL],
+};
+const SYMBOL_FONTS = {
+  maestro: MAESTRO,
+  'maestro wide': MAESTRO,
+  petrucci: MAESTRO,
+  jazz: MAESTRO,
+  webdings: { 5: ['arrowheadBlackUp', 1], 6: ['arrowheadBlackDown', 1] },
+};
+const STAFF_DISTANCE = 80; // tenths between two staves of one part, where the file gives none
 // Looks one part may have alone; double and final barlines belong to the whole score.
 const OWN_BARLINES = new Set(['none', 'short', 'tick', 'dashed', 'dotted']);
 // Page geometry, playback hints and bookkeeping: safe to skip without a gap.
@@ -45,8 +65,9 @@ const NOTE_KNOWN = new Set([
   'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'staff', 'beam',
   'notations', 'lyric', 'play', 'footnote', 'level',
 ]);
-const MEASURE_SKIPPED = new Set(['print', 'sound', 'bookmark', 'link', 'grouping']);
+const MEASURE_SKIPPED = new Set(['sound', 'bookmark', 'link', 'grouping']);
 const EPS = 1e-6;
+const ROUNDING = 1e-3; // beats: how far rounded tuplet durations stray from the written ones
 // Finale writes an <offset> as a signed 22-bit number of divisions; a longer one wraps round.
 const OFFSET_RANGE = 2 ** 22;
 
@@ -260,6 +281,30 @@ function nestTuplets(items, report) {
   return root.notes;
 }
 
+/** One <words> or <symbol> as runs of text and symbols. */
+function readRuns(d, report, where) {
+  const { attrs } = d;
+  const size = attrs['font-size'] ? Number(attrs['font-size']) / pointsPerSpace : undefined;
+  const run = (content, scale = 1) => ({
+    ...content,
+    ...(attrs['font-style'] === 'italic' ? { italic: true } : {}),
+    ...(attrs['font-weight'] === 'bold' ? { bold: true } : {}),
+    ...(size ? { size: Math.round(size * scale * 100) / 100 } : {}),
+    ...(attrs.enclosure && attrs.enclosure !== 'none' ? { enclosure: attrs.enclosure } : {}),
+  });
+  if (d.name === 'symbol') return [run({ glyph: d.text.trim() })];
+  const font = (attrs['font-family'] || '').split(',')[0].trim();
+  const symbols = SYMBOL_FONTS[font.toLowerCase()];
+  if (!symbols) return [run({ text: d.text })];
+  // Spaces and parentheses are the same in every font.
+  return (d.text.match(/[\s()]+|[^\s()]/gu) || []).flatMap((c) => {
+    if (/[\s()]/.test(c)) return [run({ text: c })];
+    if (symbols[c]) return [run({ glyph: symbols[c][0] }, symbols[c][1])];
+    report.add(`character "${c}" in the font ${font}`, where);
+    return [];
+  });
+}
+
 function readDirection(el, report, where) {
   const out = [];
   const placement = el.attrs.placement;
@@ -277,18 +322,13 @@ function readDirection(el, report, where) {
   for (const dt of childrenOf(el, 'direction-type')) {
     for (const d of dt.children) {
       const { type, number = '1' } = d.attrs;
-      if (d.name === 'symbol' && /^keyboardPedal(Ped|Up)$/.test(d.text.trim())) {
-        flushText();
-        out.push({ pedal: d.text.trim() === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
-        continue;
-      }
       if (d.name === 'words' || d.name === 'symbol') {
-        const run = d.name === 'symbol' ? { glyph: d.text.trim() } : { text: d.text };
-        if (d.attrs['font-style'] === 'italic') run.italic = true;
-        if (d.attrs['font-weight'] === 'bold') run.bold = true;
-        if (d.attrs['font-size']) run.size = Math.round((Number(d.attrs['font-size']) / pointsPerSpace) * 100) / 100;
-        if (d.attrs.enclosure && d.attrs.enclosure !== 'none') run.enclosure = d.attrs.enclosure;
-        (runs = runs || []).push(run);
+        for (const run of readRuns(d, report, where)) {
+          if (/^keyboardPedal(Ped|Up)$/.test(run.glyph)) {
+            flushText();
+            out.push({ pedal: run.glyph === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
+          } else (runs = runs || []).push(run);
+        }
         continue;
       }
       flushText();
@@ -339,22 +379,56 @@ function readDirection(el, report, where) {
   return out;
 }
 
+/** The room over each staff but the first of its part, in tenths, as a layout element states it. */
+const staffDistances = (el) => (el ? childrenOf(el, 'staff-layout') : [])
+  .filter((l) => childText(l, 'staff-distance') !== undefined)
+  .map((l) => [num(l.attrs.number, 1), num(childText(l, 'staff-distance'))]);
+
+/** The staff a direction stands under: a text may be written for the upper staff of its part, but placed below the lower one. */
+function staffUnder(el, staffCount, distances) {
+  let staff = num(childText(el, 'staff'), 1);
+  if (el.attrs.placement === 'above') return staff;
+  const placed = childrenOf(el, 'direction-type').flatMap((t) => t.children)
+    .find((d) => (d.name === 'words' || d.name === 'symbol') && d.attrs['default-y'] !== undefined);
+  let y = placed ? num(placed.attrs['default-y']) : 0;
+  for (; staff < staffCount; staff += 1) {
+    const next = 40 + (distances.get(staff + 1) ?? STAFF_DISTANCE);
+    if (y >= -next - 40) break;
+    y += next;
+  }
+  return staff;
+}
+
+const staffIdOf = (partId, staff) => `${partId}-${staff}`;
+
 /** One part's measures: timed entries and directions per staff, in beats. */
-function readPart(partEl, partId, report, grid) {
+function readPart(partEl, partId, report, grid, distances) {
   let divisions = 1;
   let staffCount = 1;
   let transpose = null;
+  let spread = new Map(distances);
   const measures = partEl.children.filter((c) => c.name === 'measure').map((mEl, mi) => {
     const where = `${partId} m${mEl.attrs.number || mi + 1}`;
     const m = {
-      voices: new Map(), markers: [], clefs: [], keys: [], where,
+      voices: new Map(), markers: [], clefs: [], keys: [], times: [], where,
     };
     const g = grid[mi] || (grid[mi] = { number: mEl.attrs.number });
     if (mEl.attrs.implicit === 'yes') g.implicit = true;
     let pos = 0;
     let furthest = 0;
     let last = null; // the entry a <chord/> joins
-    let graces = [];
+    const graces = new Map(); // voice -> grace notes waiting for their note
+    // Graces that no note of their own voice follows close its last note.
+    const closeGraces = () => {
+      for (const [v, mine] of graces) {
+        const own = m.voices.get(v);
+        if (own) {
+          const end = own[own.length - 1];
+          end.gracesAfter = [...(end.gracesAfter || []), ...mine];
+          graces.delete(v);
+        }
+      }
+    };
     let sinceNote = []; // directions written after `last`
     for (const el of mEl.children) {
       if (el.name === 'note' || el.name === 'backup' || el.name === 'forward') {
@@ -382,12 +456,15 @@ function readPart(partEl, partId, report, grid) {
             else if (types.some((t) => t !== types[0])) report.add('time signature with mixed denominators', where);
             else {
               const total = beats.join('+').split('+').reduce((s, b) => s + num(b), 0);
-              g.time = [total, types[0]];
-              if (beats.join('+').includes('+')) g.timeText = beats.join('+');
-              // Hidden only when no part prints it. Finale scores with one big
-              // signature per family print it on an empty staff without lines.
-              if (a.attrs['print-object'] !== 'no') g.timeShown = true;
-              if (a.attrs.symbol === 'common' || a.attrs.symbol === 'cut') g.timeSymbol = a.attrs.symbol;
+              m.times.push({
+                staff,
+                print: a.attrs['print-object'],
+                meter: {
+                  time: [total, types[0]],
+                  ...(beats.join('+').includes('+') ? { timeText: beats.join('+') } : {}),
+                  ...(a.attrs.symbol === 'common' || a.attrs.symbol === 'cut' ? { timeSymbol: a.attrs.symbol } : {}),
+                },
+              });
             }
           } else if (a.name === 'transpose') {
             transpose = {
@@ -395,23 +472,32 @@ function readPart(partEl, partId, report, grid) {
               chromatic: num(childText(a, 'chromatic')) + 12 * num(childText(a, 'octave-change')),
             };
           } else if (a.name === 'staff-details') {
-            const lines = childText(a, 'staff-lines');
+            // A staff can lose its lines by their number, or by hiding every one of them.
+            const hidden = childrenOf(a, 'line-detail').filter((l) => l.attrs['print-object'] === 'no').length;
+            const stated = childText(a, 'staff-lines');
+            const lines = hidden && hidden >= num(stated, 5) ? 0 : stated;
             if (lines !== undefined) (m.staffLines = m.staffLines || []).push({ beat: pos, staff: staff || 1, lines: num(lines) });
             const size = childText(a, 'staff-size');
             if (size !== undefined && num(size) !== 100) (m.staffSizes = m.staffSizes || []).push({ staff: staff || 1, size: num(size) / 100 });
           } else if (a.name === 'measure-style') {
-            // A multiple rest is a layout choice (see `multiMeasureRests`).
-            for (const s of a.children) if (s.name !== 'multiple-rest') report.add(`measure style ${s.name}`, where);
+            for (const s of a.children) if (s.name === 'multiple-rest') m.multiRest = num(s.text); else report.add(`measure style ${s.name}`, where);
           } else if (!['divisions', 'staves', 'instruments', 'part-symbol'].includes(a.name)) report.add(`attribute ${a.name}`, where);
         }
       } else if (el.name === 'backup') {
         pos -= num(childText(el, 'duration')) / divisions; last = null;
+        closeGraces();
       } else if (el.name === 'forward') {
         pos += num(childText(el, 'duration')) / divisions; last = null;
+      } else if (el.name === 'print') {
+        // A layout holds for its own system; the next one starts from the defaults again.
+        const fresh = el.attrs['new-system'] === 'yes' || el.attrs['new-page'] === 'yes';
+        spread = new Map([...(fresh ? distances : spread), ...staffDistances(el)]);
       } else if (el.name === 'direction') {
         const beat = pos + num(childText(el, 'offset')) / divisions;
-        const staff = num(childText(el, 'staff'), 1);
+        const staff = staffUnder(el, staffCount, spread);
+        const moved = staff !== num(childText(el, 'staff'), 1);
         for (const element of readDirection(el, report, where)) {
+          if (moved) element.placement = 'below';
           const mark = { beat, staff, element, wrap: OFFSET_RANGE / divisions };
           m.markers.push(mark);
           sinceNote.push(mark);
@@ -437,7 +523,8 @@ function readPart(partEl, partId, report, grid) {
         const voice = childText(el, 'voice') || '1';
         const staff = num(childText(el, 'staff'), 1);
         const isGrace = Boolean(child(el, 'grace'));
-        const isChord = Boolean(child(el, 'chord'));
+        // A run of grace chords may come out tagged as one chord; the beams still tell them apart.
+        const isChord = Boolean(child(el, 'chord')) && !(isGrace && child(el, 'beam'));
         const dur = isGrace ? 0 : num(childText(el, 'duration')) / divisions;
         const restEl = child(el, 'rest');
         const typeName = childText(el, 'type');
@@ -492,9 +579,9 @@ function readPart(partEl, partId, report, grid) {
           readLyrics(el, entry.props);
           if (isGrace) {
             entry.slash = child(el, 'grace').attrs.slash === 'yes';
-            graces.push(entry);
+            graces.set(voice, [...(graces.get(voice) || []), entry]);
           } else {
-            entry.graces = graces; graces = [];
+            entry.graces = graces.get(voice) || []; graces.delete(voice);
             const list = m.voices.get(voice) || [];
             list.push(entry); m.voices.set(voice, list);
           }
@@ -504,13 +591,9 @@ function readPart(partEl, partId, report, grid) {
       } else if (!MEASURE_SKIPPED.has(el.name)) report.add(`measure ${el.name}`, where);
       if (pos > furthest) furthest = pos;
     }
-    // Graces left at the end of the bar follow the voice's last note.
-    for (const v of new Set(graces.map((x) => x.voice))) {
-      const list = m.voices.get(v);
-      const mine = graces.filter((x) => x.voice === v);
-      if (list) list[list.length - 1].gracesAfter = mine;
-      else report.add('grace notes in a bar with no notes', where);
-    }
+    closeGraces();
+    for (let k = 0; k < graces.size; k += 1) report.add('grace notes in a bar with no notes', where);
+    m.blank = m.voices.size === 0;
     m.length = furthest;
     g.contentBeats = Math.max(g.contentBeats || 0, furthest);
     return m;
@@ -545,15 +628,54 @@ function entryElement(e) {
 }
 
 /**
- * The duration is what sounds; the written value is only how it looks. Where
- * the two disagree (a mis-tagged tuplet, a free cadenza) `beats` says so.
+ * The duration is what sounds; the written value is only how it looks. A song
+ * times a voice by adding up its lengths, so where that sum leaves the file's
+ * positions (a mis-tagged tuplet, a free cadenza) `beats` puts it back. Inside
+ * a bar rounding may pass, but every bar ends exactly at its barline: an error
+ * carried over it would grow to the end of the piece.
  */
-function withTrueBeats(element, e) {
-  const lead = Array.isArray(element) ? element[0] : element;
-  if (lead.fullMeasure) return element;
-  const written = fractionToBeats(lead.length) * dotFactor(lead.dotted) * (e.ratio[1] / e.ratio[0]);
-  if (Math.abs(written - e.dur) > 1e-3) lead.beats = Math.round(e.dur * 1e6) / 1e6;
-  return element;
+function keepTime(items, barBeats) {
+  let clock = 0;
+  items.forEach((it, i) => {
+    const next = items[i + 1];
+    const end = next ? next.beat : barBeats;
+    const lead = Array.isArray(it.element) ? it.element[0] : it.element;
+    const written = fractionToBeats(lead.length) * dotFactor(lead.dotted) * (it.ratio[1] / it.ratio[0]);
+    const exact = Math.abs(clock + written - end) <= (next ? ROUNDING : 1e-9);
+    if (!exact) lead.beats = Math.max(0, end - clock);
+    clock += exact ? written : lead.beats;
+  });
+}
+
+/**
+ * The meters each bar states. A staff has a new signature where its own meter
+ * or the look of it changes, or where the file insists (`print-object="yes"`);
+ * other repeats say nothing. The bar's `time` stands for every staff but those
+ * in `staffTimes`, which have their own, or none. A part that never names a meter
+ * goes with the others.
+ */
+function readMeters(parts, barCount) {
+  const staves = parts.flatMap(({ id, staffCount, measures }) => Array.from({ length: staffCount }, (_, k) => ({ id: staffIdOf(id, k + 1), staff: k + 1, measures })));
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  return Array.from({ length: barCount }, (_, mi) => {
+    const news = new Map();
+    for (const s of staves) {
+      const { times = [] } = s.measures[mi] || {};
+      const said = times.filter((t) => t.staff === null || t.staff === s.staff).pop();
+      if (said) {
+        news.set(s, said.print === 'yes' || !same(said.meter, s.meter) ? said : null);
+        s.meter = said.meter;
+      } else if (s.meter) news.set(s, null);
+    }
+    // Hidden only when no part prints it. Finale scores with one big
+    // signature per family print it on an empty staff without lines.
+    const stated = [...news.values()].filter(Boolean);
+    const shown = stated.filter((t) => t.print !== 'no');
+    const entry = (t) => (t ? { ...t.meter, ...(shown.some((x) => same(x.meter, t.meter)) ? {} : { timeHidden: true }) } : {});
+    const common = entry(shown[0] || stated[0]);
+    const own = [...news].map(([s, t]) => [s.id, entry(t)]).filter(([, e]) => common.time && !same(e, common));
+    return { ...common, ...(own.length ? { staffTimes: Object.fromEntries(own) } : {}) };
+  });
 }
 
 const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
@@ -588,6 +710,19 @@ function settleMarkers(partMeasures, measures, fullBeats) {
     }
   });
   partMeasures.forEach((m, mi) => { m.markers = settled[mi]; });
+}
+
+/** An accidental written as a text of its own at a trill is that of the trill. */
+function joinTrillAccidentals(m) {
+  const entries = [...m.voices.values()].flat();
+  m.markers = m.markers.filter(({ beat, staff, element }) => {
+    const [run, more] = Array.isArray(element.text) ? element.text.filter((r) => r.glyph || r.text.trim()) : [];
+    const [, name] = (run && !more && /^accidental(Sharp|Flat|Natural)$/.exec(run.glyph)) || [];
+    const trilled = name && entries.find((e) => e.staff === staff && Math.abs(e.beat - beat) < EPS
+      && !e.props.ornamentAccidental && [].concat(e.props.ornament).includes('trill'));
+    if (trilled) trilled.props.ornamentAccidental = name.toLowerCase();
+    return !trilled;
+  });
 }
 
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
@@ -666,24 +801,31 @@ export function importMusicXml(xml) {
       braceName: name ? clean(name.text) : '',
     });
   }
-  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid) }));
+  const distances = staffDistances(child(root, 'defaults'));
+  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid, distances) }));
 
   // The measure grid: a full bar, or its content where the bar is short or long.
+  const meters = readMeters(parts, grid.length);
   let time = null;
   const fullBeats = [];
   const measures = grid.map((g, mi) => {
-    if (g.time) time = g.time;
-    const { contentBeats, timeShown, ...rest } = g;
+    if (meters[mi].time) time = meters[mi].time;
+    const { contentBeats, ...rest } = { ...g, ...meters[mi] };
     // One look in every part is the bar's own; else only the parts that ask have it.
     const looks = parts.map((p) => p.measures[mi] && p.measures[mi].barline);
     if (looks[0] && looks.every((l) => l === looks[0])) rest.barline = looks[0];
-    if (rest.time && !timeShown) rest.timeHidden = true;
+    // Bars print as one rest only where every part asks for it.
+    const multiRest = Math.min(...parts.map((p) => (p.measures[mi] && p.measures[mi].multiRest) || 0));
+    if (multiRest > 1) rest.multiRest = multiRest;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
     fullBeats.push(Math.max(beats, nominal));
     return { beats, ...rest };
   });
-  for (const part of parts) settleMarkers(part.measures, measures, fullBeats);
+  for (const part of parts) {
+    settleMarkers(part.measures, measures, fullBeats);
+    part.measures.forEach(joinTrillAccidentals);
+  }
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -693,9 +835,11 @@ export function importMusicXml(xml) {
     const ids = [];
     voiceIdsByPart.set(part.id, ids);
     const first = part.measures[0] || {};
-    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => !n.pitch && !n.unpitched))));
-    if (silent && part.staffCount === 1 && (first.staffLines || []).some((l) => l.lines === 0)) {
-      if ((first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
+    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => n.hidden || (!n.pitch && !n.unpitched)))));
+    const bare = (first.staffLines || []).length > 0 && part.measures.every((m) => (m.staffLines || []).every((l) => l.lines === 0));
+    if (silent && bare && part.staffCount === 1) {
+      const showsTime = part.measures.some((m) => m.times.some((t) => t.print !== 'no'));
+      if (showsTime && (first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
       report.add('empty spacer staff left out', first.where);
       continue;
     }
@@ -714,7 +858,7 @@ export function importMusicXml(xml) {
       const home = (v) => Number(Object.entries(homes.get(v)).sort((a, b) => b[1] - a[1])[0][0]);
       const names = [...homes.keys()].filter((v) => home(v) === staff).sort((a, b) => Number(a) - Number(b));
       if (!names.length) names.push(null);
-      const staffId = `${part.id}-${staff}`;
+      const staffId = staffIdOf(part.id, staff);
       let opening = {};
       const slotNotes = names.map(() => []);
       part.measures.forEach((m, mi) => {
@@ -733,7 +877,7 @@ export function importMusicXml(xml) {
           const items = [];
           let at = 0;
           for (const e of (v !== null && m.voices.get(v)) || []) {
-            if (e.beat - at > EPS) items.push({ beat: at, dur: e.beat - at, ratio: [1, 1], tuplets: [], where: m.where, element: hiddenRest(e.beat - at) });
+            if (e.beat - at > ROUNDING) items.push({ beat: at, dur: e.beat - at, ratio: [1, 1], tuplets: [], where: m.where, element: hiddenRest(e.beat - at) });
             // A chord moves whole; a member may also sit on another staff again.
             // So does a grace note, which may go with its own note or stay behind.
             for (const c of [e, ...(e.graces || []), ...(e.gracesAfter || [])]) {
@@ -742,20 +886,22 @@ export function importMusicXml(xml) {
                 if (shift) n.staffShift = shift; else delete n.staffShift;
               }
             }
-            items.push({ ...e, element: withTrueBeats(entryElement(e), e) });
+            items.push({ ...e, element: entryElement(e) });
             at = e.beat + e.dur;
           }
-          if (beats - at > EPS) {
+          if (beats - at > ROUNDING) {
             const whole = at === 0 && slot === 0 && busy.length === 0;
+            // Only a part without any content rests here; what the file hides leaves the staff bare.
             items.push({
               beat: at,
               dur: beats - at,
               ratio: [1, 1],
               tuplets: [],
               where: m.where,
-              element: whole ? { length: beatsToLength(beats), fullMeasure: true } : hiddenRest(beats - at),
+              element: whole ? { length: beatsToLength(beats), fullMeasure: true, ...(m.blank ? {} : { hidden: true }) } : hiddenRest(beats - at),
             });
           }
+          keepTime(items, beats);
           let stream = items;
           if (slot === 0) {
             const own = (x) => x.staff === staff || x.staff === null;

@@ -12,6 +12,12 @@ export const FU = 0.08; // px per font unit
 
 const prefixed = (prefix, table) => Object.fromEntries(Object.entries(table).map(([k, v]) => [prefix + k, v]));
 
+// Signs that are drawn, not taken from a font: triangles at half the height of 2-space letters.
+const SHAPES = {
+  arrowheadBlackUp: { d: 'M0 86H312L156 242Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
+  arrowheadBlackDown: { d: 'M0 242H312L156 86Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
+};
+
 export const GLYPHS = {
   noteheadBlack: NOTEHEAD_BLACK_GLYPH,
   noteheadHalf: NOTEHEAD_HALF_GLYPH,
@@ -31,6 +37,7 @@ export const GLYPHS = {
   ...prefixed('time-', TIME_SIG_DIGITS),
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
+  ...SHAPES,
 };
 
 /** Ink box of a glyph drawn at the origin, in px, y down. */

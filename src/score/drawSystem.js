@@ -31,10 +31,12 @@ const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in
 const DYN_CLEAR = SP; // between the line and other ink
 const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
 const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
+const DYN_ASIDE = SP; // a dynamic steps this far sideways at most, to stay out of such a drop
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
 const TRILL = 'ornamentTrill';
+const TRILL_NOTE = 0.65; // size of the accidental beside it
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
@@ -55,6 +57,7 @@ const HOOK = 12;
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
+const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
@@ -105,6 +108,8 @@ export class SystemDrawer {
     this.isFirst = this.first === 0;
     this.isLast = this.last === this.model.bars.length - 1;
     this.used = score.used;
+    // layoutX gives the bars their places.
+    this.bars = this.model.bars.slice(this.first, this.last + 1).map((bar) => ({ bi: bar.index }));
   }
 
   glyph(name, x, y, scale = 1, extra = '') {
@@ -120,13 +125,16 @@ export class SystemDrawer {
     const { model } = this;
     const bars = [];
     for (let i = this.first; i <= this.last; i += 1) bars.push(this.score.sizes[i]);
-    this.preludeW = this.score.preludeWidth(this.first);
+    const staves = this.shown().map((s) => s.staff);
+    this.clefW = this.score.clefColumn(this.first, staves);
+    this.keyW = this.score.keyColumn(this.first, staves);
+    this.preludeW = this.score.preludeWidth(this.first, staves);
     this.nameW = this.score.nameWidth(this.isFirst);
     const x0 = this.nameW;
     this.x0 = x0;
     const courtesy = this.courtesyWidth();
     const fix = bars.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
-    const music = x0 + this.preludeW - (this.score.bareClef(this.first) ? SIG_PAD : 0);
+    const music = x0 + this.preludeW - (this.score.bareClef(this.first, staves) ? SIG_PAD : 0);
     const room = systemWidth - music - courtesy - fix;
     let f = solveStretch(bars, room);
     if (this.isLast) {
@@ -204,16 +212,19 @@ export class SystemDrawer {
   // ---- the system ------------------------------------------------------
 
   draw(systemWidth) {
-    this.layoutX(systemWidth);
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [], ledgers: [],
+      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], ledgers: [],
     }));
+    this.hideSilent();
+    this.layoutX(systemWidth);
     this.later = [];
     this.waves = [];
     this.crossBeams = [];
     this.spanners = this.score.spannersIn(this.start, this.end);
-    this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
-    this.hideSilent();
+    this.staves.forEach((s) => {
+      s.sky = new Skyline(0, (this.endX + 40) / s.k);
+      s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80);
+    });
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
@@ -275,17 +286,17 @@ export class SystemDrawer {
     const gap = SIG_GAP / this.k;
     let x = this.x0 + gap;
     this.drawClef(s, sb0.clef, x, 1);
-    x = this.x0 + this.score.clefColumn(this.first) / this.k;
+    x = this.x0 + this.clefW / this.k;
     this.drawKey(s, sb0.keyShown, null, sb0.clef, x + gap);
-    if (this.score.keyColumn(this.first)) x += this.score.keyColumn(this.first) / this.k + gap;
-    if (this.score.showsTime(this.first)) this.drawTime(s, this.score.timeInForce(this.first), x + gap);
+    if (this.keyW) x += this.keyW / this.k + gap;
+    if (sb0.timeShown) this.drawTime(s, sb0.timeShown, x + gap);
     for (const b of this.bars) {
       const sb = staff.bars[b.bi];
       if (b.bi !== this.first) {
         let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
         if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, hx);
         if (b.size.keyW) hx += b.size.keyW / this.k + gap;
-        if (b.size.timeW) this.drawTime(s, b.bar, hx);
+        if (sb.timeShown) this.drawTime(s, sb.timeShown, hx);
       }
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
@@ -305,7 +316,7 @@ export class SystemDrawer {
       const sb = staff.bars[this.last + 1];
       if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, cx);
       if (size.keyW) cx += size.keyW / this.k + gap;
-      if (size.timeW) this.drawTime(s, next, cx);
+      if (sb.timeShown && this.linesAt(staff, this.end - 2 * EPS) > 0) this.drawTime(s, sb.timeShown, cx);
     }
   }
 
@@ -347,20 +358,19 @@ export class SystemDrawer {
     }
   }
 
-  drawTime(s, bar, x) {
-    if (!bar.time || bar.timeHidden) return;
-    if (bar.timeScale) {
+  drawTime(s, meter, x) {
+    if (meter.timeScale) {
       // Centred on the staff that carries it; its size does not follow the staff's.
       if (!this.largeTimes.includes(s)) return;
-      const k = bar.timeScale / this.k;
+      const k = meter.timeScale / this.k;
       const pen = { out: [] };
-      this.drawTime(pen, { ...bar, timeScale: 0 }, 0);
+      this.drawTime(pen, { ...meter, timeScale: 0 }, 0);
       s.out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(40 - 40 * k)}) scale(${r1(k)})">${pen.out.join('')}</g>`);
-      s.sky.add(x, x + timeWidth(bar) / this.k, 40 - 40 * k, 40 + 40 * k);
+      s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k);
       return;
     }
-    if (bar.timeSymbol) { s.out.push(this.glyph(bar.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
-    const w = timeWidth(bar);
+    if (meter.timeSymbol) { s.out.push(this.glyph(meter.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
+    const w = timeWidth(meter);
     const row = (digits, y) => {
       const wd = digits.map((d) => width(`time-${d === '+' ? 'plus' : d}`) + 2);
       let cx = x + (w - wd.reduce((a, b) => a + b, 0)) / 2;
@@ -370,8 +380,8 @@ export class SystemDrawer {
         cx += wd[i];
       });
     };
-    row(timeText(bar), 20);
-    row(String(bar.time[1]).split(''), 60);
+    row(timeText(meter), 20);
+    row(String(meter.time[1]).split(''), 60);
   }
 
   linesAt(staff, at) {
@@ -386,16 +396,7 @@ export class SystemDrawer {
   }
 
   drawBarContent(s, sb, b) {
-    if (b.bar.rests) {
-      const xa = b.x0 + b.size.lead + 14;
-      const xb = b.x1 - 22;
-      s.out.push(rect(xa + 26, 32, Math.max(0, xb - xa - 52), 16), this.glyph('restHBarLeft', xa, 40), this.glyph('restHBarRight', xb - width('restHBarRight'), 40));
-      const digits = String(b.bar.rests).split('');
-      let x = (xa + xb) / 2 - digits.reduce((a, d) => a + width(`time-${d}`) + 2, 0) / 2;
-      digits.forEach((d) => { s.out.push(this.glyph(`time-${d}`, x, -26)); x += width(`time-${d}`) + 2; });
-      s.sky.add(xa, xb, -48, 60);
-      return;
-    }
+    if (b.bar.rests) { this.drawMultiRest(s, b); return; }
     for (const e of sb.entries) {
       (e.signs || []).forEach((q) => { q.absX = (q.col < b.colX.length ? b.colX[q.col] : b.contentEnd) + q.x; });
       if (e.graces.length && (e.hidden || e.rest)) this.drawGraces(s, this.voiceOut(s, e.voice), e, b);
@@ -422,6 +423,26 @@ export class SystemDrawer {
       out.push(`<g class="note" data-beat="${r1(e.at)}" data-dur="${r1(e.dur)}">${parts.join('')}</g>`);
       if (e.beam) s.beams.add(e.beam);
     }
+  }
+
+  /** Several bars of rest in one: a thick bar on the middle line, their number above. */
+  drawMultiRest(s, b) {
+    if (!this.linesAt(s.staff, b.bar.start)) return;
+    const from = b.colX[0] + (MULTI_REST - b.size.lead) / this.k;
+    const to = b.contentEnd - MULTI_REST / this.k;
+    const end = (x) => rect(x - STAFF_LINE / 2, 20, STAFF_LINE, 40);
+    const digits = String(b.bar.rests).split('');
+    const w = digits.reduce((a, d) => a + width(`time-${d}`) + 2, -2);
+    const start = (from + to - w) / 2;
+    let x = start;
+    const number = digits.map((d) => {
+      const glyph = this.glyph(`time-${d}`, x - box(`time-${d}`).x0, -26);
+      x += width(`time-${d}`) + 2;
+      return glyph;
+    });
+    s.out.push(`<g class="multi-rest">${rect(from, 35, to - from, 10)}${end(from)}${end(to)}${number.join('')}</g>`);
+    s.sky.add(from, to, 20, 60);
+    s.sky.add(start - 0.6 * SP, start + w + 0.6 * SP, -48, -6);
   }
 
   drawRest(s, out, sb, e, b, late = false) {
@@ -1778,8 +1799,15 @@ export class SystemDrawer {
       const x0 = cx + (box(TRILL).x1 - box(TRILL).x0) / 2 + 4;
       const line_ = lines.find((t) => t.from === e);
       const x1 = line_ ? this.trillLine(all, line_, x0) : null;
-      const base = this.putOrnament(s, TRILL, cx, true, x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity);
-      this.drawOrnamentAccidental(s, e, cx);
+      const sign = trillAccidental(e, cx);
+      const base = this.putOrnament(s, TRILL, cx, true, Math.min(
+        x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity,
+        sign ? Math.min(-6, s.sky.topIn(sign.x0, sign.x1) - 4) - sign.y1 : Infinity,
+      ));
+      if (sign) {
+        s.out.push(this.glyph(sign.name, sign.x, base + sign.y, TRILL_NOTE, ' class="ornament"'));
+        s.sky.add(sign.x0, sign.x1, base + sign.y0, base + sign.y1);
+      }
       if (x1) this.drawTrillLine(s, x0, x1, base - 10);
     }
     for (const t of lines) if (t.from.at < this.end - EPS && t.from.sys !== this) {
@@ -1833,7 +1861,7 @@ export class SystemDrawer {
     const atBarline = z > bar.bar.start + bar.bar.beats - EPS;
     const ink = (x, heads) => heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0));
     const graces = (e, after) => e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).flatMap((g) => ink(g.absX, g.heads));
-    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
+    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [trillAccidental(e, e.x + (HEAD_W * e.scale) / 2)?.x0 ?? e.x - 14] : [])]);
     return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, ...graces(last, true).map((x) => x - gap));
   }
 
@@ -2096,6 +2124,42 @@ export class SystemDrawer {
     for (const c of chains) for (const it of c.items) it.mid = d * (c.need > level + DYN_DROP ? c.want : level);
   }
 
+  /**
+   * A dynamic that only grazes deep ink beside its note, above all the
+   * accidental of a low note after it, steps aside by the little it takes to
+   * stand next to it, if that saves it and its line a drop of DYN_DROP.
+   */
+  stepAside(s, row) {
+    const { above } = row[0];
+    const d = above ? -1 : 1;
+    const tries = Array.from({ length: DYN_ASIDE }, (_, i) => i + 1).flatMap((n) => [-n, n]);
+    const waves = this.waves.map((w) => w.x / s.k);
+    const move = (it, by) => { it.x0 += by; it.x1 += by; };
+    const steps = [];
+    for (const it of row) {
+      if (!it.size) continue; // eslint-disable-line no-continue
+      const bar = this.bars[it.bar];
+      const reach = (by) => [it.x0 + Math.min(0, by), it.x1 + F_LEAN + Math.max(0, by)];
+      const fits = (by) => {
+        const [x0, x1] = reach(by);
+        return (by < 0 ? !it.bar || x0 >= bar.x0 + 4 : x1 <= bar.x1 - 4)
+          && !row.some((o) => o !== it && (by < 0 ? o.x0 < it.x0 && o.x1 + 7 > x0 : o.x0 > it.x0 && o.x0 < x1 - F_LEAN + 7))
+          && !waves.some((w) => w > x0 - 10 && w < x1 + 2);
+      };
+      const level = (by) => d * this.dynamicLevel(s, { ...it, x0: it.x0 + by, x1: it.x1 + by }, DYN_CLEAR);
+      const here = level(0);
+      const by = tries.find((n) => here - level(n) > DYN_DROP && fits(n));
+      if (by) steps.push({ it, by, mid: it.mid });
+    }
+    if (!steps.length) return;
+    steps.forEach(({ it, by }) => move(it, by));
+    this.dynamicLine(s, row);
+    if (steps.some(({ it, mid }) => d * (mid - it.mid) > DYN_DROP)) return;
+    // Something else keeps the line down: everything stays under its note.
+    steps.forEach(({ it, by }) => move(it, -by));
+    this.dynamicLine(s, row);
+  }
+
   /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
     const items = [];
@@ -2160,7 +2224,7 @@ export class SystemDrawer {
       }
       return row;
     });
-    for (const { line: row } of rows) if (row.length) this.dynamicLine(s, row);
+    for (const { line: row } of rows) if (row.length) { this.dynamicLine(s, row); this.stepAside(s, row); }
     s.dynamicBase = Math.max(0, ...rows[1].line.map((it) => it.mid + 8));
     items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
     for (const it of rows.flatMap((r) => r.over)) {
@@ -2248,8 +2312,9 @@ export class SystemDrawer {
           const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
           const y = /^(accidental|flat|sharp|natural|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
-          parts.push(this.glyph(name, x - b.x0 * k, y, k));
-          x += (b.x1 - b.x0) * k + 4;
+          const pad = /^arrowhead/.test(name) ? size * 0.156 : 0; // clear on both sides, on top of the space the text has
+          parts.push(this.glyph(name, x + pad - b.x0 * k, y, k));
+          x += (b.x1 - b.x0) * k + (2 * pad || 4);
           top = Math.max(top, -(b.y0 * k + y));
         }
         continue; // eslint-disable-line no-continue
@@ -2715,18 +2780,29 @@ export class SystemDrawer {
   /**
    * The staves that carry a large time signature: those the song names, else the
    * first of each bracketed family. A hidden one hands it on within its family.
+   * Two that only stand next to each other because the staves between them are
+   * hidden would read as one column of digits: the upper one speaks for both.
    */
   largeTimeStaves() {
     const families = this.model.groups.filter((g) => g.type === 'bracket')
       .map((g) => this.staves.filter((s) => s.staff.voices.some((v) => g.voiceIds.includes(v.id)))).filter((f) => f.length)
       .filter((f, i, all) => !all.some((o) => o.length > f.length && f.every((s) => o.includes(s))));
     const named = this.staves.filter((s) => s.staff.largeTime);
-    const heirs = (named.length ? named : families.map((f) => f[0])).map((s) => {
+    const shown = this.shown();
+    const heirs = [];
+    let last = null;
+    for (const s of named.length ? named : families.map((f) => f[0])) {
       const family = families.find((f) => f.includes(s)) || [s];
       const at = family.indexOf(s);
-      return [...family.slice(at), ...family.slice(0, at).reverse()].find((o) => !o.hidden);
-    }).filter(Boolean);
-    return heirs.length ? heirs : this.shown().slice(0, 1);
+      const heir = [...family.slice(at), ...family.slice(0, at).reverse()].find((o) => !o.hidden);
+      if (!heir || heirs.includes(heir)) continue; // eslint-disable-line no-continue
+      const pushed = last && last.family === family && shown.indexOf(heir) - shown.indexOf(last.heir) === 1
+        && this.staves.indexOf(s) - this.staves.indexOf(last.s) > 1;
+      if (pushed) continue; // eslint-disable-line no-continue
+      heirs.push(heir);
+      last = { s, heir, family };
+    }
+    return heirs.length ? heirs : shown.slice(0, 1);
   }
 
   /** The staves this system prints; silent ones may be left out. */
@@ -2770,3 +2846,17 @@ const TEXT_GLYPHS = {
   accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'accidentalParensLeft', noteheadParenthesisRight: 'accidentalParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
 };
 const box_has = (name) => Boolean(GLYPHS[name]); // eslint-disable-line camelcase
+
+/** The accidental of a trill whose sign is centred on cx: small, before the sign and level with its middle. Heights count from the sign's baseline. */
+function trillAccidental(e, cx) {
+  const name = e.ornaments.includes('trill') && e.el.ornamentAccidental;
+  if (!name || !box_has(name)) return null;
+  const tr = box(TRILL);
+  const b = box(name);
+  const x1 = cx - (tr.x1 - tr.x0) / 2 - 0.4 * SP;
+  const x = x1 - b.x1 * TRILL_NOTE;
+  const y = (tr.y0 + tr.y1 - (b.y0 + b.y1) * TRILL_NOTE) / 2;
+  return {
+    name, x, y, x0: x + b.x0 * TRILL_NOTE, x1, y0: y + b.y0 * TRILL_NOTE, y1: y + b.y1 * TRILL_NOTE,
+  };
+}
