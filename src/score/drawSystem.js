@@ -23,6 +23,8 @@ const BEAM_GAP = 5;
 const LYRIC = 34;
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const SLUR_THICK = 6.65; // between the control points of a slur's two edges
+const TIE_THICK = 5; // the same for a tie
+const TIE_MIN = 24; // a shorter tie comes nearer to its notes
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
@@ -332,6 +334,8 @@ export class SystemDrawer {
       e.x = x;
       e.sys = this;
       e.stemTip = undefined; // known once its stem or beam is drawn
+      e.tieAbove = false;
+      e.tieBelow = false;
       const parts = [];
       this.drawHeads(s, parts, e, x);
       e.stemX = e.stemDown ? x + STEM / 2 : x + HEAD_W * e.scale - STEM / 2 - 0.6;
@@ -731,31 +735,103 @@ export class SystemDrawer {
       const chord = src.heads.filter((h) => h.note.staff === note.staff).map((h) => h.note.pos);
       let up;
       if (src.forced && !src.alone) up = src.forced === 'up';
-      else if (chord.length > 1) {
-        const mid = (Math.max(...chord) + Math.min(...chord)) / 2;
-        up = note.pos > mid || (note.pos === mid && src.stemDown);
-      } else up = src.stemDown;
-      const headAt = (e, n) => { const h = e.heads.find((q) => q.note === n); return h ? e.x + h.dx : e.x; };
-      const single = chord.length === 1;
-      const inset = single ? HEAD_W * 0.55 : HEAD_W + 3;
-      let xa = a ? headAt(t.from, t.note) + inset : this.x0 + this.preludeW - 14;
-      let xz = z ? headAt(t.to, t.toNote) + (single ? HEAD_W * 0.45 : -3) : this.x1 - 4;
-      if (!t.to) {
-        const next = Math.min(this.x1 - 6, t.from.at + t.from.dur < this.end - EPS ? this.xAt(t.from.at + t.from.dur) - 8 : Infinity);
-        xz = Math.max(xa + 24, Math.min(xa + 90, next));
-      }
-      if (t.from.dots && a && !single) xa += 8 + 10 * t.from.dots;
-      if (xz - xa < 14) { const c = (xa + xz) / 2; xa = c - 8; xz = c + 8; }
-      const ya = y + (up ? -1 : 1) * (single ? 13 : 5);
-      target.late.push(this.arc(xa, ya, xz, ya, up, Math.min(18, 8 + (xz - xa) * 0.05), 'tie', 4));
+      else if (chord.length > 1) up = this.chordTieUp(chord, note.pos);
+      else up = src.stemDown;
+      // Between two notes of a chord it lies in the gap between them, else outside the head.
+      const d = up ? -1 : 1;
+      const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
+      const inner = within(t.from) || within(t.to);
+      const ya = y + d * (inner ? 5 : 15.6) * src.scale;
+      let xa = a ? this.tieEnd(t.from, t.note, up, inner, true) : 0;
+      let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
+      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa);
+      // From the line before: from just after the signatures, nearer to them when its note is close.
+      if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
+      // Where the notes stand close it comes nearer to them, but is always there to see.
+      const lack = Math.max(0, TIE_MIN - (xz - xa));
+      if (a) xa -= Math.min(10, z ? lack / 2 : lack);
+      if (z) xz += Math.min(10, a ? lack / 2 : lack);
+      for (const [e, there] of [[t.from, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
+      const h = this.tieHeight(target.staff, ya, d, (xz - xa) / SP);
+      const arm = (xz - xa) * 0.2;
+      const curve = (from, to, k) => `C${r1(from)} ${r1(ya + d * k)} ${r1(to)} ${r1(ya + d * k)}`;
+      target.late.push(`<path class="tie" d="M${r1(xa)} ${r1(ya)}${curve(xa + arm, xz - arm, h)} ${r1(xz)} ${r1(ya)}${curve(xz - arm, xa + arm, h - TIE_THICK)} ${r1(xa)} ${r1(ya)}Z" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`);
       // In eight pieces, so that a slur can follow the tie's curve.
-      const h = Math.min(18, 8 + (xz - xa) * 0.05) * 3;
-      const [x0, dx] = [xa + 4, (xz - xa - 8) / 8];
+      const at = (k) => [xa + (xz - xa) * (0.6 * k + 1.2 * k * k - 0.8 * k ** 3), 3 * h * k * (1 - k)];
       for (let i = 0; i < 8; i += 1) {
-        const top = h * Math.max((i / 8) * (1 - i / 8), ((i + 1) / 8) * (1 - (i + 1) / 8), i === 3 || i === 4 ? 0.25 : 0);
-        target.sky.add(x0 + i * dx, x0 + (i + 1) * dx, up ? ya - top : ya, up ? ya : ya + top, src.voice);
+        const [[x0, y0], [x1, y1]] = [at(i / 8), at((i + 1) / 8)];
+        const top = ya + d * Math.max(y0, y1);
+        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), src.voice);
       }
     }
+  }
+
+  /**
+   * Side of a tie in a chord. The outer ones go outward, the others away from the
+   * middle line, but not toward a second or into a gap that holds one already.
+   */
+  chordTieUp(chord, pos) {
+    const list = [...new Set(chord)].sort((a, b) => b - a);
+    let up = true;
+    for (let i = 1; i < list.length && list[i - 1] !== pos; i += 1) {
+      const free = up && list[i - 1] - list[i] > 1;
+      up = i < list.length - 1 && free && (list[i] >= 0 || list[i] - list[i + 1] === 1);
+    }
+    return up;
+  }
+
+  /** Where a tie leaves a note, or reaches it: over the head, or beside it if something stands there. */
+  tieEnd(e, note, up, inner, isStart) {
+    const own = e.heads.find((h) => h.note === note);
+    if (!own) return e.x + (isStart ? HEAD_W : 0);
+    const d = up ? -1 : 1;
+    const middle = e.x + own.dx + (own.w || HEAD_W) / 2;
+    // A stem on the tie's side, with its flag.
+    const stem = e.value.stem && e.el.stem !== 'none' && e.stemDown !== up ? e.stemX : null;
+    // A tenuto in the next space of the staff leaves no way under it, only beside it.
+    const mark = own.y + d * SP;
+    const beside = !inner && stem === null && mark > 0 && mark < 80 && own.y % SP !== 0 && e.articulations.some((k) => k === 'tenuto' || k === 'portato');
+    // Within a chord: the heads on its way, seconds too.
+    const near = e.heads.filter((h) => h.note.staff === note.staff && d * (h.y - own.y) >= 0 && d * (h.y - own.y) <= SP);
+    if (isStart) {
+      let x = middle + (beside ? 17 : 7);
+      if (stem !== null && stem > x - 8) x = stem + 16;
+      if (stem !== null && e.value.flags && !e.beam) x = Math.max(x, stem + 26 * e.scale);
+      if (inner) x = Math.max(...near.map((h) => e.x + h.dx + h.w + 16), e.dots ? e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 24 : 0);
+      return x;
+    }
+    let x = inner ? Math.min(...near.map((h) => e.x + h.dx - 14)) : middle - (beside ? 17 : 6);
+    if (stem !== null && stem < x + 8) x = Math.min(x, stem - 15);
+    for (const h of e.heads) if (h.accidental && h.note.staff === note.staff && Math.abs(h.y + d * 12 - own.y) < 36) x = Math.min(x, e.x + h.accidental.dx - 5);
+    return x;
+  }
+
+  /** A tie that only rings on reaches toward what its staff shows next, or to the barline. */
+  ringEnd(e, staff, xa) {
+    const b = this.bars.find((q) => e.at < q.bar.start + q.bar.beats - EPS);
+    const after = staff.bars[b.bi + 1];
+    let end = Infinity;
+    for (const o of this.staves.flatMap((q) => q.staff.bars[b.bi].entries)) {
+      if (o.hidden || o.at < e.at + e.dur - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
+      const ink = (o.heads || []).flatMap((h) => [h.dx, h.accidental ? h.accidental.dx : 0]);
+      end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((g) => g.absX ?? Infinity));
+    }
+    if (end < Infinity) return end - Math.max(5, Math.min(0.8 * SP, end - xa - 2 * SP));
+    return b.x1 - 3 - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
+  }
+
+  /** Height of a tie's control points: more for a long one, and its top never on a staff line. */
+  tieHeight(staff, ya, d, len) {
+    const h = SP * Math.max(0.75, Math.min(0.75 + (len - 7) * 0.15, 1.5 + (len - 12) * 0.045, 2.08));
+    const lines = staff.lines === 5 ? [0, 20, 40, 60, 80] : staff.lines === 1 ? [40] : [];
+    const top = ya + d * 0.75 * h;
+    const [clear, thick] = [STAFF_LINE / 2 + 3, 0.75 * TIE_THICK];
+    // How far the band of ink at the top is from standing free, inward or outward.
+    for (const y of lines) {
+      const past = d * (top - y);
+      if (past > -clear && past < clear + thick) return h + (past + clear < clear + thick - past ? -(past + clear) : clear + thick - past) / 0.75;
+    }
+    return h;
   }
 
   /**
@@ -828,6 +904,7 @@ export class SystemDrawer {
           c = dir < 0 ? Math.floor((c - 10) / SP) * SP + 10 : Math.ceil((c - 10) / SP) * SP + 10;
           at = c - dir * (h / 2);
         } else if (inside) at = above ? Math.min(-5, at) : Math.max(85, at);
+        else if (a !== 'accent' && (above ? e.tieAbove : e.tieBelow)) at += dir * 6; // over the end of a tie
         t.late.push(this.glyph(name, mx - (b.x0 + b.x1) / 2, at, 1, ' class="articulation"'));
         y = at + dir * h;
         t.sky.add(mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y));

@@ -443,7 +443,7 @@ function readPart(partEl, partId, report, grid) {
         if (ties.includes('start') && ties.includes('stop')) note.tie = 'continue';
         else if (ties.includes('start')) note.tie = 'start';
         else if (ties.includes('stop')) note.tie = 'stop';
-        else if (ties.includes('let-ring')) note.letRing = true;
+        if (ties.includes('let-ring')) note.letRing = true;
         const head = childText(el, 'notehead');
         if (head && head !== 'normal') note.notehead = head;
         const acc = child(el, 'accidental');

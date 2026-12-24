@@ -101,7 +101,9 @@ export class ScoreRenderer {
         for (const n of e.notes) {
           if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
           if (n.tie !== 'start' && n.tie !== 'continue') continue; // eslint-disable-line no-continue
-          const next = (byStart.get(Math.round((e.at + e.dur) * 1024)) || []).filter((o) => !o.rest);
+          let next = (byStart.get(Math.round((e.at + e.dur) * 1024)) || []).filter((o) => !o.rest);
+          // Hidden rests, as after a fermata, do not break a tie.
+          if (!next.length) next = [entries.find((o) => o.voice === e.voice && o.at > e.at + EPS)].filter((o) => o && !o.rest);
           next.sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
           for (const o of next) {
             const m = o.notes.find((q) => (n.pitch ? q.pitch === n.pitch : q.pos === n.pos) && (q.tie === 'stop' || q.tie === 'continue')) || (o.voice === e.voice && o.notes.find((q) => q.pitch === n.pitch));

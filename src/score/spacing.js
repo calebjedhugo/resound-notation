@@ -22,6 +22,9 @@ const ROLL_ROOM = 18;
 // A glissando: clear of the note on either side, and never shorter than this.
 export const GLISS_GAP = 7;
 const GLISS_MIN = 30;
+// Room after a tied note, so that the tie is long enough to see: over the heads, or between them.
+const TIE_ROOM = 14;
+const TIE_ROOM_BESIDE = 30;
 
 /** The glyph (or drawn shape) for one notehead. */
 export function headFor(note, value) {
@@ -140,6 +143,10 @@ function layoutStack(entries) {
   if (dotted) right += 7 + dotted * 11;
   for (const e of sounding) {
     if (e.value.flags && !e.beam && e.value.stem && e.el.stem !== 'none') right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
+    const tied = e.notes.filter((n) => n.tie === 'start' || n.tie === 'continue' || n.src.letRing);
+    // Beside its note goes a tie on the stem's side, within a chord, or to nothing.
+    const beside = tied.some((n) => n.src.letRing) || e.heads.length > 1 || (Boolean(e.forced) && !e.alone);
+    if (tied.length) right += beside ? TIE_ROOM_BESIDE : TIE_ROOM;
     if (e.articulations.includes('breath') || e.articulations.includes('caesura')) right += 22;
   }
   // A wave across staves stands clear of the chord on each; see measureBar.
