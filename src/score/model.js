@@ -491,7 +491,10 @@ function beamVoice(voice, bars) {
 }
 
 /**
- * Which notes print an accidental: a change from what is in force in the bar.
+ * Which notes print an accidental: those whose alteration is not the only one
+ * in force on their line. A line starts each bar with that of the key; struck
+ * notes put their own in its place. A tied-in note prints none, but leaves its
+ * own in force beside the others, so that the next struck note says which holds.
  * A note counts on the staff where it is printed, whichever voice plays it.
  * A hand that joins on that staff also shows an accidental of its own once,
  * even if the other hand has just shown the same one.
@@ -500,30 +503,43 @@ function resolveAccidentals(staff, staves) {
   const NAMES = {
     '': 'natural', '#': 'sharp', b: 'flat', '##': 'doubleSharp', bb: 'doubleFlat',
   };
+  const tiedIn = (n) => (n.tie === 'stop' || n.tie === 'continue') && !n.src.accidental;
   staff.bars.forEach((sb, bi) => {
     const key = getKeySignature(sb.key);
     const inKey = (step) => (key.accidentals.includes(step) ? (key.type === 'sharp' ? '#' : 'b') : '');
-    const memory = new Map(); // the staff's own, and one for each hand on it
-    const recall = (of) => { if (!memory.has(of)) memory.set(of, new Map()); return memory.get(of); };
     const seen = [];
     for (const e of sb.entries) {
-      for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
+      for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push({ beat: e.beat - (g.after ? -e.dur + EPS : EPS), grace: g, hand: e.staff, n });
     }
     for (const from of staves) {
-      for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push([e.beat, e, n]);
+      for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push({ beat: e.beat, hand: e.staff, n });
     }
-    seen.sort((a, b) => a[0] - b[0]);
-    for (const [, e, n] of seen) {
-      const k = `${n.step}${n.octave}`;
-      const tiedIn = (n.tie === 'stop' || n.tie === 'continue');
-      const known = [recall('staff'), recall(e.staff)];
-      const isNew = (m) => (m.has(k) ? m.get(k) !== n.alter : !tiedIn && inKey(n.step) !== n.alter);
-      const asked = n.src.accidental;
-      if (known.some(isNew) || asked) {
-        n.accidental = NAMES[n.alter];
-        n.accidentalParens = asked === 'parenthesized';
-        known.forEach((m) => m.set(k, n.alter));
+    seen.sort((a, b) => a.beat - b.beat);
+    const chords = [];
+    for (const s of seen) {
+      const last = chords[chords.length - 1];
+      if (last && last[0].grace === s.grace && s.beat - last[0].beat < EPS / 2) last.push(s); else chords.push([s]);
+    }
+    const memory = new Map(); // line by line, the staff's own and one for each hand on it
+    const linesOf = ({ hand, n }) => ['staff', hand.index].map((of) => `${of} ${n.step}${n.octave}`);
+    const inForce = (line, n) => memory.get(line) || [inKey(n.step)];
+    for (const chord of chords) {
+      const next = [];
+      for (const s of chord) {
+        const { n } = s;
+        const level = chord.filter((o) => o.n.step === n.step && o.n.octave === n.octave);
+        const forms = level.map((o) => o.n.alter);
+        const known = linesOf(s);
+        const clear = known.every((line) => [...inForce(line, n), ...forms].every((alter) => alter === n.alter));
+        const shown = level.some((o) => o.hand === s.hand && o.n.alter === n.alter && o.n.accidental);
+        if (n.src.accidental || !(clear || shown || tiedIn(n))) {
+          n.accidental = NAMES[n.alter];
+          n.accidentalParens = n.src.accidental === 'parenthesized';
+        }
+        const struck = level.some((o) => !tiedIn(o.n));
+        for (const line of known) next.push([line, struck ? forms : [...inForce(line, n), ...forms]]);
       }
+      next.forEach(([line, forms]) => memory.set(line, forms));
     }
   });
 }
