@@ -54,6 +54,10 @@ const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
+const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes as text
+const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
+const OTTAVA_STEP = 1.5 * SP; // a dash of the line and the gap after it, equally long
+const OTTAVA_LINE = 2.8;
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
@@ -74,6 +78,8 @@ const wavesFor = (length, round = Math.ceil) => Math.max(1, round((length - widt
 const ROLL_PAST = 6; // beyond the edge of the outer heads, at least
 const GLISS_TEXT = 26;
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
+/** Left edge of some heads and their accidentals. */
+const leftOf = (x, heads) => Math.min(...heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0)));
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
 
 /** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below. */
@@ -1849,11 +1855,16 @@ export class SystemDrawer {
     const gap = SP / 2;
     const bar = this.bars.find((b) => z < b.bar.start + b.bar.beats + EPS) || this.bars[this.bars.length - 1];
     const atBarline = z > bar.bar.start + bar.bar.beats - EPS;
-    const ink = (x, heads) => heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0));
-    const graces = (e, after) => e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).flatMap((g) => ink(g.absX, g.heads));
     const onset = Math.min(...entries.map((e) => e.at).filter((at) => at > z - EPS));
-    const next = entries.filter((e) => Math.abs(e.at - onset) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
-    return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, ...graces(last, true).map((x) => x - gap));
+    const next = entries.filter((e) => Math.abs(e.at - onset) < EPS).flatMap((e) => [this.leftInk(e), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
+    return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, this.leftOfGraces(last, true) - gap);
+  }
+
+  /** Left edge of a note with its accidentals and the graces before it. */
+  leftInk(e) { return Math.min(leftOf(e.x, e.heads || []), this.leftOfGraces(e, false)); }
+
+  leftOfGraces(e, after) {
+    return Math.min(...e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).map((g) => leftOf(g.absX, g.heads)));
   }
 
   /**
@@ -2007,28 +2018,68 @@ export class SystemDrawer {
   }
 
   drawOttavas(s, above) {
-    const items = [];
-    for (const o of s.staff.ottavas) {
-      if (o.type.endsWith('a') !== above || o.start >= this.end - EPS || o.end <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const x0 = o.start >= this.start - EPS ? this.xAt(o.start) - 4 : this.x0 + this.preludeW - 12;
-      // The line reaches the last note under it, not the note after.
-      const ends = o.end <= this.end + EPS;
-      let lastX = x0 + 60;
-      for (const e of this.staffEntries(s)) if (e.at < Math.min(o.end, this.end) - EPS && e.at >= o.start - EPS) lastX = Math.max(lastX, e.x + HEAD_W + 4);
-      const x1 = ends ? lastX : this.x1 - 6;
-      items.push({ o, x0, x1, ends });
-    }
+    const items = s.staff.ottavas.filter((o) => o.type.endsWith('a') === above && o.first < this.end - EPS && o.last > this.start - EPS).map((o) => this.ottavaSpan(s, o));
     // Lines below the staff share one height: 26 is that of the figure, the line lies 4 above its foot.
     const under = (x0, x1) => Math.max(80, s.sky.bottomIn(x0, x1)) + ROW_GAP;
-    const foot = above ? 0 : Math.max(...items.map(({ x0, x1, ends }) => Math.max(under(x0, x0 + 62) + 28, under(x0, x1) + 4, ends ? under(x1 - 4, x1 + 4) + 18 : 0)));
-    for (const { o, x0, x1, ends } of items) {
+    const foot = above ? 0 : Math.max(...items.map(({ x0, from, x1, closes }) => Math.max(under(x0, from) + 28, under(x0, x1) + 4, closes ? under(x1 - 4, x1 + 4) + 4 + HOOK : 0)));
+    for (const { label, x0, from, x1, closes } of items) {
       const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, 14) : [foot - 28, foot];
-      if (!above) { s.sky.add(x0, x0 + 62, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (ends) s.sky.add(x1 - 2, x1 + 2, y1 - 18, y1); }
-      const name = above ? 'ottavaAlta' : 'ottavaBassaVb';
-      const label = o.type.startsWith('8') ? this.glyph(name, x0, y1 - 1, 0.8) : `<text x="${r1(x0)}" y="${r1(y1)}" font-size="30" font-style="italic">${o.type}</text>`;
+      if (!above) { s.sky.add(x0, from, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (closes) s.sky.add(x1 - 2, x1 + 2, y1 - 4 - HOOK, y1); }
       const ly = above ? y0 + 6 : y1 - 4;
-      s.out.push(`<g class="ottava">${label}<path d="M${r1(x0 + 62)} ${r1(ly)}H${r1(Math.max(x0 + 64, x1))}" stroke="currentColor" stroke-width="2.4" stroke-dasharray="10 7" fill="none"/>${ends ? line(x1, ly, x1, ly + (above ? 14 : -14), 2.4) : ''}</g>`);
+      // Whole dashes: one at the start, and one at a line break; before the hook a gap.
+      const parts = closes ? 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP)) : 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP + 0.5)) - 1;
+      s.out.push(`<g class="ottava">${label(y1 - 1)}<path d="M${r1(from)} ${r1(ly)}H${r1(x1)}" stroke="currentColor" stroke-width="${OTTAVA_LINE}" stroke-dasharray="${r1((x1 - from) / parts)}" fill="none"/>${closes ? line(x1, ly, x1, ly + (above ? HOOK : -HOOK), OTTAVA_LINE) : ''}</g>`);
     }
+  }
+
+  /** The figure of an octave line, in brackets where it goes on from the line before: its width, and what draws it at x on a baseline. */
+  ottavaLabel(type, again) {
+    const name = { '8va': 'ottavaAlta', '8vb': 'ottavaBassaVb' }[type];
+    const w = name ? width(name) * OTTAVA : textWidth(type, 30);
+    const bracket = again ? width('accidentalParensLeft') * OTTAVA : 0;
+    return {
+      w: w + 2 * bracket,
+      draw: (x, y) => {
+        const figure = name ? this.glyph(name, x + bracket, y, OTTAVA) : `<text x="${r1(x + bracket)}" y="${r1(y)}" font-size="30" font-style="italic">${type}</text>`;
+        const middle = y + ((box('ottavaAlta').y0 + box('ottavaAlta').y1) / 2) * OTTAVA;
+        return again ? this.glyph('accidentalParensLeft', x, middle, OTTAVA) + figure + this.glyph('accidentalParensRight', x + bracket + w, middle, OTTAVA) : figure;
+      },
+    };
+  }
+
+  /**
+   * Where an octave line runs in this system: from the head of its first note
+   * to where the song stops it, or to the barline if nothing more starts in the
+   * bar. It keeps clear of the last note under it and of the next one, but there
+   * is always room for one dash and the hook, first up to the next note or the
+   * barline, then to the left.
+   */
+  ottavaSpan(s, o) {
+    const opens = o.first > this.start - EPS;
+    const closes = o.last < this.end - EPS;
+    const { w, draw } = this.ottavaLabel(o.type, !opens);
+    const entries = this.staffEntries(s).filter((e) => e.heads);
+    const covered = entries.filter((e) => e.at > o.first - EPS && e.at < o.last + EPS);
+    const left = (e) => Math.min(...e.heads.map((h) => e.x + h.dx), ...e.graces.filter((g) => !g.after && !g.hidden).flatMap((g) => g.heads.map((h) => g.absX + h.dx)));
+    let x0 = this.x0 + this.preludeW - 12;
+    if (opens) x0 = covered.length ? Math.min(...covered.filter((e) => e.at < o.first + EPS).map(left)) : this.xAt(o.start) - 4;
+    const least = w + OTTAVA_GAP + OTTAVA_STEP;
+    const barlineOf = (b) => b.x1 - Math.max(3, b.size.barlineW / this.k);
+    let x1 = barlineOf(this.bars[this.bars.length - 1]) - 3;
+    if (closes) {
+      const stop = Math.min(o.end, this.end);
+      const bar = this.bars.find((b) => stop < b.bar.start + b.bar.beats + EPS);
+      const barline = barlineOf(bar) - 0.3 * SP;
+      const more = s.staff.bars[bar.bi].entries.some((e) => !e.hidden && e.at > o.last + EPS);
+      const after = this.staves.flatMap((t) => this.staffEntries(t)).filter((e) => e.at > stop - EPS && e.heads && e.heads.some((h) => h.note.staff === s.staff));
+      const next = Math.min(x1, ...after.map((e) => this.leftInk(e)));
+      const head = Math.max(...covered.flatMap((e) => e.heads.map((h) => e.x + h.dx + h.w)));
+      // With too little room between the two notes it ends midway.
+      x1 = Math.min(Math.max(more ? this.xAt(stop, true) : barline, head + SP / 2), barline, Math.max(next - SP / 2, (head + next) / 2));
+      x1 = Math.max(x1, Math.min(x0 + least, next, barline));
+    }
+    x0 = Math.min(x0, x1 - least);
+    return { x0, from: x0 + w + OTTAVA_GAP, x1, closes, label: (y) => draw(x0, y) };
   }
 
   // ---- marks between and around staves -----------------------------------
@@ -2317,7 +2368,7 @@ export class SystemDrawer {
       if (r.glyph) {
         const name = TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
         if (GLYPHS[name]) {
-          const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
+          const k = /^ottava/.test(name) ? OTTAVA : size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
           const y = /^(accidental|flat|sharp|natural|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
           parts.push(this.glyph(name, x - b.x0 * k, y, k));
@@ -2375,9 +2426,10 @@ export class SystemDrawer {
       rows.push([...joined.flat(), ...(r.x1 - r.x >= SP || r.l.begin || r.l.end ? [r] : [])]);
       r.x1 = Math.max(r.x1, r.x + 12);
     }
-    // Words that a line passes over stand inside it.
+    // Words that a line passes over stand inside it, and an octave sign stands next to its note.
     const ruled = (row) => row.some((t) => !t.item);
-    return rows.filter((row) => row.length).sort((p, q) => ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
+    const octave = (row) => row.some((t) => t.item && this.wordRuns(t.m.el).some((run) => /^ottava/.test(run.glyph)));
+    return rows.filter((row) => row.length).sort((p, q) => octave(q) - octave(p) || ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
   }
 
   /** The hooks of a rule, as [x, down]. */

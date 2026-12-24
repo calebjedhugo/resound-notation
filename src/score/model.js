@@ -288,13 +288,15 @@ export function buildModel(input) {
         };
         ev.entry = entry;
         const shifted = (n) => (n.staffShift && staves[staff.index + n.staffShift]) || staff;
+        // An octave line counts for its own staff's voices, not for notes that cross over to or from it.
+        const octaves = (on, at) => (on === staff ? staff.ottavaAt(at) : 0);
         entry.notes = pitched.map((n) => {
           const target = shifted(n);
           const note = { src: n, staff: target, head: n.notehead || (n.position !== undefined ? 'x' : undefined), tie: n.tie, hidden: Boolean(n.hidden) };
           if (n.position !== undefined) note.pos = n.position - 5;
           else {
             const p = parsePitchName(n.pitch || n.unpitched);
-            note.pos = p.index - target.middleAt(ev.at) - (n.pitch ? target.ottavaAt(ev.at) : 0);
+            note.pos = p.index - target.middleAt(ev.at) - (n.pitch ? octaves(target, ev.at) : 0);
             if (n.pitch) Object.assign(note, { step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch });
           }
           return note;
@@ -311,7 +313,7 @@ export function buildModel(input) {
             const at = after ? ev.at + ev.dur - 2 * EPS : ev.at;
             const on = shifted(n);
             return {
-              src: n, staff: on, pos: p.index - on.middleAt(at) - on.ottavaAt(at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff: on, pos: p.index - on.middleAt(at) - octaves(on, at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));
@@ -324,6 +326,7 @@ export function buildModel(input) {
   }
 
   staves.forEach((staff) => restoreLines(staff, bars));
+  staves.forEach(coverOttavas);
 
   // Voices visible together in a bar push stems apart; alone, stems are free.
   const said = voices.some((v) => v.events.some((ev) => stated(ev.entry)));
@@ -350,6 +353,16 @@ export function buildModel(input) {
   return {
     song, staves, voices, bars, groups: song.staffGroups || [],
   };
+}
+
+/** The first and the last onset that each octave line covers; the line itself where it covers nothing. */
+function coverOttavas(staff) {
+  const onsets = staff.bars.flatMap((sb) => sb.entries).filter((e) => !e.rest && !e.hidden).map((e) => e.at);
+  for (const o of staff.ottavas) {
+    const covered = onsets.filter((at) => at > o.start - EPS && at < o.end - EPS);
+    o.first = covered.length ? Math.min(...covered) : o.start;
+    o.last = covered.length ? Math.max(...covered) : Math.max(o.start, o.end - 2 * EPS);
+  }
 }
 
 /**

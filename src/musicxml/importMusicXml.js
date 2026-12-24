@@ -305,7 +305,7 @@ function readDirection(el, report, where) {
         case 'octave-shift':
           if (type === 'continue') break;
           out.push(type === 'stop' ? { ottava: 'stop', id: `o${number}` }
-            : { ottava: `${num(d.attrs.size, 8)}${type === 'down' ? 'va' : 'vb'}`, id: `o${number}` });
+            : { ottava: `${num(d.attrs.size, 8)}${num(d.attrs.size, 8) === 8 ? 'v' : 'm'}${type === 'down' ? 'a' : 'b'}`, id: `o${number}` });
           break;
         case 'metronome': {
           const units = childrenOf(d, 'beat-unit').map((u) => LENGTHS[u.text.trim()]);
