@@ -20,6 +20,7 @@ const THIN = 3.2;
 const THICK = 10;
 const BEAM = 10;
 const BEAM_GAP = 5;
+const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
 const LYRIC = 34;
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -144,7 +145,7 @@ export class SystemDrawer {
   draw(systemWidth) {
     this.layoutX(systemWidth);
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(),
+      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [],
     }));
     this.later = [];
     this.crossBeams = [];
@@ -216,6 +217,8 @@ export class SystemDrawer {
     }
     // After every bar: a beam may cross a barline.
     for (const beam of s.beams) this.drawBeam(s, beam);
+    // These rests give way to stems and beams, so they come last.
+    for (const args of s.lateRests) this.drawRest(s, ...args);
     // Courtesy key and time for a change that opens the next line.
     const next = this.model.bars[this.last + 1];
     if (next) {
@@ -313,7 +316,11 @@ export class SystemDrawer {
     for (const e of sb.entries) {
       if (e.hidden) continue; // eslint-disable-line no-continue
       const out = this.voiceOut(s, e.voice);
-      if (e.rest) { this.drawRest(s, out, sb, e, b); continue; } // eslint-disable-line no-continue
+      if (e.rest) {
+        const late = !e.fullMeasure && ((e.beam && e.alone) || (sb.polyphonic && e.restPos !== undefined));
+        if (late) s.lateRests.push([out, sb, e, b, true]); else this.drawRest(s, out, sb, e, b);
+        continue; // eslint-disable-line no-continue
+      }
       const x = this.entryX(e);
       e.x = x;
       e.sys = this;
@@ -329,7 +336,7 @@ export class SystemDrawer {
     }
   }
 
-  drawRest(s, out, sb, e, b) {
+  drawRest(s, out, sb, e, b, late = false) {
     if (e.fullMeasure) {
       if (sb.polyphonic && e.rank > 0) return;
       const mid = (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2;
@@ -340,8 +347,7 @@ export class SystemDrawer {
       e.x = mid - width(g) / 2;
       return;
     }
-    const x = this.entryX(e);
-    e.x = x;
+    let x = this.entryX(e);
     const g = restGlyph(e.value);
     let y = { 'rest-whole': 20 }[g] || 40;
     // Voices that rest together share one rest, in the middle.
@@ -360,6 +366,8 @@ export class SystemDrawer {
         else while (y + bx.y0 < Math.max(...ys) + 12) y += SP;
       }
     }
+    if (late) [x, y] = this.clearRest(sb, e, x, y, box(g));
+    e.x = x;
     out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
     if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
     const bx = box(g);
@@ -367,6 +375,34 @@ export class SystemDrawer {
     for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * 11, y + (g === 'rest-whole' ? 10 : -10)));
     e.top = y + bx.y0;
     e.bottom = y + bx.y1;
+  }
+
+  /**
+   * Step a rest, by whole spaces, clear of the other voices' notes and of the
+   * beam that runs over it. Beside a stem alone it moves right instead.
+   */
+  clearRest(sb, e, x0, y0, bx) {
+    let x = x0;
+    let y = y0;
+    const meets = (top, bottom) => y + bx.y0 < bottom + 2 && y + bx.y1 > top - 2;
+    for (const o of sb.entries) {
+      if (o.voice === e.voice || o.rest || o.hidden || o.sys !== this) continue; // eslint-disable-line no-continue
+      const heads = o.heads.filter((h) => h.note.staff === e.staff);
+      const stem = o.stemTip !== undefined && !o.crossStaff && !(o.beam && o.beam.cross);
+      const inHeads = () => heads.some((h) => o.x + h.dx < x + bx.x1 && o.x + h.dx + h.w > x) && meets(o.top, o.bottom);
+      const inStem = () => stem && o.stemX > x - 3 && o.stemX < x + bx.x1 + 3 && meets(Math.min(o.stemTip, o.top), Math.max(o.stemTip, o.bottom));
+      if (o.stemDown && (o.beam || !o.value.flags) && inStem() && !inHeads()) x = Math.max(x, o.stemX + 0.35 * SP);
+      const middle = y + (bx.y0 + bx.y1) / 2;
+      const up = middle < o.top || (middle <= o.bottom && e.rank % 2 === 0);
+      while (inHeads() || inStem()) y += up ? -SP : SP;
+    }
+    for (const { dir, xa, xb, edge } of (e.beam && e.beam.strokes) || []) {
+      if (xa > x + bx.x1 + 3 || xb < x - 3) continue; // eslint-disable-line no-continue
+      const [l, r] = [edge(x), edge(x + bx.x1)];
+      if (dir < 0) while (y + bx.y0 < Math.max(l, r) + REST_CLEAR) y += SP;
+      else while (y + bx.y1 > Math.min(l, r) - REST_CLEAR) y -= SP;
+    }
+    return [x, y];
   }
 
   drawHeads(s, parts, e, x) {
@@ -552,6 +588,7 @@ export class SystemDrawer {
 
   drawBeam(s, beam) {
     const notes = beam.entries.filter((e) => !e.rest && !e.hidden && e.sys === this && e.heads.length);
+    beam.strokes = null;
     if (notes.length < 2) { notes.forEach((e) => { const p = []; this.drawStem(s, p, e); this.voiceOut(s, e.voice).push(...p); }); return; }
     if (beam.cross) {
       const top = Math.min(...notes.map((e) => e.notes[0].staff.index));
@@ -570,7 +607,11 @@ export class SystemDrawer {
     }
     const home = notes[0].notes[0].staff;
     const t = this.staves[home.index];
-    const out = this.beamInk(notes, beam.stemDown ? 1 : -1, (e, y) => y);
+    const dir = beam.stemDown ? 1 : -1;
+    // A rest with another voice beyond it has nowhere to go: the beam clears it.
+    const rests = home === s.staff ? beam.entries.filter((e) => e.rest && !e.hidden && !e.alone && e.restPos === undefined && e.top !== undefined && e.bar >= this.first && e.bar <= this.last) : [];
+    const out = this.beamInk(notes, dir, (e, y) => y, rests);
+    if (home === s.staff) beam.strokes = out.strokes;
     const target = home === s.staff ? this.voiceOut(s, beam.voice) : t.late;
     target.push(out.svg);
     notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom)));
@@ -581,7 +622,7 @@ export class SystemDrawer {
   }
 
   /** The beam's slope and height, then its stems and strokes. */
-  beamInk(notes, dir, toY) {
+  beamInk(notes, dir, toY, rests = []) {
     const near = notes.map((e) => {
       const ys = e.heads.map((h) => toY(e, h.y));
       return dir > 0 ? Math.max(...ys) : Math.min(...ys);
@@ -611,6 +652,10 @@ export class SystemDrawer {
       if (dir > 0 && y0 < 40 - Math.min(0, rise)) y0 = 40 - Math.min(0, rise);
       if (dir < 0 && y0 > 40 - Math.max(0, rise)) y0 = 40 - Math.max(0, rise);
     }
+    for (const e of rests) {
+      const gap = REST_CLEAR + stack + BEAM * small - dir * at(e.x);
+      y0 = dir > 0 ? Math.max(y0, e.bottom + gap) : Math.min(y0, e.top - gap);
+    }
     const yAt = (x) => y0 + at(x);
     const svg = [];
     notes.forEach((e, i) => {
@@ -619,20 +664,22 @@ export class SystemDrawer {
       e.stemTip = tip;
       if (typeof e.el.tremolo === 'number') svg.push(this.tremoloAt(e, tip, dir));
     });
-    svg.push(this.beamStrokes(notes, xs, yAt, dir, small));
-    return { svg: `<g class="beam-group">${svg.join('')}</g>`, yAt };
+    const strokes = [];
+    svg.push(this.beamStrokes(notes, xs, yAt, dir, small, strokes));
+    return { svg: `<g class="beam-group">${svg.join('')}</g>`, strokes };
   }
 
   tremoloAt(e, tip, dir) {
     return this.glyph(`tremolo${Math.min(5, e.el.tremolo)}`, e.stemX, tip - dir * (e.value.flags * 15 + e.el.tremolo * 6 + 2), 1, ' class="tremolo"');
   }
 
-  beamStrokes(notes, xs, yAt, dir, small = 1) {
+  beamStrokes(notes, xs, yAt, dir, small = 1, strokes = []) {
     const n = notes.length;
     const th = BEAM * small;
     const pitch = (BEAM + BEAM_GAP) * small;
     const stroke = (xa, xb, level) => {
       const o = -dir * level * pitch;
+      strokes.push({ dir, xa, xb, edge: (x) => yAt(x) + o - dir * th }); // the side toward the notes
       return `<path class="beam" d="M${r1(xa)} ${r1(yAt(xa) + o)}L${r1(xb)} ${r1(yAt(xb) + o)}v${r1(-dir * th)}L${r1(xa)} ${r1(yAt(xa) + o - dir * th)}Z"/>`;
     };
     let svg = '';
@@ -646,7 +693,7 @@ export class SystemDrawer {
         if (j > i) svg += stroke(xs[i] - STEM / 2, xs[j] + STEM / 2, level);
         else {
           // A lone short note: a stub toward the note it shares a beat with.
-          const back = i === n - 1 || (i > 0 && notes[i - 1].dots > 0) || (i > 0 && notes[i - 1].dur > notes[i].dur && Math.floor(notes[i - 1].beat + EPS) === Math.floor(notes[i].beat + EPS));
+          const back = i === n - 1 || (i > 0 && notes[i - 1].dots > 0) || (i > 0 && notes[i].at - notes[i - 1].at > notes[i].dur + EPS && Math.floor(notes[i - 1].beat + EPS) === Math.floor(notes[i].beat + EPS));
           const room = back ? xs[i] - xs[i - 1] : xs[i + 1] - xs[i];
           const len = Math.min(22 * small, room * 0.5);
           svg += back ? stroke(xs[i] - len, xs[i] + STEM / 2, level) : stroke(xs[i] - STEM / 2, xs[i] + len, level);
@@ -658,6 +705,8 @@ export class SystemDrawer {
   }
 
   beamSplits(a, b, level) {
+    // Only the main beam runs on over a rest.
+    if (b.at > a.at + a.dur + EPS) return true;
     return b.el.beamBreak !== undefined && b.el.beamBreak <= level + 1 && a.dur > 0;
   }
 
