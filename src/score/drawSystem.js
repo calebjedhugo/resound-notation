@@ -55,6 +55,7 @@ const HOOK = 12;
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
+const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
@@ -393,16 +394,7 @@ export class SystemDrawer {
   }
 
   drawBarContent(s, sb, b) {
-    if (b.bar.rests) {
-      const xa = b.x0 + b.size.lead + 14;
-      const xb = b.x1 - 22;
-      s.out.push(rect(xa + 26, 32, Math.max(0, xb - xa - 52), 16), this.glyph('restHBarLeft', xa, 40), this.glyph('restHBarRight', xb - width('restHBarRight'), 40));
-      const digits = String(b.bar.rests).split('');
-      let x = (xa + xb) / 2 - digits.reduce((a, d) => a + width(`time-${d}`) + 2, 0) / 2;
-      digits.forEach((d) => { s.out.push(this.glyph(`time-${d}`, x, -26)); x += width(`time-${d}`) + 2; });
-      s.sky.add(xa, xb, -48, 60);
-      return;
-    }
+    if (b.bar.rests) { this.drawMultiRest(s, b); return; }
     for (const e of sb.entries) {
       (e.signs || []).forEach((q) => { q.absX = (q.col < b.colX.length ? b.colX[q.col] : b.contentEnd) + q.x; });
       if (e.graces.length && (e.hidden || e.rest)) this.drawGraces(s, this.voiceOut(s, e.voice), e, b);
@@ -429,6 +421,26 @@ export class SystemDrawer {
       out.push(`<g class="note" data-beat="${r1(e.at)}" data-dur="${r1(e.dur)}">${parts.join('')}</g>`);
       if (e.beam) s.beams.add(e.beam);
     }
+  }
+
+  /** Several bars of rest in one: a thick bar on the middle line, their number above. */
+  drawMultiRest(s, b) {
+    if (!this.linesAt(s.staff, b.bar.start)) return;
+    const from = b.colX[0] + (MULTI_REST - b.size.lead) / this.k;
+    const to = b.contentEnd - MULTI_REST / this.k;
+    const end = (x) => rect(x - STAFF_LINE / 2, 20, STAFF_LINE, 40);
+    const digits = String(b.bar.rests).split('');
+    const w = digits.reduce((a, d) => a + width(`time-${d}`) + 2, -2);
+    const start = (from + to - w) / 2;
+    let x = start;
+    const number = digits.map((d) => {
+      const glyph = this.glyph(`time-${d}`, x - box(`time-${d}`).x0, -26);
+      x += width(`time-${d}`) + 2;
+      return glyph;
+    });
+    s.out.push(`<g class="multi-rest">${rect(from, 35, to - from, 10)}${end(from)}${end(to)}${number.join('')}</g>`);
+    s.sky.add(from, to, 20, 60);
+    s.sky.add(start - 0.6 * SP, start + w + 0.6 * SP, -48, -6);
   }
 
   drawRest(s, out, sb, e, b, late = false) {

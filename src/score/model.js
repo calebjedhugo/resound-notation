@@ -341,7 +341,8 @@ export function buildModel(input) {
         e.rank = active.indexOf(e.voice.slot);
       }
       if (sb.polyphonic && said) followStatedStems(sb);
-      sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden) && e.graces.every((g) => g.hidden)) && sb.markers.length === 0;
+      sb.silent = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden) && e.graces.every((g) => g.hidden));
+      sb.empty = sb.silent && sb.markers.length === 0;
     }
   }
 

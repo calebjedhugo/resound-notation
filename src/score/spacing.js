@@ -594,7 +594,8 @@ export function measureBar(model, bi, common) {
   }
   for (let i = 0; i < n; i += 1) ideal[i] = Math.max(ideal[i], min[i]);
   if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
-  if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
+  // A rest over several bars grows less than music does on a loose line.
+  if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; }
   // Changes printed at the head of the bar.
   const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from, s.size) : 0)));
   const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
@@ -604,13 +605,13 @@ export function measureBar(model, bi, common) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b, i) => a + Math.max(b, min[i]), 0), minSum: min.reduce((a, b) => a + b, 0),
   };
 }
 
 /** A bar of rests is about half as wide as the music around it. */
 export function sizeEmptyBars(model, sizes, common) {
-  const near = (i, step) => { let k = i + step; while (sizes[k] && sizes[k].empty) k += step; return sizes[k]; };
+  const near = (i, step) => { let k = i + step; while (sizes[k] && (sizes[k].empty || model.bars[k].rests)) k += step; return sizes[k]; };
   sizes.forEach((s, i) => {
     if (!s.empty) return;
     const around = [near(i, -1), near(i, 1)].filter(Boolean).map((b) => b.idealSum + b.lead);

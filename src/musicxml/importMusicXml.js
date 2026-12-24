@@ -420,8 +420,7 @@ function readPart(partEl, partId, report, grid) {
             const size = childText(a, 'staff-size');
             if (size !== undefined && num(size) !== 100) (m.staffSizes = m.staffSizes || []).push({ staff: staff || 1, size: num(size) / 100 });
           } else if (a.name === 'measure-style') {
-            // A multiple rest is a layout choice (see `multiMeasureRests`).
-            for (const s of a.children) if (s.name !== 'multiple-rest') report.add(`measure style ${s.name}`, where);
+            for (const s of a.children) if (s.name === 'multiple-rest') m.multiRest = num(s.text); else report.add(`measure style ${s.name}`, where);
           } else if (!['divisions', 'staves', 'instruments', 'part-symbol'].includes(a.name)) report.add(`attribute ${a.name}`, where);
         }
       } else if (el.name === 'backup') {
@@ -735,6 +734,9 @@ export function importMusicXml(xml) {
     // One look in every part is the bar's own; else only the parts that ask have it.
     const looks = parts.map((p) => p.measures[mi] && p.measures[mi].barline);
     if (looks[0] && looks.every((l) => l === looks[0])) rest.barline = looks[0];
+    // Bars print as one rest only where every part asks for it.
+    const multiRest = Math.min(...parts.map((p) => (p.measures[mi] && p.measures[mi].multiRest) || 0));
+    if (multiRest > 1) rest.multiRest = multiRest;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
     fullBeats.push(Math.max(beats, nominal));
