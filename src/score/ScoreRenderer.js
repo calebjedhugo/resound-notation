@@ -380,9 +380,10 @@ export class ScoreRenderer {
         before.forEach((g, i) => take(g.notes, g, e.at - EPS * (before.length - i)));
         if (!e.hidden) take(e.notes, undefined, e.at);
         e.graces.filter((g) => g.after).forEach((g, i) => take(g.notes, g, e.at + EPS * (i + 1)));
-        if (e.el.arpeggio && !e.hidden && e.notes.length) this.addRoll({ e, n: e.notes[0] }, { e, n: e.notes[e.notes.length - 1] });
+        if (e.el.arpeggio && !e.hidden && e.notes.length) this.addRoll(e, e);
       }
     }
+    const begun = [...starts];
     const together = (o, z) => Math.abs(o.at - z.at) < EPS / 2 && (o.n === z.n || (o.mark.line === 'wavy' && !o.g && !z.g));
     // A glissando ends where its own voice next plays, whichever voice it joins.
     const next = (o, z) => o.at < z.at - EPS / 2 && !o.voice.events.some(({ entry: q }) => q.at > o.e.at + EPS && q.at < z.e.at - EPS
@@ -395,8 +396,8 @@ export class ScoreRenderer {
         const o = tests.map((t) => mine.filter((q) => t(q, z)).pop()).find(Boolean);
         if (!o) return true;
         starts = starts.filter((q) => q !== o);
-        if (together(o, z) && o.n !== z.n) this.addRoll(o, z);
-        else model.glisses.push({ from: o, to: z, line: o.mark.line });
+        if (together(o, z) && o.n !== z.n) this.addRoll(o.e, z.e);
+        else model.glisses.push({ from: o, to: z, line: o.mark.line, text: o.mark.text });
         return false;
       });
     };
@@ -409,16 +410,22 @@ export class ScoreRenderer {
       together,
     ]);
     pair([(o, z) => sameStaff(o, z) && next(o, z), next]);
+    // What is left passes over written notes, up to the next start in its voice.
+    pair([(o, z) => sameVoice(o, z) && o.at < z.at - EPS / 2
+      && !begun.some((p) => sameVoice(p, z) && p.mark.id === z.mark.id && p.at > o.at + EPS / 2 && p.at < z.at - EPS / 2)]);
   }
 
-  /** A rolled chord from one note to another, on one staff or across several. */
+  /** One wave for all notes of a chord, or of the two chords that hold its ends, on one staff or across several. */
   addRoll(a, b) {
-    const [low, high] = a.n.staff.index > b.n.staff.index || (a.n.staff === b.n.staff && a.n.pos < b.n.pos) ? [a.n, b.n] : [b.n, a.n];
-    const roll = { at: a.e.at, low, high };
-    const first = Math.min(high.staff.index, a.e.staff.index, b.e.staff.index);
-    const last = Math.max(low.staff.index, a.e.staff.index, b.e.staff.index);
+    const depth = (n) => n.staff.index * 1000 - n.pos;
+    const notes = [...a.notes, ...b.notes].sort((p, q) => depth(p) - depth(q));
+    const [high, low] = [notes[0], notes[notes.length - 1]];
+    if ((a.rolls || []).some((r) => r.low === low && r.high === high)) return;
+    const roll = { at: a.at, low, high };
+    const first = Math.min(high.staff.index, a.staff.index, b.staff.index);
+    const last = Math.max(low.staff.index, a.staff.index, b.staff.index);
     for (const staff of this.model.staves.slice(first, last + 1)) {
-      for (const e of staff.bars[a.e.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
+      for (const e of staff.bars[a.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
     }
   }
 

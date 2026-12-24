@@ -66,6 +66,13 @@ export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// The wave of a rolled chord, and of a wavy glissando: its glyph, and how much it covers.
+const WAVE = 'wiggleArpeggiatoUp';
+const WAVE_STEP = GLYPHS[WAVE].advance * FU;
+const waveLength = (n) => width(WAVE) + (n - 1) * WAVE_STEP;
+const wavesFor = (length, round = Math.ceil) => Math.max(1, round((length - width(WAVE)) / WAVE_STEP) + 1);
+const ROLL_PAST = 6; // beyond the edge of the outer heads, at least
+const GLISS_TEXT = 26;
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
 
@@ -702,17 +709,19 @@ export class SystemDrawer {
     }
   }
 
-  /** The wave left of a rolled chord, half a space past its outer notes. */
+  /** The wave left of a rolled chord, clear past its outer noteheads. */
   drawArpeggio(s, parts, roll) {
     if (roll.drawn === this.staves) return; // each pass has its own staves
     roll.drawn = this.staves;
-    const wave = (x, top, bottom) => `<g class="arpeggio" transform="translate(${r1(x)} ${r1(bottom)}) rotate(-90)">${this.centredWave(bottom - top, 'wiggleArpeggiatoUp')}</g>`;
+    const wave = (x, top, bottom) => `<g class="arpeggio" transform="translate(${r1(x)} ${r1(bottom)}) rotate(-90)">${this.wave(bottom - top)}</g>`;
     const [up, low] = [roll.high, roll.low].map((n) => this.staves[n.staff.index]);
-    const top = yOf(roll.high.pos) - 10;
-    const bottom = yOf(roll.low.pos) + 10;
+    const top = yOf(roll.high.pos) - 10 - ROLL_PAST;
+    const bottom = yOf(roll.low.pos) + 10 + ROLL_PAST;
+    // Whole waves reach a little farther; how far is known once the staves are placed.
+    const more = up === low ? (waveLength(wavesFor(bottom - top)) - (bottom - top)) / 2 : WAVE_STEP / 2;
     const at = this.views.get(1).bars.find((b) => roll.at < b.bar.start + b.bar.beats - EPS);
     const x = at.colX[at.size.cols.findIndex((c) => Math.abs(at.bar.start + c.beat - roll.at) < EPS)] + roll.x;
-    for (const t of up === low ? [up] : [up, low]) t.sky.add(x / t.k - 5, x / t.k + 5, t === up ? top : 0, t === low ? bottom : 80);
+    for (const t of up === low ? [up] : [up, low]) t.sky.add(x / t.k - 5, x / t.k + 5, t === up ? top - more : 0, t === low ? bottom + more : 80);
     if (up === low && up === s) parts.push(wave(x / s.k, top, bottom));
     else {
       this.waves.push({ x, up: up.staff.index, low: low.staff.index });
@@ -1880,13 +1889,16 @@ export class SystemDrawer {
     return `<g class="wavy">${out.join('')}</g>`;
   }
 
-  /** Wiggles centred on a length, about y = 0; `inside` never lets them pass its ends. */
-  centredWave(length, name, inside = false) {
-    const b = box(name);
-    const step = GLYPHS[name].advance * FU;
-    const n = Math.max(1, inside ? Math.floor((length - b.x1 + b.x0) / step) + 1 : Math.round(length / step));
-    const from = (length - (n - 1) * step - b.x0 - b.x1) / 2;
-    return this.wavy(from, from + n * step, 0, name);
+  /**
+   * A bold wave along a length, about y = 0: as many whole wiggles as cover it,
+   * centred, or with `fit` stretched or squeezed to end exactly where it does.
+   */
+  wave(length, fit = false) {
+    const n = wavesFor(length, fit ? Math.round : Math.ceil);
+    const ink = waveLength(n);
+    const from = (fit ? 0 : (length - ink) / 2) - box(WAVE).x0;
+    const waves = this.wavy(from, from + n * WAVE_STEP, 0, WAVE);
+    return fit ? `<g transform="scale(${Math.round((length / ink) * 1e4) / 1e4} 1)">${waves}</g>` : waves;
   }
 
   /** The ink beside one end of a glissando: its own head and whatever is level with it. */
@@ -1918,24 +1930,63 @@ export class SystemDrawer {
     if (x1 - x0 < 8) return;
     const stroke = (y0, y1) => {
       if (q.line !== 'wavy') return line(x0, y0, x1, y1, 2.4, ' class="glissando"');
-      return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.centredWave(Math.hypot(x1 - x0, y1 - y0), 'wiggleGlissando', true)}</g>`;
+      return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wave(Math.hypot(x1 - x0, y1 - y0), true)}</g>`;
     };
     const [from, to] = [q.from.n.staff.index, q.to.n.staff.index].map((i) => this.staves[i]);
     if (from !== to || from !== s) {
       this.later.push(() => {
         const mid = (from.y + ya * from.k + to.y + yz * to.k) / 2;
-        this.overlay.push(stroke(a ? from.y + ya * from.k : mid, z ? to.y + yz * to.k : mid));
+        const ends = [a ? from.y + ya * from.k : mid, z ? to.y + yz * to.k : mid];
+        const ink = [from, to].flatMap((t) => t.sky.boxes.map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: t.y + b.y0 * t.k, y1: t.y + b.y1 * t.k })));
+        const text = a && this.glissText(q, ink, [x0, ends[0]], [x1, ends[1]]);
+        this.overlay.push(stroke(...ends), text ? text.svg : '');
       });
       return;
     }
     const y0 = a ? ya : (ya + yz) / 2;
     const y1 = fall ? ya + 2 * SP : z ? yz : (ya + yz) / 2;
     s.out.push(stroke(y0, y1));
-    const steps = Math.ceil((x1 - x0) / 10);
-    for (let i = 0; i < steps; i += 1) {
-      const [p, r] = [i, i + 1].map((t) => y0 + ((y1 - y0) * t) / steps);
-      s.sky.add(x0 + ((x1 - x0) * i) / steps, x0 + ((x1 - x0) * (i + 1)) / steps, Math.min(p, r) - 3, Math.max(p, r) + 3);
+    const text = a && this.glissText(q, s.sky.boxes, [x0, y0], [x1, y1]);
+    const slant = (head, tail, half) => {
+      const steps = Math.ceil((tail[0] - head[0]) / 10);
+      const at = (i) => head.map((v, k) => v + ((tail[k] - v) * i) / steps);
+      for (let i = 0; i < steps; i += 1) {
+        const [[xa, p], [xb, r]] = [at(i), at(i + 1)];
+        s.sky.add(xa, xb, Math.min(p, r) - half, Math.max(p, r) + half);
+      }
+    };
+    slant([x0, y0], [x1, y1], q.line === 'wavy' ? 5 : 3);
+    if (text) {
+      s.out.push(text.svg);
+      slant(text.from, text.to, text.half);
     }
+  }
+
+  /**
+   * The words of a glissando, slanted along its line and centred on it, in the
+   * first free place above; left out where the line is shorter. `ink` is what
+   * they must not touch. Returns the svg and the middle axis of the words.
+   */
+  glissText(q, ink, [x0, y0], [x1, y1]) {
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    const w = q.text ? textWidth(q.text, GLISS_TEXT) : Infinity;
+    if (w > length) return null;
+    const [cos, sin] = [(x1 - x0) / length, (y1 - y0) / length];
+    const [descent, h] = [GLISS_TEXT * 0.22, GLISS_TEXT * 0.92];
+    const span = [(length - w) / 2, (length + w) / 2];
+    // Each box as seen from the line: how far along it, and how far above.
+    const over = ink.map((b) => [[b.x0, b.y0], [b.x0, b.y1], [b.x1, b.y0], [b.x1, b.y1]].map(([x, y]) => [x - x0, y - y0]))
+      .map((corners) => ({ along: corners.map(([x, y]) => x * cos + y * sin), up: corners.map(([x, y]) => x * sin - y * cos) }))
+      .filter((b) => Math.max(...b.along) > span[0] - 3 && Math.min(...b.along) < span[1] + 3)
+      .map((b) => [Math.min(...b.up), Math.max(...b.up)])
+      .sort((p, r) => p[0] - r[0]);
+    let up = 0.4 * SP + (q.line === 'wavy' ? 5 : 1.2);
+    for (const [low, high] of over) if (low < up + h + 3 && high > up - 3) up = high + 3;
+    const point = (along) => [x0 + along * cos + (up + h / 2) * sin, y0 + along * sin - (up + h / 2) * cos];
+    return {
+      svg: `<text class="glissando-text" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(sin, cos) * 180) / Math.PI)})" x="${r1(length / 2)}" y="${r1(-up - descent)}" font-size="${GLISS_TEXT}" font-style="italic" text-anchor="middle">${esc(q.text)}</text>`,
+      from: point(span[0]), to: point(span[1]), half: h / 2 / cos,
+    };
   }
 
   drawPairTremolos(s, entries) {

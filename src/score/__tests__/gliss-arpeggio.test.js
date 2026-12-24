@@ -3,6 +3,7 @@ import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
 
 const HEAD = 23.6; // width of a black notehead
+const WAVE = { x0: -2.64, x1: 23.36 }; // ink of one wiggle
 const q = (pitch, extra = {}) => ({ pitch, length: '1/4', ...extra });
 const rest = (length = '1/4') => ({ length });
 const start = (line = 'straight', id = 'g1') => ({ gliss: { id, type: 'start', line } });
@@ -82,6 +83,29 @@ describe('rolled chords written as a wavy glissando', () => {
     expect(num(div.querySelector('.dynamic use'), 'x')).toBeGreaterThan(all[0].x + 5);
   });
 
+  test.each([['E4', 'G4', 0, 1], ['E4', 'B4', 0, 3], ['F4', 'A4', 1, 2]])('the wave passes the outer heads of the whole chord, marked %s to %s', (low, high, a, b) => {
+    const chord = ['E4', 'F4', 'A4', 'B4'].map((p) => q(p));
+    if (high === 'G4') chord.splice(1, 3, q('G4'));
+    Object.assign(chord[a], stop('wavy'));
+    Object.assign(chord[b], start('wavy'));
+    const div = draw(oneStaff([q('G4'), chord, rest('1/2')]));
+    const all = [...div.querySelectorAll('.arpeggio')];
+    expect(all).toHaveLength(1);
+    const runs = [...all[0].querySelectorAll('use')].map((u) => num(u, 'x'));
+    const foot = shift(all[0])[1] + shift(all[0].closest('.staff'))[1];
+    const ys = ink(div, 'note-head').slice(1).map((h) => h.y);
+    const past = [foot - Math.min(...runs) - WAVE.x0 - (Math.max(...ys) + 10), Math.min(...ys) - 10 - (foot - Math.max(...runs) - WAVE.x1)];
+    past.forEach((d) => { expect(d).toBeGreaterThanOrEqual(5.9); expect(d).toBeLessThan(18); });
+    expect(past[0]).toBeCloseTo(past[1], 0);
+  });
+
+  test('several starts and stops in one chord give one wave', () => {
+    const both = (id1, id2) => ({ gliss: [{ ...start('wavy', id1).gliss }, { ...stop('wavy', id2).gliss }] });
+    const div = draw(oneStaff([[q('C4', both('g1', 'g2')), q('E4'), q('G4', both('g2', 'g1'))], rest('1/2'), rest()]));
+    expect(waves(div)).toHaveLength(1);
+    expect(div.querySelectorAll('.glissando')).toHaveLength(0);
+  });
+
   test('two hands rolled one after the other, start and stop swapped, stay two waves', () => {
     const div = draw(piano(
       [[{ ...q('C5'), ...start('wavy') }, q('E5')], rest(), [{ ...q('C5'), ...stop('wavy') }, q('E5')], rest()],
@@ -123,9 +147,65 @@ describe('glissandi', () => {
     expect(all[0].y1).toBeLessThan(all[0].y0 - 60);
   });
 
-  test('a start without a stop draws nothing, whatever comes later', () => {
-    const div = draw(oneStaff([q('C5', start()), q('D5'), q('E5'), q('F5'), q('G5'), q('F5'), q('E5', stop()), q('D5')]));
-    expect(div.querySelectorAll('.glissando')).toHaveLength(0);
+  test('passes over the written notes between its start and its stop', () => {
+    const div = draw(oneStaff([q('A5', start()), q('G5'), q('F5'), q('E5', stop()), q('D5'), q('C5'), rest('1/2')]));
+    const [g, ...more] = lines(div);
+    expect(more).toHaveLength(0);
+    const heads = ink(div, 'note-head');
+    expect(g.x0 - (heads[0].x + HEAD)).toBeCloseTo(7, 0);
+    expect(heads[3].x - g.x1).toBeCloseTo(7, 0);
+    expect([g.y0, g.y1]).toEqual([heads[0].y, heads[3].y]);
+  });
+
+  test('a start whose stop is missing draws nothing: the next start of its number takes the stop', () => {
+    const div = draw(oneStaff([q('C5', start()), q('D5'), q('E5', start()), q('F5'), q('G5', stop()), q('F5'), q('E5', stop()), q('D5')]));
+    const all = lines(div);
+    expect(all).toHaveLength(1);
+    const heads = ink(div, 'note-head');
+    expect(all[0].x0).toBeGreaterThan(heads[2].x);
+    expect(all[0].x1).toBeLessThan(heads[4].x);
+  });
+
+  test('a wavy one reaches from head to head, however long it is', () => {
+    const div = draw(oneStaff([q('C5', start('wavy')), q('D5', stop('wavy')), { ...q('A4', start('wavy')), length: '1/2' }, { ...q('G4', stop('wavy')), length: '1/1' }]));
+    const heads = ink(div, 'note-head');
+    const all = [...div.querySelectorAll('.glissando')];
+    expect(all).toHaveLength(2);
+    all.forEach((el, i) => {
+      const angle = Number(/rotate\((-?[\d.]+)\)/.exec(el.getAttribute('transform'))[1]);
+      const stretch = Number(/scale\(([\d.]+)/.exec(el.innerHTML)[1]);
+      const runs = [...el.querySelectorAll('use')].map((u) => num(u, 'x'));
+      const at = (x) => shift(el)[0] + x * stretch * Math.cos((angle * Math.PI) / 180);
+      expect(at(Math.min(...runs) + WAVE.x0) - (heads[2 * i].x + HEAD)).toBeCloseTo(7, 0);
+      expect(heads[2 * i + 1].x - at(Math.max(...runs) + WAVE.x1)).toBeCloseTo(7, 0);
+    });
+  });
+
+  describe('its text', () => {
+    const run = (text, length) => oneStaff(['A5', 'G5', 'F5', 'E5', 'D5', 'C5', 'B4', 'A4']
+      .map((p, i) => ({ ...q(p), length, ...(i === 0 ? { gliss: { ...start().gliss, text } } : i === 5 ? stop() : {}) })));
+
+    test('runs along the line, above it and clear of the notes between', () => {
+      const div = draw(run('black key gliss.', '1/8'));
+      const [g] = lines(div);
+      const [text, ...more] = [...div.querySelectorAll('.glissando-text')];
+      expect(more).toHaveLength(0);
+      expect(text.textContent).toBe('black key gliss.');
+      const [x, y] = shift(text);
+      expect([x, y]).toEqual([g.x0, g.y0]);
+      const angle = (Number(/rotate\((-?[\d.]+)\)/.exec(text.getAttribute('transform'))[1]) * Math.PI) / 180;
+      expect(Math.tan(angle)).toBeCloseTo((g.y1 - g.y0) / (g.x1 - g.x0), 2);
+      expect(num(text, 'x')).toBeCloseTo(Math.hypot(g.x1 - g.x0, g.y1 - g.y0) / 2, 0);
+      // How far each head between reaches above the line, against the baseline of the words.
+      const above = ink(div, 'note-head').slice(1, 5).map((h) => (h.x + HEAD / 2 - x) * Math.sin(angle) - (h.y - 10 - y) * Math.cos(angle));
+      expect(-num(text, 'y')).toBeGreaterThan(Math.max(8, ...above) + 5);
+    });
+
+    test('is left out where the line is shorter', () => {
+      const div = draw(run('a glissando over nothing but the black keys', '1/16'), 300);
+      expect(lines(div)).toHaveLength(1);
+      expect(div.querySelectorAll('.glissando-text')).toHaveLength(0);
+    });
   });
 
   test('start and stop on one note: a short fall after it', () => {
