@@ -15,6 +15,7 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 | `voices[]` | as before, plus the fields below |
 | `staffGroups[]` | `{ type: 'brace' \| 'bracket' \| 'square' \| 'none', barlines, voiceIds, name?, abbreviation? }`, nestable |
 | `timeDisplay: 'large'` | one double-size meter per bracketed family |
+| `measureNumbers: 'above' \| 'below'` | a number for every bar, outside the system; without it, one at every line start |
 
 `measures[i]`: `{ beats, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative.
 

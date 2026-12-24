@@ -41,7 +41,8 @@ export class ScoreRenderer {
    * @param {number} [options.braceGap=88] - the same between the staves of one instrument
    * @param {number} [options.pixelRatio] - device pixels to a CSS px, the window's by
    *   default (1 without a window): no line gets thinner than the screen can show
-   * @param {boolean} [options.measureNumbers=true]
+   * @param {boolean} [options.measureNumbers=true] - at every line start, or at every
+   *   bar if the song's own `measureNumbers` says so
    * @param {boolean} [options.title=true] - print title and composer
    */
   constructor(options = {}) {

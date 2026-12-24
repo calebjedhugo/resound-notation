@@ -58,6 +58,10 @@ const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
+const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
+const BAR_NUMBER = {
+  size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, apart: 2.5 * SP, // and where every bar has one; `apart` keeps the next system farther off than their own
+};
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const DESCENT = 7; // what a line of text keeps free under its baseline
 const PEDAL = 0.8; // size of the pedal signs
@@ -70,6 +74,7 @@ export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.te
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
+const numberOf = ({ bar, bi }) => bar.number || String(bi + 1);
 const r1 = (v) => Math.round(v * 100) / 100;
 const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -230,6 +235,9 @@ export class SystemDrawer {
 
   entryX(e) { return this.xAt(e.at) + (e.dx || 0); }
 
+  /** The middle of a bar's music: what a whole-bar rest and the bar number stand on. */
+  middleOf(b) { return (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2; }
+
   // ---- the system ------------------------------------------------------
 
   draw(systemWidth) {
@@ -275,6 +283,7 @@ export class SystemDrawer {
     this.useStaff(top);
     this.drawEndings(top);
     this.drawSystemMarks(top);
+    this.drawBarNumbers();
     this.useStaff(null);
     this.placeStaves();
     if (this.crossBeamsMoved()) return this.draw(systemWidth);
@@ -457,7 +466,7 @@ export class SystemDrawer {
   drawRest(s, out, sb, e, b, late = false) {
     if (e.fullMeasure) {
       if (sb.polyphonic && e.rank > 0) return;
-      const mid = (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2;
+      const mid = this.middleOf(b);
       const y = (this.linesAt(e.staff, e.at) === 1 ? 40 : 20) + (sb.polyphonic ? -SP : 0);
       const g = e.dur > 6 && b.bar.time && b.bar.time[0] / b.bar.time[1] >= 2 ? 'rest-whole' : 'rest-whole';
       out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
@@ -2587,13 +2596,50 @@ export class SystemDrawer {
     if (open) close(this.x1 - 3, false);
   }
 
-  /** Tempo, rehearsal letters and bar numbers: once, above the top staff. */
-  drawSystemMarks(top) {
-    if (this.options.measureNumbers && !this.isFirst) {
-      const n = this.bars[0].bar.number || String(this.first + 1);
-      const [, y1] = this.outside(top, this.x0, this.x0 + 30, true, 22, 6, 12);
-      top.out.push(`<text class="measure-number" x="${r1(this.x0)}" y="${r1(y1 - 2)}" font-size="26" font-style="italic">${esc(n)}</text>`);
+  /** The bar number at the start of the line, unless every bar has one. */
+  drawLineNumber(top) {
+    if (!this.options.measureNumbers || this.model.song.measureNumbers || this.isFirst) return;
+    const { size, rise, side, clear } = LINE_NUMBER;
+    const n = numberOf(this.bars[0]);
+    const x = this.x0 + side;
+    const [, y] = this.outside(top, x, x + textWidth(n, size), true, size * CAPITAL, clear, rise);
+    top.out.push(`<text class="measure-number" x="${r1(x)}" y="${r1(y)}" font-size="${r1(size)}">${esc(n)}</text>`);
+  }
+
+  /**
+   * A number for every bar but the first, where the song asks for it: one row
+   * along the outside of the system. Bars too short for theirs leave some out.
+   */
+  drawBarNumbers() {
+    const place = this.model.song.measureNumbers;
+    if (!this.options.measureNumbers || !place) return;
+    const above = place === 'above';
+    const s = above ? this.shown()[0] : this.shown().pop();
+    this.useStaff(s);
+    const { size, rise, drop, clear, apart } = BAR_NUMBER;
+    const height = size * CAPITAL;
+    const numbers = [];
+    let y = above ? -rise : 80 + drop;
+    let free = -Infinity;
+    for (const b of this.bars) {
+      const n = numberOf(b);
+      const x = this.middleOf(b);
+      const half = textWidth(n, size) / 2;
+      if (!b.bi || x - half < free) continue; // eslint-disable-line no-continue
+      free = x + half + SP;
+      const span = [x - half - clear, x + half + clear];
+      y = above ? Math.min(y, s.sky.topIn(...span) - clear) : Math.max(y, s.sky.bottomIn(...span) + clear + height);
+      numbers.push({ n, x, half });
     }
+    for (const { n, x, half } of numbers) {
+      s.out.push(`<text class="measure-number" x="${r1(x)}" y="${r1(y)}" font-size="${r1(size)}" text-anchor="middle">${esc(n)}</text>`);
+      s.sky.add(x - half, x + half, y - height - (above ? apart : 0), y + (above ? 0 : apart));
+    }
+  }
+
+  /** Tempo, rehearsal letters and the number of the line's first bar: once, above the top staff. */
+  drawSystemMarks(top) {
+    this.drawLineNumber(top);
     const marks = [];
     for (const s of this.staves) for (const m of this.markers(s, (el) => el.tempo !== undefined || el.rehearsal !== undefined || el.navigation !== undefined || (el.text !== undefined && el.system))) marks.push(m);
     // From the staff outward: instructions, then tempo, then rehearsal marks.

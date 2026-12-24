@@ -660,6 +660,17 @@ function readLineWidths(defaults) {
 }
 
 /**
+ * Where a file that numbers every bar wants the numbers: above or below the system.
+ * Each part says so for itself in its first bar, and how the whole system has them.
+ */
+function readMeasureNumbers(parts) {
+  const every = parts.flatMap((p) => childrenOf(p, 'measure').slice(0, 1)).flatMap((m) => childrenOf(m, 'print'))
+    .flatMap((p) => childrenOf(p, 'measure-numbering')).filter((n) => n.text.trim() === 'measure');
+  if (!every.length) return undefined;
+  return every.some((n) => /bottom/.test(n.attrs.system)) ? 'below' : 'above';
+}
+
+/**
  * @param {string} xml - an uncompressed score-partwise MusicXML document
  * @returns {{ song: Object, report: { gaps: Array<{feature,count,first}> } }}
  */
@@ -841,6 +852,7 @@ export function importMusicXml(xml) {
   const subtitle = misc && childrenOf(misc, 'miscellaneous-field').find((f) => f.attrs.name === 'subtitle');
   const title = (work && childText(work, 'work-title')) || childText(root, 'movement-title');
   const lineWidths = readLineWidths(defaults);
+  const measureNumbers = readMeasureNumbers(childrenOf(root, 'part'));
   const song = {
     ...(title ? { title } : {}),
     ...(subtitle && subtitle.text.trim() ? { subtitle: subtitle.text.trim() } : {}),
@@ -849,6 +861,7 @@ export function importMusicXml(xml) {
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
     ...(largeTime ? { timeDisplay: 'large' } : {}),
     ...(Object.keys(lineWidths).length ? { lineWidths } : {}),
+    ...(measureNumbers ? { measureNumbers } : {}),
     measures,
     voices,
     staffGroups: readStaffGroups(partList, voiceIdsByPart, info),
