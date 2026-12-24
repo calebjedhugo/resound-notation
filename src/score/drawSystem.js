@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -97,7 +97,7 @@ const KEY_SHIFT = {
   treble: 0, french: -2, bass: -2, baritone: -4, alto: -1, tenor: 1, soprano: 2, mezzo: -3, percussion: 0,
 };
 
-const LAST_LINE = 1.5; // the most a last line is stretched beyond its natural distances
+const SHORT_LINE = 1.5; // how far a last line too short to reach the margin is stretched
 
 export class SystemDrawer {
   constructor(score, range, options) {
@@ -130,8 +130,8 @@ export class SystemDrawer {
     const music = x0 + this.preludeW - (this.score.bareClef(this.first) ? SIG_PAD : 0);
     const room = systemWidth - music - courtesy - fix;
     const { bars, f: full } = fitLine(sizes, room);
-    // A short last line keeps a natural density instead of stretching.
-    const f = this.isLast ? Math.min(full, LAST_LINE) : full;
+    // With given line breaks every line is filled, as the engraver meant it.
+    const f = this.isLast && !this.options.lineBreaks && full > LOOSEST ? SHORT_LINE : full;
     let x = music;
     this.bars = bars.map((size, k) => {
       const bi = this.first + k;

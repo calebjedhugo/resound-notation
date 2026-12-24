@@ -23,7 +23,7 @@ test.each([300, 340, 1000])('an accidental opens the whole run at %i px, not one
 const grace = { grace: [{ pitch: 'D#5', length: '1/8' }] };
 
 test('a grace note in a short beam opens all of it', () => {
-  const bars = (extra) => draw(song(voice([{ tuplet: [5, 4], notes: swap(run(5, '1/16'), 4, extra) }, ...run(3, '1/4'), ...run(4, '1/4')])), 900).gaps;
+  const bars = (extra) => draw(song(voice([{ tuplet: [5, 4], notes: swap(run(5, '1/16'), 4, extra) }, ...run(3, '1/4'), ...run(4, '1/4')])), 600).gaps;
   const [plain, crowded] = [bars({}), bars(grace)];
   for (const i of [0, 1, 2, 4]) expect(crowded[i] / plain[i]).toBeGreaterThan(1.3);
 });

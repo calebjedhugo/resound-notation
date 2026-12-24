@@ -40,6 +40,10 @@ const QUARTER_ROOM = 3.5 * SP;
 const GROWTH = 1.618;
 // Lines are filled by stretching: how far beyond the natural distances they like to be.
 const AIR = 1.3;
+// The least a line of several bars is stretched, and the most a last line is.
+// One that needs more to reach the margin ends early instead, at a natural density.
+const TIGHTEST = 0.9;
+export const LOOSEST = 2.5;
 // Where one note of a run needs more room, all its gaps open together: up to
 // this many times the stretch of the line, but no bar grows by more than a tenth.
 const EVEN = 2;
@@ -753,33 +757,37 @@ export function fitLine(sizes, room) {
   return { bars, f };
 }
 
-/** Break bars into systems: least total squared deviation from ideal. */
+/**
+ * Break bars into systems: least total squared deviation from ideal. A bar that
+ * would squeeze its line below TIGHTEST goes to the next, even if one bar is left alone.
+ */
 export function breakSystems(sizes, available) {
   const n = sizes.length;
   const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? 0 : sizes[i].head);
   const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
   const airy = sizes.map((b) => stretched([b], AIR));
+  const tight = sizes.map((b) => stretched([b], TIGHTEST));
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
   cost[0] = 0;
   for (let i = 0; i < n; i += 1) {
     if (cost[i] === Infinity) continue; // eslint-disable-line no-continue
     let ideal = 0;
-    let min = 0;
+    let least = 0;
     let fix = 0;
     for (let j = i; j < n; j += 1) {
       ideal += airy[j];
-      min += sizes[j].minSum;
+      least += tight[j];
       fix += fixed(j, j === i);
       const room = available(i) - fix - courtesy(j + 1);
-      const fits = room >= min && room >= ideal * 0.72;
+      const fits = room >= least;
       // The next bar may need no courtesy signature, so look a little further.
-      if (!fits && j > i) { if (room + courtesy(j + 1) < min) break; continue; } // eslint-disable-line no-continue
-      const last = j === n - 1;
+      if (!fits && j > i) { if (room + courtesy(j + 1) < least) break; continue; } // eslint-disable-line no-continue
       const r = room / ideal;
-      let bad = r >= 1 ? (last ? 0.02 * (r - 1) : (r - 1) ** 2) : 4 * (1 - r) ** 2;
+      let bad = r >= 1 ? (r - 1) ** 2 : 4 * (1 - r) ** 2;
       if (!fits) bad += 50;
-      if (last && j === i && n > 2 && r > 2) bad += 0.6; // a lone bar on the last line
+      // A hole at the end is worse than two loose lines, and the wider the worse.
+      if (j === n - 1 && stretched(sizes.slice(i), LOOSEST) < room) bad = r;
       const c = cost[i] + bad + 0.02;
       if (c < cost[j + 1]) { cost[j + 1] = c; from[j + 1] = i; }
       if (!fits) break;
