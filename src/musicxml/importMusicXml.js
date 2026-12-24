@@ -355,7 +355,18 @@ function readPart(partEl, partId, report, grid) {
     let pos = 0;
     let furthest = 0;
     let last = null; // the entry a <chord/> joins
-    let graces = [];
+    const graces = new Map(); // voice -> grace notes waiting for their note
+    // Graces that no note of their own voice follows close its last note.
+    const closeGraces = () => {
+      for (const [v, mine] of graces) {
+        const own = m.voices.get(v);
+        if (own) {
+          const end = own[own.length - 1];
+          end.gracesAfter = [...(end.gracesAfter || []), ...mine];
+          graces.delete(v);
+        }
+      }
+    };
     let sinceNote = []; // directions written after `last`
     for (const el of mEl.children) {
       if (el.name === 'note' || el.name === 'backup' || el.name === 'forward') {
@@ -407,6 +418,7 @@ function readPart(partEl, partId, report, grid) {
         }
       } else if (el.name === 'backup') {
         pos -= num(childText(el, 'duration')) / divisions; last = null;
+        closeGraces();
       } else if (el.name === 'forward') {
         pos += num(childText(el, 'duration')) / divisions; last = null;
       } else if (el.name === 'direction') {
@@ -438,7 +450,8 @@ function readPart(partEl, partId, report, grid) {
         const voice = childText(el, 'voice') || '1';
         const staff = num(childText(el, 'staff'), 1);
         const isGrace = Boolean(child(el, 'grace'));
-        const isChord = Boolean(child(el, 'chord'));
+        // A run of grace chords may come out tagged as one chord; the beams still tell them apart.
+        const isChord = Boolean(child(el, 'chord')) && !(isGrace && child(el, 'beam'));
         const dur = isGrace ? 0 : num(childText(el, 'duration')) / divisions;
         const restEl = child(el, 'rest');
         const typeName = childText(el, 'type');
@@ -493,9 +506,9 @@ function readPart(partEl, partId, report, grid) {
           readLyrics(el, entry.props);
           if (isGrace) {
             entry.slash = child(el, 'grace').attrs.slash === 'yes';
-            graces.push(entry);
+            graces.set(voice, [...(graces.get(voice) || []), entry]);
           } else {
-            entry.graces = graces; graces = [];
+            entry.graces = graces.get(voice) || []; graces.delete(voice);
             const list = m.voices.get(voice) || [];
             list.push(entry); m.voices.set(voice, list);
           }
@@ -505,13 +518,9 @@ function readPart(partEl, partId, report, grid) {
       } else if (!MEASURE_SKIPPED.has(el.name)) report.add(`measure ${el.name}`, where);
       if (pos > furthest) furthest = pos;
     }
-    // Graces left at the end of the bar follow the voice's last note.
-    for (const v of new Set(graces.map((x) => x.voice))) {
-      const list = m.voices.get(v);
-      const mine = graces.filter((x) => x.voice === v);
-      if (list) list[list.length - 1].gracesAfter = mine;
-      else report.add('grace notes in a bar with no notes', where);
-    }
+    closeGraces();
+    for (let k = 0; k < graces.size; k += 1) report.add('grace notes in a bar with no notes', where);
+    m.blank = m.voices.size === 0;
     m.length = furthest;
     g.contentBeats = Math.max(g.contentBeats || 0, furthest);
     return m;
@@ -756,13 +765,14 @@ export function importMusicXml(xml) {
           }
           if (beats - at > ROUNDING) {
             const whole = at === 0 && slot === 0 && busy.length === 0;
+            // Only a part without any content rests here; what the file hides leaves the staff bare.
             items.push({
               beat: at,
               dur: beats - at,
               ratio: [1, 1],
               tuplets: [],
               where: m.where,
-              element: whole ? { length: beatsToLength(beats), fullMeasure: true } : hiddenRest(beats - at),
+              element: whole ? { length: beatsToLength(beats), fullMeasure: true, ...(m.blank ? {} : { hidden: true }) } : hiddenRest(beats - at),
             });
           }
           keepTime(items, beats);
