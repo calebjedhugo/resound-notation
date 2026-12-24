@@ -10,6 +10,9 @@ import {
 import {
   GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
+import {
+  groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP,
+} from './brackets.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
@@ -238,6 +241,7 @@ export class SystemDrawer {
     this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
     this.hideSilent();
+    this.reserveHooks();
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
@@ -2404,7 +2408,7 @@ export class SystemDrawer {
     const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     // Words about the pedal, with their dashes, wait for its row.
     const staves = this.instrument(s);
-    const lowest = staves.length > 1 && staves[staves.length - 1] === s;
+    const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
     const pedalled = (t) => {
       const m = t.item ? t.m : t.l.word;
       return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
@@ -2413,10 +2417,10 @@ export class SystemDrawer {
     for (const row of this.textRows(marks, rules)) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row, 'text');
   }
 
-  /** The staves of the instrument that a staff belongs to. A brace may also join players, who then have a name each. */
+  /** The staves of the instrument that a staff belongs to, hidden ones too. A brace may also join players, who then have a name each. */
   instrument(s) {
-    const brace = this.model.groups.find((g) => g.type === 'brace' && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
-    const staves = brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
+    const group = this.model.groups.find((g) => g.instrument && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
+    const staves = group ? this.staves.filter((t) => t.staff.voices.some((v) => group.voiceIds.includes(v.id))) : [s];
     return staves.filter((t) => t.staff.name).length > 1 ? [s] : staves;
   }
 
@@ -2432,7 +2436,7 @@ export class SystemDrawer {
    */
   drawPedals(s) {
     const mine = this.instrument(s);
-    if (mine[mine.length - 1] !== s) return;
+    if (mine.filter((t) => !t.hidden).pop() !== s) return;
     const signs = mine.flatMap((t) => this.markers(t, (el) => el.pedal === 'start' || el.pedal === 'stop'))
       .map(({ at, el }) => ({ at, x: this.xAt(at), stop: el.pedal === 'stop', name: el.pedal === 'stop' ? 'keyboardPedalUp' : 'keyboardPedalPed' }))
       .sort((a, b) => (Math.abs(a.at - b.at) < EPS ? b.stop - a.stop : a.at - b.at));
@@ -2699,46 +2703,47 @@ export class SystemDrawer {
     return `<g class="barlines">${out.join('')}</g>`;
   }
 
+  /** Room for the hooks of the heavy brackets, so that numbers and texts at the start of the line stay clear. */
+  reserveHooks() {
+    const shown = this.shown();
+    this.signs = placeSigns(this.model.groups, shown.map((s) => s.staff));
+    const { right, out } = hookOf(this.score.shortBrackets);
+    for (const { a, z, x } of this.signs.heavy) {
+      for (const [s, y0, y1] of [[shown[a], -out, 0], [shown[z], 80 * shown[z].k, 80 * shown[z].k + out]]) {
+        s.sky.add((this.x0 - x) / s.k, (this.x0 + right) / s.k, y0 / s.k, y1 / s.k);
+      }
+    }
+  }
+
   drawBrackets() {
     const out = [];
     const staves = this.shown();
-    const spans = [];
-    for (const g of this.model.groups) {
-      const idx = staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
-      if (!idx.length || g.type === 'none') continue; // eslint-disable-line no-continue
-      spans.push({ g, a: Math.min(...idx), z: Math.max(...idx) });
-    }
-    spans.sort((p, q) => (p.z - p.a) - (q.z - q.a));
-    const depth = new Array(staves.length).fill(0);
-    for (const { g, a, z } of spans) {
-      if (a === z && g.type !== 'bracket') continue; // eslint-disable-line no-continue
-      const y0 = staves[a].y;
-      const y1 = staves[z].y + 80 * staves[z].k;
-      const d = Math.max(...depth.slice(a, z + 1));
-      const x = this.x0 - d * 15;
-      if (g.type === 'brace') {
+    const { heavy, outer } = this.signs;
+    const ends = ({ a, z }) => [staves[a].y, staves[z].y + 80 * staves[z].k];
+    // One outline for all, or the edges that nested brackets share would come out bolder.
+    if (heavy.length) out.push(`<path class="bracket" d="${heavy.map((h) => bracketPath(this.x0, ...ends(h), this.score.shortBrackets)).join('')}" fill="currentColor"/>`);
+    for (const sign of outer) {
+      const x = this.x0 - sign.x;
+      const [y0, y1] = ends(sign);
+      if (sign.g.type === 'brace') {
         this.used.add('brace');
-        const h = y1 - y0;
         const b = GLYPHS.brace.bbox;
-        out.push(`<use href="#rs-brace" transform="translate(${r1(x - 24)} ${r1(y1)}) scale(${r1(20 / ((b.xMax - b.xMin) * FU))} ${r1(h / ((b.yMax - b.yMin) * FU))})"/>`);
-      } else if (g.type === 'square' || g.type === 'line') {
-        out.push(`<path d="M${r1(x - 4)} ${r1(y0)}H${r1(x - 13)}V${r1(y1)}H${r1(x - 4)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
+        out.push(`<use href="#rs-brace" transform="translate(${r1(x)} ${r1(y1)}) scale(${r1(BRACE_WIDTH / ((b.xMax - b.xMin) * FU))} ${r1((y1 - y0) / ((b.yMax - b.yMin) * FU))})"/>`);
       } else {
-        out.push(rect(x - 16, y0 - 6, 9, y1 - y0 + 12), this.glyph('bracketTop', x - 16, y0 - 6), this.glyph('bracketBottom', x - 16, y1 + 6));
-        this.top = Math.min(this.top, y0 - 32);
-        this.bottom = Math.max(this.bottom, y1 + 32);
+        out.push(`<path class="thin-bracket" d="M${r1(this.x0 - sign.near)} ${r1(y0)}H${r1(x)}V${r1(y1)}H${r1(this.x0 - sign.near)}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}"/>`);
       }
-      for (let i = a; i <= z; i += 1) depth[i] = d + (g.type === 'brace' ? 1.7 : 1);
     }
     // Names, centred on their staff or group.
-    const right = this.x0 - this.score.bracketWidth - 8;
+    const right = this.x0 - this.score.bracketWidth - LABEL_GAP;
     const label = (text, y) => {
       if (!text) return;
       const rows = text.split('\n');
       rows.forEach((row, i) => out.push(`<text class="instrument-name" x="${r1(right)}" y="${r1(y + 10 + (i - (rows.length - 1) / 2) * 34)}" font-size="32" text-anchor="end">${esc(row)}</text>`));
     };
     for (const s of staves) label(this.isFirst ? s.staff.name : s.staff.abbreviation, s.y + 40 * s.k);
-    for (const { g, a, z } of spans) label(this.isFirst ? g.name : g.abbreviation, (staves[a].y + staves[z].y + 80 * staves[z].k) / 2);
+    for (const span of groupSpans(this.model.groups, staves.map((s) => s.staff))) {
+      if (span.g.type !== 'none' || span.g.instrument) label(this.isFirst ? span.g.name : span.g.abbreviation, (ends(span)[0] + ends(span)[1]) / 2);
+    }
     return out.join('');
   }
 
@@ -2763,13 +2768,17 @@ export class SystemDrawer {
   shown() { return this.staves.filter((s) => !s.hidden); }
 
   hideSilent() {
-    if (!this.options.hideEmptyStaves || this.isFirst) return;
-    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty || s.staff.bars[b.bi].markers.some((m) => m.el.text !== undefined));
-    const braces = this.model.groups.filter((g) => g.type === 'brace');
-    const keep = this.staves.map(plays);
-    for (const g of braces) {
-      const idx = this.staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
-      if (idx.some((i) => keep[i])) idx.forEach((i) => { keep[i] = true; });
+    const all = this.options.hideEmptyStaves && !this.isFirst;
+    if (!all && !this.staves.some((s) => s.staff.extra)) return;
+    const markers = (s) => this.bars.flatMap((b) => s.staff.bars[b.bi].markers);
+    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty) || markers(s).some((m) => m.el.text !== undefined);
+    // An extra staff is there for notes, rests, words and dynamics; a pedal sign finds its place under the staff that is left.
+    const needed = (s) => this.staves.some((t) => this.bars.some((b) => t.staff.bars[b.bi].entries.some((e) => !e.hidden && !e.fullMeasure && (e.rest ? t === s : e.notes.some((n) => n.staff === s.staff)))))
+      || markers(s).some((m) => m.el.text !== undefined || m.el.dynamic !== undefined);
+    const keep = this.staves.map((s) => (s.staff.extra ? needed(s) : !all || plays(s)));
+    // The other staves of an instrument stay together.
+    for (const { a, z } of groupSpans(this.model.groups.filter((g) => g.instrument), this.model.staves)) {
+      if (keep.slice(a, z + 1).some(Boolean)) for (let i = a; i <= z; i += 1) keep[i] = keep[i] || !this.staves[i].staff.extra;
     }
     if (keep.some(Boolean)) this.staves.forEach((s, i) => { s.hidden = !keep[i]; });
   }

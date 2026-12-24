@@ -10,6 +10,7 @@ import {
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
 } from './drawSystem.js';
+import { placeSigns, groupSpans, LABEL_GAP } from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
 const EPS = 1e-4;
@@ -55,9 +56,9 @@ export class ScoreRenderer {
     this.common = commonValue(this.model);
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i, this.common)), this.common);
     this.collectSpanners();
-    const depth = this.model.groups.filter((g) => g.type !== 'none').length ? 1 : 0;
-    const nested = this.model.groups.some((g) => this.model.groups.some((h) => h !== g && g.type !== 'none' && h.type !== 'none' && g.voiceIds.length < h.voiceIds.length && g.voiceIds.every((v) => h.voiceIds.includes(v))));
-    this.bracketWidth = depth ? (nested ? 46 : 28) : 0;
+    this.bracketWidth = placeSigns(this.model.groups, this.model.staves).width;
+    // Heavy brackets have one shape throughout: short hooks where none of them joins staves.
+    this.shortBrackets = !groupSpans(this.model.groups, this.model.staves).some(({ g, a, z }) => g.type === 'bracket' && a < z);
     this.cache = new Map();
     return this;
   }
@@ -90,7 +91,7 @@ export class ScoreRenderer {
   nameWidth(first) {
     const field = first ? 'name' : 'abbreviation';
     const names = [...this.model.staves, ...this.model.groups].map((s) => s[field]).filter(Boolean);
-    return this.bracketWidth + (names.length ? 1.04 * Math.max(...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, 32) * 1.05)) + 12 : 0);
+    return this.bracketWidth + (names.length ? 1.04 * Math.max(...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, 32) * 1.05)) + LABEL_GAP + 4 : 0);
   }
 
   // ---- spanners ------------------------------------------------------------

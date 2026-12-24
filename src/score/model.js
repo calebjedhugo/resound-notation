@@ -157,6 +157,13 @@ export function stemDownFor(positions) {
   return hi + lo >= 0;
 }
 
+/** Does a group stand for one instrument? A brace does, and so does any group within one part. */
+function isInstrument(group, voices) {
+  if (group.type === 'brace') return true;
+  const parts = new Set(voices.filter((v) => group.voiceIds.includes(v.id)).map((v) => v.part));
+  return parts.size === 1 && !parts.has(undefined);
+}
+
 /**
  * @param {Array|Object} input - a song in the shared format (any level)
  * @returns {Object} the score model
@@ -178,6 +185,7 @@ export function buildModel(input) {
     }
     if (!staff.name && v.name) staff.name = v.name;
     if (v.largeTime) staff.largeTime = true;
+    if (v.extraStaff) staff.extra = true;
     if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
     const voice = {
       id, staff, part: v.part, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
@@ -348,7 +356,7 @@ export function buildModel(input) {
   followCrossedNotes(staves);
 
   return {
-    song, staves, voices, bars, groups: song.staffGroups || [],
+    song, staves, voices, bars, groups: (song.staffGroups || []).map((g) => ({ ...g, instrument: isInstrument(g, voices) })),
   };
 }
 

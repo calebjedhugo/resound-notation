@@ -343,6 +343,7 @@ function readDirection(el, report, where) {
 function readPart(partEl, partId, report, grid) {
   let divisions = 1;
   let staffCount = 1;
+  let symbol; // the sign at the left of the part's own staves
   let transpose = null;
   const measures = partEl.children.filter((c) => c.name === 'measure').map((mEl, mi) => {
     const where = `${partId} m${mEl.attrs.number || mi + 1}`;
@@ -365,6 +366,8 @@ function readPart(partEl, partId, report, grid) {
       if (el.name === 'attributes') {
         if (child(el, 'divisions')) divisions = num(childText(el, 'divisions'), 1);
         if (child(el, 'staves')) staffCount = Math.max(staffCount, num(childText(el, 'staves'), 1));
+        const sign = child(el, 'part-symbol');
+        if (sign && !symbol) symbol = { type: sign.text.trim(), top: num(sign.attrs['top-staff'], 1), bottom: num(sign.attrs['bottom-staff'], Infinity) };
         for (const a of el.children) {
           const staff = a.attrs.number ? num(a.attrs.number) : null;
           if (a.name === 'clef') {
@@ -515,7 +518,9 @@ function readPart(partEl, partId, report, grid) {
     g.contentBeats = Math.max(g.contentBeats || 0, furthest);
     return m;
   });
-  return { measures, staffCount, transpose };
+  return {
+    measures, staffCount, transpose, symbol: symbol || { type: staffCount > 1 ? 'brace' : 'none', top: 1, bottom: Infinity },
+  };
 }
 
 const beamMark = (e) => {
@@ -629,7 +634,10 @@ function readStaffGroups(list, voiceIdsByPart, namesByPart) {
       const ids = voiceIdsByPart.get(el.attrs.id) || [];
       for (const g of openGroups.values()) g.voiceIds.push(...ids);
       const info = namesByPart.get(el.attrs.id);
-      if (info && info.staffCount > 1) groups.push({ type: 'brace', barlines: true, voiceIds: ids, ...(info.name || info.braceName ? { name: info.name || info.braceName } : {}), ...(info.abbreviation ? { abbreviation: info.abbreviation } : {}) });
+      if (!ids.length) continue; // eslint-disable-line no-continue
+      const { type } = info.symbol;
+      if (info.staffCount > 1) groups.push({ type, barlines: true, voiceIds: ids, ...(info.name || info.braceName ? { name: info.name || info.braceName } : {}), ...(info.abbreviation ? { abbreviation: info.abbreviation } : {}) });
+      else if (type === 'bracket') groups.push({ type, voiceIds: ids });
     }
   }
   return groups;
@@ -718,6 +726,7 @@ export function importMusicXml(xml) {
     }
     const meta = info.get(part.id) || {};
     meta.staffCount = part.staffCount;
+    meta.symbol = part.symbol;
     for (let staff = 1; staff <= part.staffCount; staff += 1) {
       // Each MusicXML voice lives on the staff where it has most entries.
       const homes = new Map();
@@ -813,6 +822,7 @@ export function importMusicXml(xml) {
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),
           ...(opening.size ? { size: opening.size } : {}),
           ...(carrier ? { largeTime: true } : {}),
+          ...(staff < part.symbol.top || staff > part.symbol.bottom ? { extraStaff: true } : {}),
           ...(part.transpose ? { transpose: part.transpose } : {}),
           notes: slotNotes[slot],
         });

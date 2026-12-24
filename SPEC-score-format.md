@@ -18,7 +18,7 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 
 `measures[i]`: `{ beats, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative.
 
-Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`. Pitches are written pitches.
+Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`, `extraStaff` (a staff printed only in systems where it has notes, rests or words). Pitches are written pitches.
 
 ## Notes
 
