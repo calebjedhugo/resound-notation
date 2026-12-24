@@ -47,6 +47,7 @@ const NOTE_KNOWN = new Set([
 ]);
 const MEASURE_SKIPPED = new Set(['print', 'sound', 'bookmark', 'link', 'grouping']);
 const EPS = 1e-6;
+const ROUNDING = 1e-3; // beats: how far rounded tuplet durations stray from the written ones
 // Finale writes an <offset> as a signed 22-bit number of divisions; a longer one wraps round.
 const OFFSET_RANGE = 2 ** 22;
 
@@ -545,15 +546,23 @@ function entryElement(e) {
 }
 
 /**
- * The duration is what sounds; the written value is only how it looks. Where
- * the two disagree (a mis-tagged tuplet, a free cadenza) `beats` says so.
+ * The duration is what sounds; the written value is only how it looks. A song
+ * times a voice by adding up its lengths, so where that sum leaves the file's
+ * positions (a mis-tagged tuplet, a free cadenza) `beats` puts it back. Inside
+ * a bar rounding may pass, but every bar ends exactly at its barline: an error
+ * carried over it would grow to the end of the piece.
  */
-function withTrueBeats(element, e) {
-  const lead = Array.isArray(element) ? element[0] : element;
-  if (lead.fullMeasure) return element;
-  const written = fractionToBeats(lead.length) * dotFactor(lead.dotted) * (e.ratio[1] / e.ratio[0]);
-  if (Math.abs(written - e.dur) > 1e-3) lead.beats = Math.round(e.dur * 1e6) / 1e6;
-  return element;
+function keepTime(items, barBeats) {
+  let clock = 0;
+  items.forEach((it, i) => {
+    const next = items[i + 1];
+    const end = next ? next.beat : barBeats;
+    const lead = Array.isArray(it.element) ? it.element[0] : it.element;
+    const written = fractionToBeats(lead.length) * dotFactor(lead.dotted) * (it.ratio[1] / it.ratio[0]);
+    const exact = Math.abs(clock + written - end) <= (next ? ROUNDING : 1e-9);
+    if (!exact) lead.beats = Math.max(0, end - clock);
+    clock += exact ? written : lead.beats;
+  });
 }
 
 const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
@@ -733,7 +742,7 @@ export function importMusicXml(xml) {
           const items = [];
           let at = 0;
           for (const e of (v !== null && m.voices.get(v)) || []) {
-            if (e.beat - at > EPS) items.push({ beat: at, dur: e.beat - at, ratio: [1, 1], tuplets: [], where: m.where, element: hiddenRest(e.beat - at) });
+            if (e.beat - at > ROUNDING) items.push({ beat: at, dur: e.beat - at, ratio: [1, 1], tuplets: [], where: m.where, element: hiddenRest(e.beat - at) });
             // A chord moves whole; a member may also sit on another staff again.
             // So does a grace note, which may go with its own note or stay behind.
             for (const c of [e, ...(e.graces || []), ...(e.gracesAfter || [])]) {
@@ -742,10 +751,10 @@ export function importMusicXml(xml) {
                 if (shift) n.staffShift = shift; else delete n.staffShift;
               }
             }
-            items.push({ ...e, element: withTrueBeats(entryElement(e), e) });
+            items.push({ ...e, element: entryElement(e) });
             at = e.beat + e.dur;
           }
-          if (beats - at > EPS) {
+          if (beats - at > ROUNDING) {
             const whole = at === 0 && slot === 0 && busy.length === 0;
             items.push({
               beat: at,
@@ -756,6 +765,7 @@ export function importMusicXml(xml) {
               element: whole ? { length: beatsToLength(beats), fullMeasure: true } : hiddenRest(beats - at),
             });
           }
+          keepTime(items, beats);
           let stream = items;
           if (slot === 0) {
             const own = (x) => x.staff === staff || x.staff === null;
