@@ -635,13 +635,30 @@ function readStaffGroups(list, voiceIdsByPart, namesByPart) {
   return groups;
 }
 
+const LINE_TYPES = {
+  staff: 'staff', stem: 'stem', 'light barline': 'barline', 'heavy barline': 'heavyBarline', leger: 'ledger', wedge: 'wedge',
+};
+
+/** Weights of the lines, in tenths of a staff space in the file and staff spaces in a song. */
+function readLineWidths(defaults) {
+  const appearance = defaults && child(defaults, 'appearance');
+  const widths = {};
+  for (const el of appearance ? childrenOf(appearance, 'line-width') : []) {
+    const name = LINE_TYPES[el.attrs.type];
+    const tenths = Number(el.text);
+    if (name && tenths > 0) widths[name] = Math.round(tenths * 100) / 1000;
+  }
+  return widths;
+}
+
 /**
  * @param {string} xml - an uncompressed score-partwise MusicXML document
  * @returns {{ song: Object, report: { gaps: Array<{feature,count,first}> } }}
  */
 export function importMusicXml(xml) {
   const root = parseXml(xml);
-  const scaling = child(root, 'defaults') && child(child(root, 'defaults'), 'scaling');
+  const defaults = child(root, 'defaults');
+  const scaling = defaults && child(defaults, 'scaling');
   // Text sizes are points in the file and staff spaces in a song.
   pointsPerSpace = scaling ? ((num(childText(scaling, 'millimeters'), 7) * 10) / num(childText(scaling, 'tenths'), 40)) * (72 / 25.4) : 4.96;
   if (root.name !== 'score-partwise') throw new Error(`Expected <score-partwise>, found <${root.name}>.`);
@@ -813,6 +830,7 @@ export function importMusicXml(xml) {
   const misc = ident && child(ident, 'miscellaneous');
   const subtitle = misc && childrenOf(misc, 'miscellaneous-field').find((f) => f.attrs.name === 'subtitle');
   const title = (work && childText(work, 'work-title')) || childText(root, 'movement-title');
+  const lineWidths = readLineWidths(defaults);
   const song = {
     ...(title ? { title } : {}),
     ...(subtitle && subtitle.text.trim() ? { subtitle: subtitle.text.trim() } : {}),
@@ -820,6 +838,7 @@ export function importMusicXml(xml) {
     ...(creator('arranger') ? { arranger: creator('arranger') } : {}),
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
     ...(largeTime ? { timeDisplay: 'large' } : {}),
+    ...(Object.keys(lineWidths).length ? { lineWidths } : {}),
     measures,
     voices,
     staffGroups: readStaffGroups(partList, voiceIdsByPart, info),

@@ -14,10 +14,13 @@ import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
-const STEM = 2.4;
-const STAFF_LINE = 2.6;
-const THIN = 3.2;
-const THICK = 10;
+/** Weights of lines in staff spaces, as Finale's scores have them; `song.lineWidths` may set its own. */
+const LINE_WIDTHS = {
+  staff: 0.146, stem: 0.146, barline: 0.146, ledger: 0.146, wedge: 0.146, heavyBarline: 0.5,
+};
+const HAIRLINE = 0.6; // the finest line on screen, in device pixels
+const LINE_MAX = 0.25; // but in a tiny score no thicker than this, in staff spaces, or a staff turns black
+const DASH = 0.75 * SP; // of a dashed barline, and the gap after it
 const BEAM = 10;
 const BEAM_GAP = 5;
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
@@ -65,7 +68,12 @@ export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
+const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${r1(w)}"${extra}/>`;
+/** Dashes for a line of this length, fitted so that it begins and ends with a whole one. */
+const dashes = (length) => {
+  const n = Math.max(1, Math.round(length / DASH / 2 + 0.5));
+  return ` stroke-dasharray="${r1(length / (2 * n - 1))}"`;
+};
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
 
 /** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below. */
@@ -153,6 +161,7 @@ export class SystemDrawer {
     });
     this.x1 = x;
     this.endX = x + courtesy;
+    this.shrink = Math.min(1, systemWidth / this.endX); // a line that does not fit is drawn smaller
     this.start = this.bars[0].bar.start;
     const lastBar = this.bars[this.bars.length - 1].bar;
     this.end = lastBar.start + lastBar.beats;
@@ -165,15 +174,30 @@ export class SystemDrawer {
     return signatureWidth(size.keyW, size.timeW);
   }
 
+  /**
+   * Weights of the lines on a staff drawn at size `k`. Where the finest would
+   * be too thin for the screen, all the thin ones are raised by the same factor.
+   */
+  penAt(k) {
+    const { heavyBarline, ...thin } = { ...LINE_WIDTHS, ...this.model.song.lineWidths };
+    const least = Math.min(LINE_MAX, HAIRLINE / (this.score.pixels * this.shrink * k * SP));
+    const raise = Math.max(1, least / Math.min(...Object.values(thin)));
+    const pen = { heavyBarline: heavyBarline * SP };
+    for (const [name, w] of Object.entries(thin)) pen[name] = r1(w * raise * SP);
+    pen.graceStem = Math.max(least * SP, pen.stem * GRACE);
+    pen.graceLedger = Math.max(least * SP, pen.ledger * GRACE);
+    return pen;
+  }
+
   /** Work in one staff's own units: a cue-size staff is drawn full size, then scaled. */
   useStaff(s) {
     const k = s ? s.k : 1;
     if (!this.views) this.views = new Map();
-    if (!this.views.has(1)) this.views.set(1, { x0: this.x0, x1: this.x1, endX: this.endX, preludeW: this.preludeW, bars: this.bars });
+    if (!this.views.has(1)) this.views.set(1, { x0: this.x0, x1: this.x1, endX: this.endX, preludeW: this.preludeW, bars: this.bars, pen: this.penAt(1) });
     if (!this.views.has(k)) {
       const v = this.views.get(1);
       this.views.set(k, {
-        x0: v.x0 / k, x1: v.x1 / k, endX: v.endX / k, preludeW: v.preludeW / k,
+        x0: v.x0 / k, x1: v.x1 / k, endX: v.endX / k, preludeW: v.preludeW / k, pen: this.penAt(k),
         bars: v.bars.map((b) => ({ ...b, x0: b.x0 / k, x1: b.x1 / k, headX: b.headX / k, contentEnd: b.contentEnd / k, colX: b.colX.map((x) => x / k), headW: b.size.head / k })),
       });
     }
@@ -269,7 +293,7 @@ export class SystemDrawer {
       const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
       return ys.map((y) => `M${r1(c.x)} ${y}H${r1(to)}`).join('');
     }).join('');
-    if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${STAFF_LINE}" fill="none"/>`);
+    if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${this.pen.staff}" fill="none"/>`);
     // Prelude: clef, key, time.
     const sb0 = staff.bars[this.first];
     const gap = SIG_GAP / this.k;
@@ -414,7 +438,7 @@ export class SystemDrawer {
       e.tieBelow = false;
       const parts = [];
       this.drawHeads(s, parts, e, x);
-      e.stemX = e.stemDown ? x + STEM / 2 : x + HEAD_W * e.scale - STEM / 2 - 0.6;
+      e.stemX = e.stemDown ? x + this.pen.stem / 2 : x + HEAD_W * e.scale - this.pen.stem / 2 - 0.6;
       if (e.heads.some((h) => h.shape === 'half') && !e.stemDown) e.stemX -= 0.6;
       if (!e.beam) this.drawStem(s, parts, e);
       this.drawGraces(s, parts, e, b);
@@ -457,7 +481,7 @@ export class SystemDrawer {
     if (late) [x, y] = this.clearRest(sb, e, x, y, box(g));
     e.x = x;
     out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
-    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
+    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, this.pen.ledger));
     const bx = box(g);
     s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
     for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * 11, y + (g === 'rest-whole' ? 10 : -10)));
@@ -531,7 +555,7 @@ export class SystemDrawer {
     for (const [key, [a, b]] of ledger) {
       const [si, p] = key.split('|');
       if (si === '-') s.ledgers.push({ x0: a - 7 * sc, x1: b + 7 * sc, y: yOf(Number(p)) });
-      const mark = line(a - 7 * sc, yOf(Number(p)), b + 7 * sc, yOf(Number(p)), THIN);
+      const mark = line(a - 7 * sc, yOf(Number(p)), b + 7 * sc, yOf(Number(p)), this.pen.ledger);
       if (si === '-') parts.push(mark); else this.onStaff(Number(si), mark, a, b, yOf(Number(p)), yOf(Number(p)));
     }
     if (e.dots) {
@@ -591,11 +615,11 @@ export class SystemDrawer {
     let y1 = this.stemEnd(e);
     const strokes = typeof e.el.tremolo === 'number' ? e.el.tremolo : 0;
     if (strokes) y1 += (e.stemDown ? 1 : -1) * Math.max(0, strokes - 1) * 6;
-    const svg = line(e.stemX, y0, e.stemX, y1, STEM, ' class="note-stem"');
+    const svg = line(e.stemX, y0, e.stemX, y1, this.pen.stem, ' class="note-stem"');
     e.stemTip = y1;
     let flag = '';
     if (e.value.flags) {
-      flag = this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - STEM / 2, y1, e.scale, ' class="flag"');
+      flag = this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - this.pen.stem / 2, y1, e.scale, ' class="flag"');
     }
     const trem = strokes ? this.tremolo(e, strokes, y1) : '';
     if (e.crossStaff && e.heads.every((h) => h.note.staff !== e.staff)) {
@@ -607,7 +631,7 @@ export class SystemDrawer {
         const abs = e.heads.map((h) => this.staves[h.note.staff.index].y + h.y);
         const own = this.staves[e.staff.index].y;
         const far = e.stemDown ? Math.max(...abs) + 3.5 * SP : Math.min(...abs) - 3.5 * SP;
-        this.overlay.push(line(e.stemX, e.stemDown ? Math.min(...abs) : Math.max(...abs), e.stemX, far, STEM));
+        this.overlay.push(line(e.stemX, e.stemDown ? Math.min(...abs) : Math.max(...abs), e.stemX, far, this.pen.stem));
         e.stemTip = far - own;
       });
       return;
@@ -644,6 +668,7 @@ export class SystemDrawer {
       const beamed = list.length > 1;
       const along = (i) => (list[i].absX - list[0].absX) / (list[list.length - 1].absX - list[0].absX);
       const dir = list[0].stemDown ? 1 : -1;
+      const half = this.pen.graceStem / 2;
       const tips = list.map((g) => {
         const ys = g.heads.map((h) => h.y);
         return dir > 0 ? Math.max(...ys) + 46 : Math.min(...ys) - 46;
@@ -671,19 +696,19 @@ export class SystemDrawer {
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
           s.sky.add(gx + h.dx, gx + h.dx + h.w, h.y - 7, h.y + 7);
         }
-        for (const [k, [l, r]] of led) parts.push(line(l - 4, yOf(Number(k.split('|')[1])), r + 4, yOf(Number(k.split('|')[1])), 2.4));
+        for (const [k, [l, r]] of led) parts.push(line(l - 4, yOf(Number(k.split('|')[1])), r + 4, yOf(Number(k.split('|')[1])), this.pen.graceLedger));
         g.top = Math.min(...g.heads.map((h) => h.y)) - 7;
         g.bottom = Math.max(...g.heads.map((h) => h.y)) + 7;
         if (!g.value.stem) return;
-        const sx = dir > 0 ? gx + 0.8 : gx + HEAD_W * GRACE - 1.2;
+        const sx = dir > 0 ? gx + half : gx + HEAD_W * GRACE - half - 0.35;
         const tip = beamed ? a + (z - a) * along(i) : tips[i];
         g.stemX = sx;
         g.tip = tip;
         if (g.src.stem === 'none') return;
-        parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, 1.7));
+        parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, this.pen.graceStem));
         s.sky.add(sx - 1, sx + (!beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
-          parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - 0.8, tip, GRACE));
+          parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - half, tip, GRACE));
           if (g.type === 'acciaccatura') parts.push(line(sx - 9, tip - dir * 12, sx + 14, tip - dir * 30, 1.8));
         }
       });
@@ -691,8 +716,8 @@ export class SystemDrawer {
         const n = Math.min(...list.map((g) => g.value.flags));
         for (let k = 0; k < n; k += 1) {
           const o = -dir * k * 9;
-          const xa = list[0].stemX - 0.8;
-          const xz = list[list.length - 1].stemX + 0.8;
+          const xa = list[0].stemX - half;
+          const xz = list[list.length - 1].stemX + half;
           parts.push(`<path class="beam" d="M${r1(xa)} ${r1(a + o)}L${r1(xz)} ${r1(z + o)}v${-dir * 6}L${r1(xa)} ${r1(a + o - dir * 6)}Z"/>`);
         }
         if (list[0].type === 'acciaccatura') parts.push(line(list[0].stemX - 9, a - dir * 16, list[0].stemX + 14, a + dir * 5, 1.8));
@@ -799,7 +824,7 @@ export class SystemDrawer {
     const svg = [];
     notes.forEach((e, i) => {
       const tip = yAt(xs[i]);
-      if (e.el.stem !== 'none') svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, STEM, ' class="note-stem"'));
+      if (e.el.stem !== 'none') svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, this.pen.stem, ' class="note-stem"'));
       e.stemTip = tip;
       if (typeof e.el.tremolo === 'number') svg.push(this.tremoloAt(e, tip, dir));
     });
@@ -816,6 +841,7 @@ export class SystemDrawer {
     const n = notes.length;
     const th = BEAM * small;
     const pitch = (BEAM + BEAM_GAP) * small;
+    const half = this.pen.stem / 2;
     const stroke = (xa, xb, level) => {
       const o = -dir * level * pitch;
       strokes.push({ dir, xa, xb, edge: (x) => yAt(x) + o - dir * th }); // the side toward the notes
@@ -829,13 +855,13 @@ export class SystemDrawer {
         if (notes[i].value.flags <= level) { i += 1; continue; } // eslint-disable-line no-continue
         let j = i;
         while (j + 1 < n && notes[j + 1].value.flags > level && !(level >= 1 && this.beamSplits(notes[j], notes[j + 1], level))) j += 1;
-        if (j > i) svg += stroke(xs[i] - STEM / 2, xs[j] + STEM / 2, level);
+        if (j > i) svg += stroke(xs[i] - half, xs[j] + half, level);
         else {
           // A lone short note: a stub toward the note it shares a beat with.
           const back = i === n - 1 || (i > 0 && notes[i - 1].dots > 0) || (i > 0 && notes[i].at - notes[i - 1].at > notes[i].dur + EPS && Math.floor(notes[i - 1].beat + EPS) === Math.floor(notes[i].beat + EPS));
           const room = back ? xs[i] - xs[i - 1] : xs[i + 1] - xs[i];
-          const len = Math.min(22 * small, room * 0.5);
-          svg += back ? stroke(xs[i] - len, xs[i] + STEM / 2, level) : stroke(xs[i] - STEM / 2, xs[i] + len, level);
+          const len = Math.min(23 * small, room * 0.5); // the stem included, whatever its weight
+          svg += back ? stroke(xs[i] + half - len, xs[i] + half, level) : stroke(xs[i] - half, xs[i] - half + len, level);
         }
         i = j + 1;
       }
@@ -910,7 +936,7 @@ export class SystemDrawer {
     const { xs, yAt, stems } = this.crossBeamShape(c, this.staves[c.upper].y, this.staves[c.lower].y);
     stems.forEach(([x, y0, y1], i) => {
       const e = c.notes[i];
-      if (e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, STEM));
+      if (e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, this.pen.stem));
       e.stemTip = y1 - (c.hang.includes(e) ? 0 : BEAM) - this.staves[e.notes[0].staff.index].y;
     });
     this.overlay.push(this.beamStrokes(c.notes, xs, yAt, 1));
@@ -1163,7 +1189,7 @@ export class SystemDrawer {
     const h = SP * Math.max(0.75, Math.min(0.75 + (len - 7) * 0.15, 1.5 + (len - 12) * 0.045, 2.08));
     const lines = staff.lines === 5 ? [0, 20, 40, 60, 80] : staff.lines === 1 ? [40] : [];
     const top = ya + d * 0.75 * h;
-    const [clear, thick] = [STAFF_LINE / 2 + 3, 0.75 * TIE_THICK];
+    const [clear, thick] = [this.pen.staff / 2 + 3, 0.75 * TIE_THICK];
     // How far the band of ink at the top is from standing free, inward or outward.
     for (const y of lines) {
       const past = d * (top - y);
@@ -2177,7 +2203,7 @@ export class SystemDrawer {
     const { mid } = it;
     if (it.hairpin) {
       const [a, z] = hairpinEnds(it);
-      s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
+      s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="${this.pen.wedge}"/>`);
       s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
       return;
     }
@@ -2599,24 +2625,27 @@ export class SystemDrawer {
     this.bottom = bottom;
   }
 
+  /** `x` is the right edge; two lines keep the same white between them whatever their weights. */
   barline(x, kind, y0, y1) {
-    const v = (dx, w, extra = '') => line(x + dx, y0, x + dx, y1, w, extra);
+    const { barline: thin, heavyBarline: thick } = this.pen;
+    const v = (right, w, extra = '') => line(x - right - w / 2, y0, x - right - w / 2, y1, w, extra);
     switch (kind) {
       case 'none': return '';
-      case 'double': return v(-THIN / 2 - 8, THIN) + v(-THIN / 2, THIN);
-      case 'final': return v(-THICK - 9.6, THIN) + v(-THICK / 2, THICK);
-      case 'heavyLight': return v(-THICK / 2 - 11, THICK) + v(-THIN / 2, THIN);
-      case 'heavyHeavy': return v(-THICK / 2 - 15, THICK) + v(-THICK / 2, THICK);
-      case 'heavy': return v(-THICK / 2, THICK);
-      case 'dashed': return v(-THIN / 2, THIN, ' stroke-dasharray="10 6"');
-      case 'dotted': return v(-THIN / 2, THIN, ' stroke-dasharray="3 6"');
-      case 'tick': return line(x, y0 - 10, x, y0 + 10, THIN);
-      default: return v(-THIN / 2, THIN);
+      case 'double': return v(thin + 4.8, thin) + v(0, thin);
+      case 'final': return v(thick + 8, thin) + v(0, thick);
+      case 'heavyLight': return v(thin + 7.8, thick) + v(0, thin);
+      case 'heavyHeavy': return v(thick + 5, thick) + v(0, thick);
+      case 'heavy': return v(0, thick);
+      case 'dashed': return v(0, thin, dashes(y1 - y0));
+      case 'dotted': return v(0, thin, ' stroke-dasharray="3 6"');
+      case 'tick': return line(x, y0 - 10, x, y0 + 10, thin);
+      default: return v(0, thin);
     }
   }
 
   drawBarlines() {
     const out = [];
+    const { barline: thin, heavyBarline: thick } = this.pen;
     const staves = this.shown();
     const n = staves.length;
     // A single line has a barline of two spaces about it; so has a short barline.
@@ -2633,7 +2662,7 @@ export class SystemDrawer {
     }
     const runs = [];
     for (let i = 0; i < n; i += 1) { const a = i; while (joined[i]) i += 1; runs.push([a, i]); }
-    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0], single(staves[0], this))[0], this.x0 + THIN / 2, span(staves[n - 1], single(staves[n - 1], this))[1], THIN, ' class="system-barline"'));
+    if (n > 1) out.push(line(this.x0 + thin / 2, span(staves[0], single(staves[0], this))[0], this.x0 + thin / 2, span(staves[n - 1], single(staves[n - 1], this))[1], thin, ' class="system-barline"'));
     for (const b of this.bars) {
       const next = this.model.bars[b.bi + 1];
       let kind = b.bar.barline || (b.bi === this.model.bars.length - 1 ? 'final' : 'single');
@@ -2657,8 +2686,9 @@ export class SystemDrawer {
         if (b.bar.repeatStart) {
           const y0 = right(a)[0];
           const y1 = right(z)[1];
-          const x = b.bi === this.first ? b.x0 - 34 : b.x0;
-          out.push(line(x + THICK / 2 - THIN, y0, x + THICK / 2 - THIN, y1, THICK), line(x + 16, y0, x + 16, y1, THIN));
+          const left = (b.bi === this.first ? b.x0 - 34 : b.x0) - thin;
+          const light = left + thick + 7.6 + thin / 2;
+          out.push(line(left + thick / 2, y0, left + thick / 2, y1, thick), line(light, y0, light, y1, thin));
         }
       }
       for (const s of staves) {

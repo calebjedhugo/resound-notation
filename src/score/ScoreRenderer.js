@@ -34,6 +34,8 @@ export class ScoreRenderer {
    * @param {number} [options.staffGap=120] - least space between the staves of two
    *   players, in units of 1/20 staff space; marks between them may open it farther
    * @param {number} [options.braceGap=88] - the same between the staves of one instrument
+   * @param {number} [options.pixelRatio] - device pixels to a CSS px, the window's by
+   *   default (1 without a window): no line gets thinner than the screen can show
    * @param {boolean} [options.measureNumbers=true]
    * @param {boolean} [options.title=true] - print title and composer
    */
@@ -469,6 +471,7 @@ export class ScoreRenderer {
   layoutAt(units, k) {
     const width = Math.max(300, units);
     this.used = new Set();
+    this.pixels = k * (this.options.pixelRatio || globalThis.devicePixelRatio || 1);
     const usable = width - 4;
     const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i) => usable - this.preludeWidth(i) - this.nameWidth(i === 0));
     let y = 0;
