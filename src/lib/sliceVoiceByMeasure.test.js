@@ -152,6 +152,13 @@ describe('MARKER_KEYS / isMarker', () => {
       'rehearsal',
       'dynamic',
       'hairpin',
+      'clef',
+      'keySignature',
+      'text',
+      'ottava',
+      'line',
+      'pedal',
+      'staffLines',
     ]);
   });
 

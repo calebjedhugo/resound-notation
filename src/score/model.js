@@ -187,6 +187,7 @@ export function buildModel(input) {
   for (const s of staves) if (!s.clef) s.clef = inferClef(s.voices[0].notes);
 
   const bars = buildBars(song, voices);
+  if (song.timeDisplay === 'large') bars.forEach((b) => { b.timeScale = 2; });
   const barAt = (at) => {
     let lo = 0;
     let hi = bars.length - 1;
@@ -275,7 +276,7 @@ export function buildModel(input) {
         ev.entry = entry;
         entry.notes = pitched.map((n) => {
           const target = n.staffShift && staves[staff.index + n.staffShift] ? staves[staff.index + n.staffShift] : staff;
-          const note = { src: n, staff: target, head: n.notehead, tie: n.tie, hidden: Boolean(n.hidden) };
+          const note = { src: n, staff: target, head: n.notehead || (n.position !== undefined ? 'x' : undefined), tie: n.tie, hidden: Boolean(n.hidden) };
           if (n.position !== undefined) note.pos = n.position - 5;
           else {
             const p = parsePitchName(n.pitch || n.unpitched);
@@ -358,8 +359,21 @@ function beamVoice(voice, bars) {
     if (!time) return;
     const inBar = entries.filter((e) => e.bar === bi);
     const plain = inBar.filter((e) => !e.tuplets.length);
-    const groups = computeBeamGroups(plain.map((e) => (e.value.stem ? e.ev.el : { ...e.ev.lead, length: '1/1' })), time, {});
-    if (plain.length === inBar.length) groups.forEach((g) => add(g.map((i) => plain[i])));
+    if (plain.length === inBar.length && plain.every((e) => e.value.flags <= 3)) {
+      // Whole notes and longer count as rests here; `position` notes need a pitch.
+      const groups = computeBeamGroups(plain.map((e) => (e.value.stem ? { ...e.ev.lead, pitch: e.rest ? undefined : 'C5' } : { ...e.ev.lead, length: '1/1' })), time, {});
+      groups.forEach((g) => add(g.map((i) => plain[i])));
+    } else {
+      // Beside tuplets, or shorter than a 32nd: beam within each beat.
+      const beat = time[1] >= 8 && time[0] % 3 === 0 ? 12 / time[1] : 4 / time[1];
+      let run = [];
+      for (const e of inBar) {
+        const joins = !e.tuplets.length && !e.rest && e.value.flags > 0;
+        if (run.length && (!joins || Math.floor(e.beat / beat + EPS) !== Math.floor(run[0].beat / beat + EPS))) { add(run); run = []; }
+        if (joins) run.push(e);
+      }
+      add(run);
+    }
     // Tuplets beam within themselves.
     for (const t of new Set(inBar.flatMap((e) => e.tuplets.filter((x) => x.depth === e.tuplets.length - 1)))) {
       let run = [];

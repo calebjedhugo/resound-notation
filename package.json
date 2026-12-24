@@ -17,6 +17,16 @@
       "import": "./dist/NotationRenderer.js",
       "default": "./dist/NotationRenderer.js"
     },
+    "./ScoreRenderer": {
+      "types": "./dist/score/ScoreRenderer.d.ts",
+      "import": "./dist/score/ScoreRenderer.js",
+      "default": "./dist/score/ScoreRenderer.js"
+    },
+    "./importMusicXml": {
+      "types": "./dist/musicxml/importMusicXml.d.ts",
+      "import": "./dist/musicxml/importMusicXml.js",
+      "default": "./dist/musicxml/importMusicXml.js"
+    },
     "./components/*": {
       "types": "./dist/components/*.d.ts",
       "import": "./dist/components/*.js",

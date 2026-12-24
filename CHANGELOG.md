@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`ScoreRenderer`** (`resound-notation/ScoreRenderer`): full scores for any number of staves, reflowed to the container's width. Mid-piece clef and key changes, cross-staff beams, cue-size staves, nested tuplets and staff groups, slurs and ties across line breaks, tremolos, trills, glissandi, pedal, multi-measure rests, hidden empty staves. Existing songs work in it too, except voices with different meters.
+- **`importMusicXml`** (`resound-notation/importMusicXml`): MusicXML to the song format, with a report of anything it could not represent.
+- The song format gains the fields in `SPEC-score-format.md`. `MARKER_KEYS` gains `clef`, `keySignature`, `text`, `ottava`, `line`, `pedal`, `staffLines`; `NotationRenderer` skips them.
+
 - Slurs clear the notes they span (Gould, Behind Bars): side from the actual stem directions (mixed = above), endpoints at the stem end/beam when a stem points toward the slur and outside articulations, and the arc rises (or, past a cap, the whole slur moves out) until every interior head, stem, beam and articulation is cleared.
 - `minStaffGap` constructor option: floor between the staves of one system (default 80, unchanged).
 - Tempo marks accept `beat: '3/8'` (dotted quarter).

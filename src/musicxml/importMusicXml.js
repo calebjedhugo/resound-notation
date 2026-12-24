@@ -10,6 +10,8 @@ import {
   parseXml, child, childrenOf, childText,
 } from './xml.js';
 
+let pointsPerSpace = 4.96; // of the file being read
+
 const LENGTHS = {
   long: '4/1', breve: '2/1', whole: '1/1', half: '1/2', quarter: '1/4', eighth: '1/8',
   '16th': '1/16', '32nd': '1/32', '64th': '1/64', '128th': '1/128',
@@ -259,7 +261,8 @@ function readDirection(el, report, where) {
   const playTempo = sound && sound.attrs.tempo ? { playTempo: Number(sound.attrs.tempo) } : {};
   let runs = null;
   const flushText = () => {
-    if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
+    if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base });
+    else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
     runs = null;
   };
   for (const dt of childrenOf(el, 'direction-type')) {
@@ -274,7 +277,7 @@ function readDirection(el, report, where) {
         const run = d.name === 'symbol' ? { glyph: d.text.trim() } : { text: d.text };
         if (d.attrs['font-style'] === 'italic') run.italic = true;
         if (d.attrs['font-weight'] === 'bold') run.bold = true;
-        if (d.attrs['font-size']) run.size = Number(d.attrs['font-size']);
+        if (d.attrs['font-size']) run.size = Math.round((Number(d.attrs['font-size']) / pointsPerSpace) * 100) / 100;
         if (d.attrs.enclosure && d.attrs.enclosure !== 'none') run.enclosure = d.attrs.enclosure;
         (runs = runs || []).push(run);
         continue;
@@ -366,8 +369,9 @@ function readPart(partEl, partId, report, grid) {
               const total = beats.join('+').split('+').reduce((s, b) => s + num(b), 0);
               g.time = [total, types[0]];
               if (beats.join('+').includes('+')) g.timeText = beats.join('+');
-              if (a.attrs['print-object'] === 'no') g.timeHidden = true;
-              else delete g.timeHidden;
+              // Hidden only when no part prints it. Finale scores with one big
+              // signature per family print it on an empty staff without lines.
+              if (a.attrs['print-object'] !== 'no') g.timeShown = true;
               if (a.attrs.symbol === 'common' || a.attrs.symbol === 'cut') g.timeSymbol = a.attrs.symbol;
             }
           } else if (a.name === 'transpose') {
@@ -400,7 +404,8 @@ function readPart(partEl, partId, report, grid) {
         if (repeat) {
           if (repeat.attrs.direction === 'forward') g.repeatStart = true;
           else { g.repeatEnd = true; if (repeat.attrs.times) g.times = num(repeat.attrs.times); }
-        } else if (style && !left) g.barline = BAR_STYLES[style] || 'single';
+        } else if (style === 'none' && !left) g.noBarline = (g.noBarline || 0) + 1;
+        else if (style && !left) g.barline = BAR_STYLES[style] || 'single';
         else if (style && left && BAR_STYLES[style] !== 'single') g.barlineLeft = BAR_STYLES[style];
         const ending = child(el, 'ending');
         if (ending) (g.endings = g.endings || []).push({ number: ending.attrs.number, type: ending.attrs.type, ...(ending.text.trim() ? { text: ending.text.trim() } : {}) });
@@ -577,6 +582,9 @@ function readStaffGroups(list, voiceIdsByPart, namesByPart) {
  */
 export function importMusicXml(xml) {
   const root = parseXml(xml);
+  const scaling = child(root, 'defaults') && child(child(root, 'defaults'), 'scaling');
+  // Text sizes are points in the file and staff spaces in a song.
+  pointsPerSpace = scaling ? ((num(childText(scaling, 'millimeters'), 7) * 10) / num(childText(scaling, 'tenths'), 40)) * (72 / 25.4) : 4.96;
   if (root.name !== 'score-partwise') throw new Error(`Expected <score-partwise>, found <${root.name}>.`);
   const report = new Report();
   const grid = [];
@@ -605,7 +613,9 @@ export function importMusicXml(xml) {
   let time = null;
   const measures = grid.map((g) => {
     if (g.time) time = g.time;
-    const { contentBeats, ...rest } = g;
+    const { contentBeats, timeShown, noBarline, ...rest } = g;
+    if (noBarline >= parts.length) rest.barline = 'none';
+    if (rest.time && !timeShown) rest.timeHidden = true;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
     return { beats, ...rest };
@@ -613,9 +623,17 @@ export function importMusicXml(xml) {
 
   const voices = [];
   const voiceIdsByPart = new Map();
+  let largeTime = false;
   for (const part of parts) {
     const ids = [];
     voiceIdsByPart.set(part.id, ids);
+    const first = part.measures[0] || {};
+    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => !n.pitch && !n.unpitched))));
+    if (silent && part.staffCount === 1 && (first.staffLines || []).some((l) => l.lines === 0)) {
+      if ((first.staffSizes || []).some((z) => z.size > 1.2)) largeTime = true;
+      report.add('empty spacer staff left out', first.where);
+      continue;
+    }
     const meta = info.get(part.id) || {};
     meta.staffCount = part.staffCount;
     for (let staff = 1; staff <= part.staffCount; staff += 1) {
@@ -727,6 +745,7 @@ export function importMusicXml(xml) {
     ...(creator('composer') ? { composer: creator('composer') } : {}),
     ...(creator('arranger') ? { arranger: creator('arranger') } : {}),
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
+    ...(largeTime ? { timeDisplay: 'large' } : {}),
     measures,
     voices,
     staffGroups: readStaffGroups(partList, voiceIdsByPart, info),

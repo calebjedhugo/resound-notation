@@ -1,0 +1,49 @@
+# Score format
+
+The song format shared by resound-notation, resound-sound and resound-harmony, extended for full scores. Every older song is still valid (see `dev/SCHEMA.md`); everything here is optional.
+
+- `ScoreRenderer` draws all of it.
+- `NotationRenderer` skips the new markers and ignores the new fields.
+- `importMusicXml(xml)` returns `{ song, report }`; `report.gaps` lists what the file has that the format does not.
+
+## Song
+
+| Field | Meaning |
+| --- | --- |
+| `title`, `subtitle`, `composer`, `arranger` | printed above the first system |
+| `measures[]` | the bar grid, when bars are not all one length |
+| `voices[]` | as before, plus the fields below |
+| `staffGroups[]` | `{ type: 'brace' \| 'bracket' \| 'square' \| 'none', barlines, voiceIds, name?, abbreviation? }`, nestable |
+| `timeDisplay: 'large'` | one double-size meter per bracketed family |
+
+`measures[i]`: `{ beats, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative.
+
+Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`. Pitches are written pitches.
+
+## Notes
+
+| Field | Meaning |
+| --- | --- |
+| `length` | any fraction, `'4/1'` to `'1/2048'` |
+| `beats` | sounding length in quarters, when it differs from what is written |
+| `fullMeasure`, `hidden`, `cue` | whole-bar rest, invisible, small note |
+| `staffShift` | staves down (+) or up (-) from the voice's own; every chord member carries its own |
+| `beam` | `'start' \| 'continue' \| 'end'`; `beamBreak: n` keeps n - 1 beams |
+| `slurs` | `{ id, type: 'start' \| 'stop', dashed? }` or an array |
+| `tie`, `letRing`, `gliss { id, type, line }` | per notehead |
+| `accidental` | `'show' \| 'courtesy' \| 'parenthesized'` |
+| `articulation` | also `breath`, `caesura`, `portato`, `upBow`, `downBow`, `snapPizzicato`, `harmonic`, `open`, `stopped` |
+| `tremolo` | stroke count, or `{ strokes, type }` between two notes |
+| `ornament`, `ornamentAccidental`, `trillLine`, `arpeggio` | |
+| `grace`, `graceAfter` | arrays of `{ pitch, length, type, chord?, slurs? }` |
+| `notehead`, `stem`, `dynamics`, `lyric` | |
+
+Tuplets nest: `{ tuplet: [3, 2], notes, bracket?, number?, show? }`.
+
+## Markers
+
+Take no time; sit in `notes[]` before the note they belong to. `offset` moves one by quarter notes.
+
+`{ clef }`, `{ keySignature }`, `{ staffLines }`, `{ dynamic }`, `{ hairpin, start | stop, id }`, `{ text: [{ text, italic?, bold?, size? }] }` (size in staff spaces), `{ tempo: { beat, dotted?, bpm } | { beat, equals } }`, `{ rehearsal }`, `{ ottava: '8va' | '8vb' | 'stop', id }`, `{ line: 'start' | 'stop', id, dash }`, `{ pedal: 'start' | 'stop' }`, `{ navigation }`.
+
+`placement: 'above' | 'below'` picks the side. `system: true` prints once, above the top staff.

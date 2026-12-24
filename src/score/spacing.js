@@ -199,6 +199,7 @@ export function timeText(bar) {
 }
 export function timeWidth(bar) {
   if (!bar.time || bar.timeHidden) return 0;
+  if (bar.timeScale) return bar.timeScale * timeWidth({ ...bar, timeScale: 0 });
   if (bar.timeSymbol) return width('timeSigCommon');
   const w = (digits) => digits.reduce((s, d) => s + (d === '+' ? 18 : width(`time-${d}`) + 2), 0);
   return Math.max(w(timeText(bar)), w(String(bar.time[1]).split('')));
@@ -336,7 +337,8 @@ export function solveStretch(bars, target) {
 /** Break bars into systems: least total squared deviation from ideal. */
 export function breakSystems(sizes, available) {
   const n = sizes.length;
-  const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? (sizes[i].timeW ? 0 : 0) : sizes[i].head);
+  const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? 0 : sizes[i].head);
+  const courtesy = (i) => (sizes[i] ? (sizes[i].keyW ? sizes[i].keyW + 10 : 0) + (sizes[i].timeW ? sizes[i].timeW + 18 : 0) : 0);
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
   cost[0] = 0;
@@ -349,9 +351,10 @@ export function breakSystems(sizes, available) {
       ideal += sizes[j].idealSum;
       min += sizes[j].minSum;
       fix += fixed(j, j === i);
-      const room = available(i) - fix;
+      const room = available(i) - fix - courtesy(j + 1);
       const fits = room >= min && room >= ideal * 0.72;
-      if (!fits && j > i) break;
+      // The next bar may need no courtesy signature, so look a little further.
+      if (!fits && j > i) { if (room + courtesy(j + 1) < min) break; continue; } // eslint-disable-line no-continue
       const last = j === n - 1;
       const r = room / ideal;
       let bad = r >= 1 ? (last ? 0.02 * (r - 1) : (r - 1) ** 2) : 4 * (1 - r) ** 2;

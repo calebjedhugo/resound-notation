@@ -23,12 +23,16 @@ export class ScoreRenderer {
    * @param {number} [options.width] - fixed width in CSS px
    * @param {number} [options.scale=1] - 1 is a 7 mm staff
    * @param {boolean} [options.multiMeasureRests=false] - gather empty bars (parts)
+   * @param {boolean} [options.hideEmptyStaves=false] - after the first system,
+   *   print only the staves that play
+   * @param {number} [options.minScale=0.75] - how far one too-wide bar may shrink the
+   *   whole score; past that only its own line shrinks
    * @param {boolean} [options.measureNumbers=true]
    * @param {boolean} [options.title=true] - print title and composer
    */
   constructor(options = {}) {
     this.options = {
-      scale: 1, measureNumbers: true, title: true, multiMeasureRests: false, staffGap: 76, braceGap: 88, systemGap: 90, ...options,
+      scale: 1, measureNumbers: true, title: true, multiMeasureRests: false, hideEmptyStaves: false, minScale: 0.75, staffGap: 90, braceGap: 88, systemGap: 90, ...options,
     };
     this.container = options.container || null;
   }
@@ -37,6 +41,7 @@ export class ScoreRenderer {
     this.song = song;
     this.model = buildModel(song);
     if (this.options.multiMeasureRests) gatherRests(this.model);
+    this.needed = undefined;
     this.common = commonValue(this.model);
     this.sizes = this.model.bars.map((_, i) => measureBar(this.model, i, this.common));
     this.collectSpanners();
@@ -66,13 +71,13 @@ export class ScoreRenderer {
 
   preludeWidth(bi) {
     const time = this.showsTime(bi) ? timeWidth(this.model.bars[bi]) + 16 : 0;
-    return this.clefColumn(bi) + this.keyColumn(bi) + time + (this.model.bars[bi].repeatStart ? 30 : 0);
+    return this.clefColumn(bi) + this.keyColumn(bi) + time + (this.model.bars[bi].repeatStart ? 40 : 0);
   }
 
   nameWidth(first) {
     const field = first ? 'name' : 'abbreviation';
     const names = [...this.model.staves, ...this.model.groups].map((s) => s[field]).filter(Boolean);
-    return this.bracketWidth + (names.length ? Math.max(...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, 32))) + 12 : 0);
+    return this.bracketWidth + (names.length ? 1.04 * Math.max(...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, 32) * 1.05)) + 12 : 0);
   }
 
   // ---- spanners ------------------------------------------------------------
@@ -222,26 +227,41 @@ export class ScoreRenderer {
    */
   layout(cssWidth) {
     const k = this.options.scale * BASE_SCALE;
-    const width = Math.max(300, cssWidth / k);
+    // A bar wider than the window makes the whole score a little smaller; past
+    // that, only the line that holds it shrinks (see layoutAt).
+    if (this.needed === undefined) {
+      this.needed = Math.max(...this.sizes.map((s, i) => {
+        const next = this.sizes[i + 1];
+        const courtesy = next ? (next.keyW ? next.keyW + 10 : 0) + (next.timeW ? next.timeW + 18 : 0) : 0;
+        return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy;
+      })) + 8;
+    }
+    const fit = Math.min(k, Math.max(this.options.minScale * k, cssWidth / this.needed));
+    return this.layoutAt(cssWidth / fit, fit);
+  }
+
+  layoutAt(units, k) {
+    const width = Math.max(300, units);
     this.used = new Set();
     const usable = width - 4;
     const systems = breakSystems(this.sizes, (i) => usable - this.preludeWidth(i) - this.nameWidth(i === 0));
     let y = 0;
-    let right = width;
+    const right = width;
     const parts = [];
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
     const placed = systems.map((range) => {
       const sys = new SystemDrawer(this, range, this.options).draw(usable);
-      const top = y - sys.top + 6;
-      parts.push(`<g class="system" data-start-measure="${sys.firstBar}" data-end-measure="${sys.lastBar}" transform="translate(2 ${Math.round(top)})">${sys.svg}</g>`);
-      y = top + sys.bottom + this.options.systemGap;
-      right = Math.max(right, sys.right + 4);
-      return { ...sys, svg: undefined, y: top };
+      const ratio = (width - 4) / sys.right;
+      const q = ratio > 0.999 ? 1 : ratio;
+      const top = y - sys.top * q + 6;
+      parts.push(`<g class="system" data-start-measure="${sys.firstBar}" data-end-measure="${sys.lastBar}" transform="translate(2 ${Math.round(top)})${q < 1 ? ` scale(${q.toFixed(4)})` : ''}">${sys.svg}</g>`);
+      y = top + sys.bottom * q + this.options.systemGap;
+      return { ...sys, svg: undefined, y: top, scale: q, top: sys.top * q, bottom: sys.bottom * q };
     });
     const height = Math.ceil(y - this.options.systemGap + 12);
     const defs = [...this.used].map((n) => `<path id="rs-${n}" transform="scale(${FU} ${-FU})" d="${GLYPHS[n].d}"${GLYPHS[n].fillRule ? ` fill-rule="${GLYPHS[n].fillRule}"` : ''}/>`).join('');
     return {
-      width: right * k, height: height * k, viewBox: `0 0 ${Math.ceil(right)} ${height}`, body: `<defs>${defs}</defs>${parts.join('')}`, systems: placed,
+      k, width: right * k, height: height * k, viewBox: `0 0 ${Math.ceil(right)} ${height}`, body: `<defs>${defs}</defs>${parts.join('')}`, systems: placed,
     };
   }
 
@@ -275,14 +295,23 @@ export class ScoreRenderer {
     if (!container) throw new Error('render() needs a container; use toSvg() without one.');
     const width = this.options.width || container.clientWidth || 900;
     this.shownWidth = width;
+    const began = performance.now();
     container.innerHTML = this.toSvg(null, width);
+    const svg = container.firstElementChild;
+    svg.style.cssText = 'display:block;width:100%;height:auto';
+    this.cost = performance.now() - began;
     if (!this.options.width && !this.observer && typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver(() => {
-        if (this.frame) return;
-        this.frame = requestAnimationFrame(() => {
+        const reflow = () => {
           this.frame = null;
+          this.timer = null;
           if (container.clientWidth && Math.abs(container.clientWidth - this.shownWidth) >= 1) this.render();
-        });
+        };
+        // Small scores reflow on every frame of a drag. A large one scales with
+        // the window meanwhile and reflows as soon as the drag pauses.
+        if (this.cost < 24) { if (!this.frame) this.frame = requestAnimationFrame(reflow); return; }
+        clearTimeout(this.timer);
+        this.timer = setTimeout(reflow, 90);
       });
       this.observer.observe(container);
     }
@@ -292,6 +321,7 @@ export class ScoreRenderer {
   destroy() {
     if (this.observer) this.observer.disconnect();
     if (this.frame) cancelAnimationFrame(this.frame);
+    clearTimeout(this.timer);
     this.observer = null;
     this.frame = null;
     if (this.container) this.container.innerHTML = '';

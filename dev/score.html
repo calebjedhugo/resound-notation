@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Score viewer</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1a1a1a; background: #fff; }
+      header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 16px; background: #f3f3f1; border-bottom: 1px solid #d9d9d4; font-size: 14px; }
+      #score { padding: 0; margin: 16px; }
+      #gaps { margin: 0 16px; font-size: 13px; color: #6b3d00; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <input id="file" type="file" accept=".musicxml,.xml,.json" aria-label="Open a MusicXML or song file" />
+      <label>Size <input id="scale" type="range" min="0.4" max="1.6" step="0.1" value="1" /></label>
+      <label><input id="rests" type="checkbox" /> Gather rests</label>
+      <label><input id="hide" type="checkbox" /> Hide empty staves</label>
+      <span id="info"></span>
+    </header>
+    <p id="gaps"></p>
+    <div id="score"></div>
+    <script type="module">
+      import { ScoreRenderer } from '../src/score/ScoreRenderer.js';
+      import { importMusicXml } from '../src/musicxml/importMusicXml.js';
+
+      const $ = (id) => document.getElementById(id);
+      let song = null;
+      let renderer = null;
+      function show() {
+        if (!song) return;
+        if (renderer) renderer.destroy();
+        renderer = new ScoreRenderer({
+          container: $('score'), scale: Number($('scale').value), multiMeasureRests: $('rests').checked, hideEmptyStaves: $('hide').checked,
+        });
+        renderer.render(song);
+        window.renderer = renderer;
+        $('info').textContent = `${renderer.model.bars.length} bars, ${renderer.model.staves.length} staves, drawn in ${Math.round(renderer.cost)} ms`;
+      }
+      function open(text, name) {
+        if (/\.json$/.test(name)) { song = JSON.parse(text); $('gaps').textContent = ''; } else {
+          const r = importMusicXml(text);
+          song = r.song;
+          $('gaps').textContent = r.report.gaps.map((g) => `${g.feature} (${g.count}, first ${g.first})`).join('; ');
+        }
+        show();
+      }
+      $('file').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) open(await f.text(), f.name); });
+      for (const id of ['scale', 'rests', 'hide']) $(id).addEventListener('change', show);
+      // ?src=scores/piece.musicxml opens a file under dev/ (dev/scores is not in git).
+      const src = new URLSearchParams(window.location.search).get('src');
+      if (src) fetch(src).then((r) => r.text()).then((t) => open(t, src));
+    </script>
+  </body>
+</html>

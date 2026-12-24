@@ -148,6 +148,7 @@ export class SystemDrawer {
     }));
     this.later = [];
     this.crossBeams = [];
+    this.bigTimes = [];
     this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
@@ -169,9 +170,11 @@ export class SystemDrawer {
       this.drawPedals(s);
       this.drawTexts(s);
     });
-    this.useStaff(this.staves[0]);
-    this.drawEndings(this.staves[0]);
-    this.drawSystemMarks(this.staves[0]);
+    this.hideSilent();
+    const top = this.shown()[0];
+    this.useStaff(top);
+    this.drawEndings(top);
+    this.drawSystemMarks(top);
     this.useStaff(null);
     this.placeStaves();
     this.later.forEach((fn) => fn());
@@ -265,6 +268,11 @@ export class SystemDrawer {
 
   drawTime(s, bar, x) {
     if (!bar.time || bar.timeHidden) return;
+    if (bar.timeScale) {
+      // One large signature to each family, drawn once the staves are placed.
+      if (s === this.staves[0]) this.bigTimes.push({ bar, x: x * this.k });
+      return;
+    }
     if (bar.timeSymbol) { s.out.push(this.glyph(bar.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
     const w = timeWidth(bar);
     const row = (digits, y) => {
@@ -336,7 +344,11 @@ export class SystemDrawer {
     e.x = x;
     const g = restGlyph(e.value);
     let y = { 'rest-whole': 20 }[g] || 40;
-    if (e.restPos !== undefined) y = yOf(Math.round(e.restPos / 2) * 2) - (g === 'rest-whole' ? 20 : 0);
+    // Voices that rest together share one rest, in the middle.
+    const alike = sb.entries.filter((o) => o.rest && !o.hidden && !o.fullMeasure && Math.abs(o.at - e.at) < EPS && o.restPos === undefined && Math.abs(o.dur - e.dur) < EPS);
+    const shared = e.restPos === undefined && alike.length > 1 && !sb.entries.some((o) => !o.rest && !o.hidden && o.at < e.at + e.dur - EPS && o.at + o.dur > e.at + EPS);
+    if (shared && alike[0] !== e) return;
+    if (shared) { /* stays centred */ } else if (e.restPos !== undefined) y = yOf(Math.round(e.restPos / 2) * 2) - (g === 'rest-whole' ? 20 : 0);
     else if (sb.polyphonic) {
       y += (e.rank % 2 === 0 ? -1 : 1) * SP;
       // Step clear of the other voice's notes at this beat.
@@ -801,7 +813,17 @@ export class SystemDrawer {
       const placed = ({ e, g }) => (g ? g.absX !== undefined : e.x !== undefined);
       if ((a && !placed(q.from)) || (z && !placed(q.to))) continue; // eslint-disable-line no-continue
       const run = () => {
-        const up = q.up;
+        const { up } = q;
+        // A grace note's slur to its own note is a small hook between the heads.
+        if (q.from.g && !q.from.g.after && q.from.e === q.to.e && !cross) {
+          const { g, e } = q.from;
+          const xa = g.absX + 4;
+          const xz = Math.max(xa + 14, e.x + 2);
+          const [ya, yz] = up ? [g.top - 4, e.top - 4] : [g.bottom + 4, Math.max(...e.heads.map((h) => h.y)) + 13];
+          s.late.push(this.arc(xa, ya, xz, yz, up, 9, 'slur', 3.4));
+          s.sky.add(xa, xz, Math.min(ya, yz), Math.max(ya, yz) + (up ? 0 : 6));
+          return;
+        }
         const A = a ? this.slurAnchor(q.from, up, true) : null;
         const Z = z ? this.slurAnchor(q.to, up, false) : null;
         const off = (end) => (cross ? this.staves[(end.g || !end.e.heads ? end.e.staff : end.e.notes[0].staff).index].y : 0);
@@ -869,7 +891,7 @@ export class SystemDrawer {
       const lead = notes[0] || vis[0];
       let above = lead.forced && !lead.alone ? lead.forced === 'up' : notes.length ? notes.filter((e) => !e.stemDown).length * 2 >= notes.length : true;
       if (beam && beam.cross) above = true;
-      const bracket = t.el.bracket !== undefined && !wholeBeam ? t.el.bracket || !wholeBeam : !wholeBeam;
+      const bracket = !wholeBeam && t.el.bracket !== false;
       const x0 = vis[0].x - 2;
       const end = vis[vis.length - 1];
       const x1 = end.x + (end.rest ? 18 : HEAD_W) + 2;
@@ -933,6 +955,14 @@ export class SystemDrawer {
         const at = put({ trill: 'ornamentTrill', turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentMordent', invertedTurn: 'ornamentTurn' }[o], true);
         if (o === 'trill') e.trillAt = at;
       }
+      const alter = e.el.ornamentAccidental;
+      if (alter && box_has(alter)) {
+        const name = alter;
+        const b = box(name);
+        const w = (b.x1 - b.x0) * 0.7;
+        const [y0] = this.outside(s, cx - w / 2, cx + w / 2, true, (b.y1 - b.y0) * 0.7, 4);
+        s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
+      }
       if (e.articulations.includes('fermata')) put(below ? 'fermataBelow' : 'fermataAbove', !below);
       const right = e.x + (e.dots ? 40 : 30);
       if (e.articulations.includes('breath')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('breathMarkComma', x, -4)); s.sky.add(x, x + 13, -26, 0); }
@@ -954,7 +984,10 @@ export class SystemDrawer {
   }
 
   gapAfter(s, e, from) {
-    const end = this.xAt(Math.min(e.at + e.dur, this.end), false);
+    const { events } = e.voice;
+    const next = events[events.indexOf(e.ev) + 1];
+    const graces = next && next.entry.sys === this ? next.entry.graces.filter((g) => !g.after && g.absX !== undefined) : [];
+    const end = graces.length ? graces[0].absX : this.xAt(Math.min(e.at + e.dur, this.end), false);
     const limit = e.at + e.dur >= this.end - EPS ? this.x1 : end;
     return Math.max(from, limit - 26);
   }
@@ -1050,6 +1083,12 @@ export class SystemDrawer {
         items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el: { dynamic: d }, above: false });
       }
     }
+    // Two dynamics close together sit side by side, never on top of each other.
+    items.sort((a, b) => a.x0 - b.x0);
+    items.forEach((it, i) => {
+      const prev = items.slice(0, i).reverse().find((o) => o.above === it.above);
+      if (prev && it.x0 < prev.x1 + 5) { const by = prev.x1 + 5 - it.x0; it.x0 += by; it.x1 += by; }
+    });
     const points = [...items];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
       if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
@@ -1170,20 +1209,50 @@ export class SystemDrawer {
       const shared = new Set(this.staves.flatMap((t) => this.markers(t, (el) => el.text !== undefined && el.system)).map((m) => `${flat(m.el)}@${m.at.toFixed(2)}`));
       for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].m.el.text !== undefined && shared.has(`${flat(items[i].m.el)}@${items[i].m.at.toFixed(2)}`)) items.splice(i, 1);
     }
-    for (const { m, item, above } of items) {
+    const marks = items.map(({ m, item, above }) => {
       let x = this.xAt(m.at);
       if (x + item.w > this.endX) x = Math.max(this.x0, this.endX - item.w);
-      const [y0, y1] = this.outside(s, x, x + item.w, above, item.h, 7, 8);
-      s.out.push(`<g class="text" transform="translate(${r1(x)} ${r1(above ? y1 - 7 : y0 + item.h - 7)})">${item.svg}</g>`);
+      return { x, x1: x + item.w, item, above };
+    }).sort((p, q) => p.x - q.x);
+    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => l.from < this.end - EPS && l.to > this.start + EPS).map((l) => ({
+      l,
+      above: l.above,
+      x: l.from >= this.start - EPS ? this.xAt(l.from) : this.x0 + this.preludeW - 8,
+      x1: l.to <= this.end + EPS ? this.xAt(l.to, true) : this.x1 - 6,
+      opens: l.from >= this.start - EPS,
+      closes: l.to <= this.end + EPS,
+    }));
+    // "accel. - - - a tempo" is one line of text: word, rule and next word level.
+    const rows = marks.map((t) => [t]);
+    for (const r of rules) {
+      const same = marks.filter((t) => t.above === r.above);
+      const word = r.opens && [...same].reverse().find((t) => t.x <= r.x + 12 && t.x1 > r.x - 50);
+      const next = same.find((t) => t !== word && t.x > r.x + 20 && Math.abs(t.x - r.x1) < 60 && !(word && t.x < word.x1 + 6));
+      if (word) r.x = Math.max(r.x, word.x1 + 8);
+      if (next && next.x - 8 > r.x) r.x1 = Math.min(r.x1, next.x - 8);
+      r.x1 = Math.max(r.x1, r.x + 12);
+      const joined = rows.filter((row) => row.includes(word) || row.includes(next));
+      joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
+      rows.push([...joined.flat(), r]);
     }
-    for (const l of this.spanners.lines.get(s.staff) || []) {
-      if (l.from >= this.end - EPS || l.to <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const x0 = l.from >= this.start - EPS ? this.xAt(l.from) : this.x0 + this.preludeW - 8;
-      const x1 = Math.max(x0 + 12, l.to <= this.end + EPS ? this.xAt(l.to, true) : this.x1 - 6);
-      const [y0, y1] = this.outside(s, x0, x1, l.above, 6);
-      const y = (y0 + y1) / 2;
-      const hook = l.end === 'down' ? line(x1, y, x1, y + 12, 2.4) : l.end === 'up' ? line(x1, y, x1, y - 12, 2.4) : '';
-      s.out.push(line(x0, y, x1, y, 2.4, l.dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hook);
+    rows.sort((p, q) => Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
+    for (const row of rows) {
+      const { above } = row[0];
+      const h = Math.max(...row.map((t) => (t.item ? t.item.h : 12)));
+      const edge = above ? Math.min(-8, ...row.map((t) => s.sky.topIn(t.x, t.x1) - 7)) : Math.max(88, ...row.map((t) => s.sky.bottomIn(t.x, t.x1) + 7));
+      const base = above ? edge - 7 : edge + h - 7;
+      for (const t of row) {
+        if (t.item) {
+          s.out.push(`<g class="text" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
+          s.sky.add(t.x, t.x1, base + 7 - t.item.h, base + 7);
+        } else {
+          const y = base - 9;
+          const { end, dash } = t.l;
+          const hook = t.closes && (end === 'down' || end === 'up') ? line(t.x1, y, t.x1, y + (end === 'down' ? 12 : -12), 2.4) : '';
+          s.out.push(line(t.x, y, t.x1, y, 2.4, dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hook);
+          s.sky.add(t.x, t.x1, y - 3, y + 3);
+        }
+      }
     }
   }
 
@@ -1263,8 +1332,10 @@ export class SystemDrawer {
     }
     const marks = [];
     for (const s of this.staves) for (const m of this.markers(s, (el) => el.tempo !== undefined || el.rehearsal !== undefined || el.navigation !== undefined || (el.text !== undefined && el.system))) marks.push(m);
-    marks.sort((a, b) => a.at - b.at || (a.el.rehearsal !== undefined ? -1 : 0));
-    let last = null;
+    // From the staff outward: instructions, then tempo, then rehearsal marks.
+    const rank = ({ el }) => (el.rehearsal !== undefined ? 2 : el.tempo !== undefined || (el.text !== undefined && this.runsOf(el).some((r) => r.bold)) ? 1 : 0);
+    marks.sort((a, b) => rank(a) - rank(b) || a.at - b.at);
+    const seen = new Set();
     for (const m of marks) {
       const { el } = m;
       let item;
@@ -1273,14 +1344,13 @@ export class SystemDrawer {
       else if (el.navigation !== undefined) item = this.textItem([{ text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
       else item = this.textItem(this.runsOf(el));
       const key = item.svg + m.at.toFixed(3);
-      if (last && last.keys.has(key)) continue; // eslint-disable-line no-continue
+      if (seen.has(key)) continue; // eslint-disable-line no-continue
+      seen.add(key);
       const bar = this.model.bars[m.bar];
       let x = Math.abs(m.at - bar.start) < EPS && m.bar !== this.first ? this.bars[m.bar - this.first].x0 + 4 : this.xAt(m.at);
-      if (last && last.at === m.at && x < last.x1 + 14) x = last.x1 + 14;
       if (x + item.w > this.endX && item.w < this.endX - this.x0) x = this.endX - item.w;
       const [, y1] = this.outside(top, x, x + item.w, true, item.h, 9, 16);
       top.out.push(`<g class="system-text" transform="translate(${r1(x)} ${r1(y1 - 7)})">${item.svg}</g>`);
-      last = { at: m.at, x1: x + item.w, keys: new Set([...(last ? last.keys : []), key]) };
     }
   }
 
@@ -1294,9 +1364,10 @@ export class SystemDrawer {
       return has(a) && has(b) && g.type === 'brace';
     });
     let y = 0;
-    this.staves.forEach((s, i) => {
+    const shown = this.shown();
+    shown.forEach((s, i) => {
       if (i) {
-        const up = this.staves[i - 1];
+        const up = shown[i - 1];
         let need = 0;
         const n = Math.max(up.sky.bottom.length, s.sky.top.length);
         for (let k = 0; k < n; k += 1) {
@@ -1306,7 +1377,7 @@ export class SystemDrawer {
           const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
           if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + 12);
         }
-        for (const c of this.crossBeams) if (c.lower === i && c.upper === i - 1) need = Math.max(need, Math.min(80 + 9 * SP, c.reach));
+        for (const c of this.crossBeams) if (c.lower === s.staff.index && c.upper === up.staff.index) need = Math.max(need, Math.min(80 + 9 * SP, c.reach));
         const floor = 80 * up.k + (together(up.staff, s.staff) ? this.options.braceGap : this.options.staffGap);
         y += Math.max(floor, need);
       }
@@ -1314,7 +1385,7 @@ export class SystemDrawer {
     });
     let top = Infinity;
     let bottom = -Infinity;
-    for (const s of this.staves) {
+    for (const s of shown) {
       for (const v of s.sky.top) if (v < Infinity) top = Math.min(top, s.y + v * s.k);
       for (const v of s.sky.bottom) if (v > -Infinity) bottom = Math.max(bottom, s.y + v * s.k);
     }
@@ -1341,35 +1412,36 @@ export class SystemDrawer {
 
   drawBarlines() {
     const out = [];
-    const n = this.staves.length;
+    const staves = this.shown();
+    const n = staves.length;
     const span = (s) => (s.staff.lines === 1 ? [s.y + 20 * s.k, s.y + 60 * s.k] : [s.y, s.y + 80 * s.k]);
     // Runs of staves whose barlines are drawn through.
     const joined = new Array(n).fill(false);
     for (const g of this.model.groups) {
-      const idx = this.staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
+      const idx = staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
       if (g.barlines === false || (g.type === 'square' && g.barlines !== true)) continue; // eslint-disable-line no-continue
       for (let i = Math.min(...idx); i < Math.max(...idx); i += 1) joined[i] = true;
     }
     const runs = [];
     for (let i = 0; i < n; i += 1) { const a = i; while (joined[i]) i += 1; runs.push([a, i]); }
-    if (n > 1) out.push(line(this.x0 + THIN / 2, span(this.staves[0])[0], this.x0 + THIN / 2, span(this.staves[n - 1])[1], THIN, ' class="system-barline"'));
+    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0])[0], this.x0 + THIN / 2, span(staves[n - 1])[1], THIN, ' class="system-barline"'));
     for (const b of this.bars) {
       const next = this.model.bars[b.bi + 1];
       let kind = b.bar.barline || (b.bi === this.model.bars.length - 1 ? 'final' : 'single');
       if (kind === 'single' && next && next.barlineLeft) kind = next.barlineLeft;
       if (b.bar.repeatEnd) kind = 'final';
       for (const [a, z] of runs) {
-        const y0 = span(this.staves[a])[0];
-        const y1 = span(this.staves[z])[1];
+        const y0 = span(staves[a])[0];
+        const y1 = span(staves[z])[1];
         out.push(this.barline(b.x1, kind, y0, y1));
         if (b.bar.repeatStart) {
-          const x = b.bi === this.first ? b.x0 - 6 : b.x0;
+          const x = b.bi === this.first ? b.x0 - 34 : b.x0;
           out.push(line(x + THICK / 2 - THIN, y0, x + THICK / 2 - THIN, y1, THICK), line(x + 16, y0, x + 16, y1, THIN));
         }
       }
-      for (const s of this.staves) {
+      for (const s of staves) {
         if (b.bar.repeatEnd) for (const y of [30, 50]) out.push(this.glyph('dot', b.x1 - 34, s.y + y * s.k));
-        if (b.bar.repeatStart) { const x = b.bi === this.first ? b.x0 - 6 : b.x0; for (const y of [30, 50]) out.push(this.glyph('dot', x + 23, s.y + y * s.k)); }
+        if (b.bar.repeatStart) { const x = b.bi === this.first ? b.x0 - 34 : b.x0; for (const y of [30, 50]) out.push(this.glyph('dot', x + 23, s.y + y * s.k)); }
       }
     }
     return `<g class="barlines">${out.join('')}</g>`;
@@ -1377,18 +1449,19 @@ export class SystemDrawer {
 
   drawBrackets() {
     const out = [];
+    const staves = this.shown();
     const spans = [];
     for (const g of this.model.groups) {
-      const idx = this.staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
+      const idx = staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
       if (!idx.length || g.type === 'none') continue; // eslint-disable-line no-continue
       spans.push({ g, a: Math.min(...idx), z: Math.max(...idx) });
     }
     spans.sort((p, q) => (p.z - p.a) - (q.z - q.a));
-    const depth = new Array(this.staves.length).fill(0);
+    const depth = new Array(staves.length).fill(0);
     for (const { g, a, z } of spans) {
       if (a === z && g.type !== 'bracket') continue; // eslint-disable-line no-continue
-      const y0 = this.staves[a].y;
-      const y1 = this.staves[z].y + 80 * this.staves[z].k;
+      const y0 = staves[a].y;
+      const y1 = staves[z].y + 80 * staves[z].k;
       const d = Math.max(...depth.slice(a, z + 1));
       const x = this.x0 - d * 15;
       if (g.type === 'brace') {
@@ -1412,17 +1485,52 @@ export class SystemDrawer {
       const rows = text.split('\n');
       rows.forEach((row, i) => out.push(`<text class="instrument-name" x="${r1(right)}" y="${r1(y + 10 + (i - (rows.length - 1) / 2) * 34)}" font-size="32" text-anchor="end">${esc(row)}</text>`));
     };
-    for (const s of this.staves) label(this.isFirst ? s.staff.name : s.staff.abbreviation, s.y + 40 * s.k);
-    for (const { g, a, z } of spans) label(this.isFirst ? g.name : g.abbreviation, (this.staves[a].y + this.staves[z].y + 80 * this.staves[z].k) / 2);
+    for (const s of staves) label(this.isFirst ? s.staff.name : s.staff.abbreviation, s.y + 40 * s.k);
+    for (const { g, a, z } of spans) label(this.isFirst ? g.name : g.abbreviation, (staves[a].y + staves[z].y + 80 * staves[z].k) / 2);
     return out.join('');
+  }
+
+  drawBigTimes() {
+    if (!this.bigTimes.length) return '';
+    const shown = this.shown();
+    const families = this.model.groups.filter((g) => g.type === 'bracket')
+      .map((g) => shown.filter((s) => s.staff.voices.some((v) => g.voiceIds.includes(v.id)))).filter((f) => f.length)
+      .filter((f, i, all) => !all.some((o) => o.length > f.length && f.every((s) => o.includes(s))));
+    const out = [];
+    for (const f of families.length ? families : [shown]) {
+      const last = f[Math.min(1, f.length - 1)];
+      const mid = (f[0].y + last.y + 80 * last.k) / 2;
+      for (const { bar, x } of this.bigTimes) {
+        const pen = { out: [] };
+        const bare = { ...bar, timeScale: 0 };
+        this.drawTime(pen, bare, 0);
+        out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(mid - 40 * bar.timeScale)}) scale(${bar.timeScale})">${pen.out.join('')}</g>`);
+      }
+    }
+    return out.join('');
+  }
+
+  /** The staves this system prints; silent ones may be left out. */
+  shown() { return this.staves.filter((s) => !s.hidden); }
+
+  hideSilent() {
+    if (!this.options.hideEmptyStaves || this.isFirst) return;
+    const plays = (s) => this.bars.some((b) => !s.staff.bars[b.bi].empty || s.staff.bars[b.bi].markers.some((m) => m.el.text !== undefined));
+    const braces = this.model.groups.filter((g) => g.type === 'brace');
+    const keep = this.staves.map(plays);
+    for (const g of braces) {
+      const idx = this.staves.map((s, i) => (s.staff.voices.some((v) => g.voiceIds.includes(v.id)) ? i : -1)).filter((i) => i >= 0);
+      if (idx.some((i) => keep[i])) idx.forEach((i) => { keep[i] = true; });
+    }
+    if (keep.some(Boolean)) this.staves.forEach((s, i) => { s.hidden = !keep[i]; });
   }
 
   assemble() {
     const barlines = this.drawBarlines();
     const brackets = this.drawBrackets();
-    const staves = this.staves.map((s) => `<g class="staff" data-staff-id="${esc(s.staff.key)}" transform="translate(0 ${r1(s.y)})${s.k === 1 ? '' : ` scale(${s.k})`}">${s.out.join('')}${[...s.voices].map(([id, out]) => `<g class="voice" data-voice-id="${esc(id)}">${out.join('')}</g>`).join('')}${s.late.join('')}</g>`);
+    const staves = this.shown().map((s) => `<g class="staff" data-staff-id="${esc(s.staff.key)}" transform="translate(0 ${r1(s.y)})${s.k === 1 ? '' : ` scale(${s.k})`}">${s.out.join('')}${[...s.voices].map(([id, out]) => `<g class="voice" data-voice-id="${esc(id)}">${out.join('')}</g>`).join('')}${s.late.join('')}</g>`);
     return {
-      svg: brackets + staves.join('') + barlines + this.overlay.join(''), top: this.top, bottom: this.bottom, right: this.endX, firstBar: this.first, lastBar: this.last,
+      svg: brackets + staves.join('') + barlines + this.drawBigTimes() + this.overlay.join(''), top: this.top, bottom: this.bottom, right: this.endX, firstBar: this.first, lastBar: this.last,
     };
   }
 }
@@ -1431,4 +1539,4 @@ const NAVIGATION = {
   segno: '𝄋', coda: '𝄌', fine: 'Fine', dc: 'D.C.', ds: 'D.S.', 'dc-al-fine': 'D.C. al Fine', 'dc-al-coda': 'D.C. al Coda', 'ds-al-fine': 'D.S. al Fine', 'ds-al-coda': 'D.S. al Coda', 'to-coda': 'To Coda',
 };
 
-export { keyWidth };
+const box_has = (name) => Boolean(GLYPHS[name]); // eslint-disable-line camelcase
