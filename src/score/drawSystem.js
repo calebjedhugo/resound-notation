@@ -149,9 +149,10 @@ export class SystemDrawer {
     }));
     this.later = [];
     this.crossBeams = [];
-    this.bigTimes = [];
     this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
+    this.hideSilent();
+    this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.staves.forEach((s) => {
       this.useStaff(s);
@@ -171,7 +172,6 @@ export class SystemDrawer {
       this.drawPedals(s);
       this.drawTexts(s);
     });
-    this.hideSilent();
     const top = this.shown()[0];
     this.useStaff(top);
     this.drawEndings(top);
@@ -271,8 +271,13 @@ export class SystemDrawer {
   drawTime(s, bar, x) {
     if (!bar.time || bar.timeHidden) return;
     if (bar.timeScale) {
-      // One large signature to each family, drawn once the staves are placed.
-      if (s === this.staves[0]) this.bigTimes.push({ bar, x: x * this.k });
+      // Centred on the staff that carries it; its size does not follow the staff's.
+      if (!this.largeTimes.includes(s)) return;
+      const k = bar.timeScale / this.k;
+      const pen = { out: [] };
+      this.drawTime(pen, { ...bar, timeScale: 0 }, 0);
+      s.out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(40 - 40 * k)}) scale(${r1(k)})">${pen.out.join('')}</g>`);
+      s.sky.add(x, x + timeWidth(bar) / this.k, 40 - 40 * k, 40 + 40 * k);
       return;
     }
     if (bar.timeSymbol) { s.out.push(this.glyph(bar.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
@@ -1467,24 +1472,21 @@ export class SystemDrawer {
     return out.join('');
   }
 
-  drawBigTimes() {
-    if (!this.bigTimes.length) return '';
-    const shown = this.shown();
+  /**
+   * The staves that carry a large time signature: those the song names, else the
+   * first of each bracketed family. A hidden one hands it on within its family.
+   */
+  largeTimeStaves() {
     const families = this.model.groups.filter((g) => g.type === 'bracket')
-      .map((g) => shown.filter((s) => s.staff.voices.some((v) => g.voiceIds.includes(v.id)))).filter((f) => f.length)
+      .map((g) => this.staves.filter((s) => s.staff.voices.some((v) => g.voiceIds.includes(v.id)))).filter((f) => f.length)
       .filter((f, i, all) => !all.some((o) => o.length > f.length && f.every((s) => o.includes(s))));
-    const out = [];
-    for (const f of families.length ? families : [shown]) {
-      const last = f[Math.min(1, f.length - 1)];
-      const mid = (f[0].y + last.y + 80 * last.k) / 2;
-      for (const { bar, x } of this.bigTimes) {
-        const pen = { out: [] };
-        const bare = { ...bar, timeScale: 0 };
-        this.drawTime(pen, bare, 0);
-        out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(mid - 40 * bar.timeScale)}) scale(${bar.timeScale})">${pen.out.join('')}</g>`);
-      }
-    }
-    return out.join('');
+    const named = this.staves.filter((s) => s.staff.largeTime);
+    const heirs = (named.length ? named : families.map((f) => f[0])).map((s) => {
+      const family = families.find((f) => f.includes(s)) || [s];
+      const at = family.indexOf(s);
+      return [...family.slice(at), ...family.slice(0, at).reverse()].find((o) => !o.hidden);
+    }).filter(Boolean);
+    return heirs.length ? heirs : this.shown().slice(0, 1);
   }
 
   /** The staves this system prints; silent ones may be left out. */
@@ -1507,7 +1509,7 @@ export class SystemDrawer {
     const brackets = this.drawBrackets();
     const staves = this.shown().map((s) => `<g class="staff" data-staff-id="${esc(s.staff.key)}" transform="translate(0 ${r1(s.y)})${s.k === 1 ? '' : ` scale(${s.k})`}">${s.out.join('')}${[...s.voices].map(([id, out]) => `<g class="voice" data-voice-id="${esc(id)}">${out.join('')}</g>`).join('')}${s.late.join('')}</g>`);
     return {
-      svg: brackets + staves.join('') + barlines + this.drawBigTimes() + this.overlay.join(''), top: this.top, bottom: this.bottom, right: this.endX, firstBar: this.first, lastBar: this.last,
+      svg: brackets + staves.join('') + barlines + this.overlay.join(''), top: this.top, bottom: this.bottom, right: this.endX, firstBar: this.first, lastBar: this.last,
     };
   }
 }

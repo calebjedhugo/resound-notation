@@ -177,6 +177,7 @@ export function buildModel(input) {
       staves.push(staff);
     }
     if (!staff.name && v.name) staff.name = v.name;
+    if (v.largeTime) staff.largeTime = true;
     if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
     const voice = {
       id, staff, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),

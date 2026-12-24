@@ -625,13 +625,14 @@ export function importMusicXml(xml) {
   const voices = [];
   const voiceIdsByPart = new Map();
   let largeTime = false;
+  let carrier = false; // the next printed staff carries a large meter
   for (const part of parts) {
     const ids = [];
     voiceIdsByPart.set(part.id, ids);
     const first = part.measures[0] || {};
     const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => !n.pitch && !n.unpitched))));
     if (silent && part.staffCount === 1 && (first.staffLines || []).some((l) => l.lines === 0)) {
-      if ((first.staffSizes || []).some((z) => z.size > 1.2)) largeTime = true;
+      if ((first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
       report.add('empty spacer staff left out', first.where);
       continue;
     }
@@ -724,9 +725,11 @@ export function importMusicXml(xml) {
           ...(slot === 0 && part.staffCount === 1 && meta.abbreviation ? { abbreviation: meta.abbreviation } : {}),
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),
           ...(opening.size ? { size: opening.size } : {}),
+          ...(carrier ? { largeTime: true } : {}),
           ...(part.transpose ? { transpose: part.transpose } : {}),
           notes: slotNotes[slot],
         });
+        carrier = false;
       });
     }
   }
