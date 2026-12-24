@@ -187,7 +187,9 @@ export class SystemDrawer {
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
       const bar = this.bars.find((b) => Math.abs(b.bar.start - c.at) < EPS);
-      changes.push({ x: bar ? bar.x0 : this.xAt(c.at) - 6, lines: c.lines });
+      // Lines that return for a note start well before it, clear of its accidental.
+      const from = this.bars.find((b) => c.at < b.bar.start + b.bar.beats - EPS);
+      changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) - (c.forNotes ? 72 : 6)), lines: c.lines });
     }
     const d = changes.map((c, i) => {
       const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
@@ -1102,11 +1104,13 @@ export class SystemDrawer {
     });
     const points = [...items];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
-      if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
+      const breaks = [this.start, this.end].some((at) => Math.abs(at - h.toAtBreak) < EPS);
+      const to = breaks ? h.toAtBreak : h.to;
+      if (h.from >= this.end - EPS || to <= this.start + EPS) continue; // eslint-disable-line no-continue
       const opens = h.from >= this.start - EPS;
-      const closes = h.to <= this.end + EPS;
+      const closes = to <= this.end + EPS;
       let x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
-      let x1 = closes ? this.xAt(h.to, true) + (h.to > this.end - EPS ? -8 : 0) : this.x1 - 6;
+      let x1 = closes ? this.xAt(to, true) + (to > this.end - EPS ? -8 : 0) : this.x1 - 6;
       for (const p of points) {
         if (p.above !== h.above) continue; // eslint-disable-line no-continue
         if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);
@@ -1116,7 +1120,7 @@ export class SystemDrawer {
       if (before) x0 = Math.max(x0, before.x1 + 3);
       if (x1 - x0 < 16) x1 = x0 + 16;
       items.push({
-        x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), h.to) - h.from) / (h.to - h.from),
+        x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), to) - h.from) / (to - h.from),
       });
     }
     // Neighbours that touch join one line.
@@ -1246,7 +1250,8 @@ export class SystemDrawer {
     rows.sort((p, q) => Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
     for (const row of rows) {
       const { above } = row[0];
-      const h = Math.max(...row.map((t) => (t.item ? t.item.h : 12)));
+      // A line below its staff leaves room for a hook that points up at it.
+      const h = Math.max(...row.map((t) => (t.item ? t.item.h : above ? 12 : 22)));
       const edge = above ? Math.min(-8, ...row.map((t) => s.sky.topIn(t.x, t.x1) - 7)) : Math.max(88, ...row.map((t) => s.sky.bottomIn(t.x, t.x1) + 7));
       const base = above ? edge - 7 : edge + h - 7;
       for (const t of row) {
@@ -1426,6 +1431,7 @@ export class SystemDrawer {
     const two = (s) => [s.y + 20 * s.k, s.y + 60 * s.k];
     const span = (s, one) => (one ? two(s) : [s.y, s.y + 80 * s.k]);
     const single = (s, bar) => this.linesAt(s.staff, bar.start) === 1;
+    const singleAtEnd = (s, bar) => this.linesAt(s.staff, bar.start + bar.beats - 2 * EPS) === 1;
     // Runs of staves whose barlines are drawn through.
     const joined = new Array(n).fill(false);
     for (const g of this.model.groups) {
@@ -1446,10 +1452,10 @@ export class SystemDrawer {
       // Where five lines start again the barline spans them all.
       const looks = staves.map((s) => {
         const look = own[s.staff.key] || kind;
-        const grows = single(s, b.bar) && b.bi < this.last && !single(s, next);
+        const grows = singleAtEnd(s, b.bar) && b.bi < this.last && !single(s, next);
         return look === 'short' && grows ? 'single' : look;
       });
-      const right = (i) => span(staves[i], looks[i] === 'short' || (single(staves[i], b.bar) && (b.bi === this.last || single(staves[i], next))));
+      const right = (i) => span(staves[i], looks[i] === 'short' || (singleAtEnd(staves[i], b.bar) && (b.bi === this.last || single(staves[i], next))));
       for (const [a, z] of runs) {
         for (let i = a; i <= z; i += 1) {
           const from = i;

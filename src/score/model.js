@@ -316,6 +316,8 @@ export function buildModel(input) {
     }
   }
 
+  staves.forEach((staff) => restoreLines(staff, bars));
+
   // Voices visible together in a bar push stems apart; alone, stems are free.
   const said = voices.some((v) => v.events.some((ev) => stated(ev.entry)));
   for (const staff of staves) {
@@ -341,6 +343,24 @@ export function buildModel(input) {
   return {
     song, staves, voices, bars, groups: song.staffGroups || [],
   };
+}
+
+/**
+ * One line cannot show a pitch: notes off that line, in a clef with pitches,
+ * bring the five lines back from the first of them to the end of their bar.
+ */
+function restoreLines(staff, bars) {
+  const changes = staff.lineChanges || [];
+  const linesAt = (at) => changes.reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
+  const added = staff.bars.flatMap((sb, i) => {
+    const { start } = bars[i];
+    if (linesAt(start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
+    const at = Math.min(...sb.entries.filter((e) => !e.hidden && e.notes.some((n) => n.staff === staff && n.pitch && n.pos !== 0)).map((e) => e.at));
+    if (at === Infinity) return [];
+    const next = bars[i + 1];
+    return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
+  });
+  if (added.length) staff.lineChanges = [...changes, ...added].sort((a, b) => a.at - b.at);
 }
 
 /** The stem direction the song gives a note, if any. */

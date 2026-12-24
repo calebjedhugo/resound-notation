@@ -158,11 +158,12 @@ export class ScoreRenderer {
       if (crossing) h.staff = model.staves[Math.max(...crossing.entries.flatMap((e) => e.notes.map((n) => n.staff.index)))];
     }
     this.hairpins = withoutOverlaps(this.hairpins);
-    // One that ends a hair past a barline, or just past it on a dynamic, ends at the barline.
+    // One that ends a hair past a barline, or just past it on a dynamic, leaves no
+    // tail on a new line: where the music breaks there it ends at the barline.
     for (const h of this.hairpins) {
       const bar = [...model.bars].reverse().find((b) => b.start < h.to - EPS);
       const past = h.to - bar.start;
-      if (h.from < bar.start - EPS && (past < 0.1 || (past < 0.25 && nextDynamic(h, bar.start - EPS) < h.to))) h.to = bar.start;
+      if (h.from < bar.start - EPS && (past < 0.1 || (past < 0.25 && nextDynamic(h, bar.start - EPS) < h.to))) h.toAtBreak = bar.start;
     }
     // Slurs may cross the staves of one braced instrument.
     const scopeOf = (staff) => {

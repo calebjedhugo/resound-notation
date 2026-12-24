@@ -62,3 +62,35 @@ describe('a hairpin that ends just past a line break', () => {
     expect(pins(over(0.2, [{ dynamic: 'p' }]))).toHaveLength(1);
   });
 });
+
+describe('a hairpin that ends just past a barline inside a line', () => {
+  const dynamic = (box) => Number(/class="dynamic"[^>]*><use[^>]*? x="([\d.]+)"/.exec(box)[1]);
+  const across = (by, extra, change = [], width = 900) => new ScoreRenderer().toSvg(song([
+    ...quarters(3), start('diminuendo'), ...quarters(1), ...change, stop({ offset: by }), ...extra, ...quarters(4),
+  ]), width);
+  const barline = (svg) => Number(/class="barlines">.*?x1="([\d.]+)" y1="[-\d.]+" x2="[\d.]+" y2="[-\d.]+" stroke="[^"]*" stroke-width="[\d.]+"/.exec(svg.replace(/<line[^>]*system-barline[^>]*>/g, ''))[1]);
+
+  test('runs to the first note, not to the barline', () => {
+    for (const width of [375, 900]) {
+      for (const by of [0.02, 0.08]) {
+        const svg = across(by, [], [], width);
+        expect(pins(svg)[0].x1).toBeGreaterThan(barline(svg) + 8);
+      }
+    }
+  });
+
+  test('runs under a new meter up to the dynamic', () => {
+    const svg = across(0.15, [{ dynamic: 'pp' }], [{ timeSignature: [6, 4] }]);
+    const [pin] = pins(svg);
+    expect(pin.x1).toBeGreaterThan(barline(svg) + 20);
+    expect(dynamic(svg) - pin.x1).toBeLessThan(25);
+    expect(dynamic(svg)).toBeGreaterThan(pin.x1);
+  });
+});
+
+test('a bracket under a dynamic is clear of it', () => {
+  const svg = draw([{ line: 'start', id: 'p', placement: 'below' }, { dynamic: 'ff' }, ...quarters(3), { line: 'stop', id: 'p', end: 'up' }, ...quarters(1)]);
+  const [, y] = /class="dynamic"[^>]*><use[^>]*? y="([\d.]+)"/.exec(svg);
+  const [, bracket] = /<line x1="[\d.]+" y1="([\d.]+)" x2="[\d.]+" y2="\1"[^>]*stroke-dasharray/.exec(svg);
+  expect(bracket - y).toBeGreaterThan(20); // an f reaches 12 below its baseline
+});

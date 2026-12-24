@@ -136,4 +136,22 @@ describe('barlines of one part', () => {
     expect(barlines(draw(song, 1000, { lineBreaks: [0] }))[0]).not.toContainEqual(SHORT);
     expect(barlines(draw(song, 1000, { lineBreaks: [0, 2] }))[0]).toContainEqual(SHORT);
   });
+
+  test('notes on one line bring the five lines back, up to a full barline', () => {
+    const rest = '<note><rest/><duration>2</duration><voice>1</voice><type>half</type></note>';
+    const bar = (what) => songOf([open() + four, attributes(lines(1)) + rest + what, rest + rest, attributes(lines(5)) + four]);
+    const staffLines = (box) => [...box.querySelector('.staff-lines').getAttribute('d').matchAll(/M([\d.]+) ([\d.]+)H([\d.]+)/g)].map((m) => m.slice(1).map(Number));
+    for (const lineBreaks of [[0], [0, 2]]) {
+      const box = draw(bar(pitch('C5').repeat(2)), 1000, { lineBreaks });
+      expect(barlines(box)[0].slice(0, 2)).toEqual([FULL, FULL]);
+      const heads = [...box.querySelectorAll('.note-head')].map((h) => num(h, 'x'));
+      const top = staffLines(box).filter(([, y]) => y === 0);
+      expect(top[1][0]).toBeGreaterThan(heads[3]);
+      expect(top[1][0]).toBeLessThan(heads[4] - 20);
+    }
+    // A rhythm on the line itself needs no other line.
+    const rhythm = draw(bar(pitch('B4').repeat(2)), 1000, { lineBreaks: [0] });
+    expect(staffLines(rhythm).filter(([, y]) => y === 0)).toHaveLength(2);
+    expect(barlines(rhythm)[0][1]).toEqual(SHORT);
+  });
 });
