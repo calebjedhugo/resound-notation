@@ -31,6 +31,7 @@ const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in
 const DYN_CLEAR = SP; // between the line and other ink
 const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
 const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
+const DYN_ASIDE = SP; // a dynamic steps this far sideways at most, to stay out of such a drop
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
@@ -2123,6 +2124,42 @@ export class SystemDrawer {
     for (const c of chains) for (const it of c.items) it.mid = d * (c.need > level + DYN_DROP ? c.want : level);
   }
 
+  /**
+   * A dynamic that only grazes deep ink beside its note, above all the
+   * accidental of a low note after it, steps aside by the little it takes to
+   * stand next to it, if that saves it and its line a drop of DYN_DROP.
+   */
+  stepAside(s, row) {
+    const { above } = row[0];
+    const d = above ? -1 : 1;
+    const tries = Array.from({ length: DYN_ASIDE }, (_, i) => i + 1).flatMap((n) => [-n, n]);
+    const waves = this.waves.map((w) => w.x / s.k);
+    const move = (it, by) => { it.x0 += by; it.x1 += by; };
+    const steps = [];
+    for (const it of row) {
+      if (!it.size) continue; // eslint-disable-line no-continue
+      const bar = this.bars[it.bar];
+      const reach = (by) => [it.x0 + Math.min(0, by), it.x1 + F_LEAN + Math.max(0, by)];
+      const fits = (by) => {
+        const [x0, x1] = reach(by);
+        return (by < 0 ? !it.bar || x0 >= bar.x0 + 4 : x1 <= bar.x1 - 4)
+          && !row.some((o) => o !== it && (by < 0 ? o.x0 < it.x0 && o.x1 + 7 > x0 : o.x0 > it.x0 && o.x0 < x1 - F_LEAN + 7))
+          && !waves.some((w) => w > x0 - 10 && w < x1 + 2);
+      };
+      const level = (by) => d * this.dynamicLevel(s, { ...it, x0: it.x0 + by, x1: it.x1 + by }, DYN_CLEAR);
+      const here = level(0);
+      const by = tries.find((n) => here - level(n) > DYN_DROP && fits(n));
+      if (by) steps.push({ it, by, mid: it.mid });
+    }
+    if (!steps.length) return;
+    steps.forEach(({ it, by }) => move(it, by));
+    this.dynamicLine(s, row);
+    if (steps.some(({ it, mid }) => d * (mid - it.mid) > DYN_DROP)) return;
+    // Something else keeps the line down: everything stays under its note.
+    steps.forEach(({ it, by }) => move(it, -by));
+    this.dynamicLine(s, row);
+  }
+
   /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
     const items = [];
@@ -2187,7 +2224,7 @@ export class SystemDrawer {
       }
       return row;
     });
-    for (const { line: row } of rows) if (row.length) this.dynamicLine(s, row);
+    for (const { line: row } of rows) if (row.length) { this.dynamicLine(s, row); this.stepAside(s, row); }
     s.dynamicBase = Math.max(0, ...rows[1].line.map((it) => it.mid + 8));
     items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
     for (const it of rows.flatMap((r) => r.over)) {
