@@ -13,19 +13,19 @@ const EPS = 1e-4;
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
 const headGlyph = (value) => ({
-  long: 'noteheadWhole', breve: 'noteheadWhole', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
+  long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
 }[value.head]);
 
 /** The glyph (or drawn shape) for one notehead. */
 export function headFor(note, value) {
   const open = value.head !== 'black';
   switch (note.head) {
-    case 'x': case 'cross': return { glyph: open ? 'noteheadDiamondWhite' : 'noteheadX' };
-    case 'circle-x': return { glyph: 'noteheadX', ring: true };
+    case 'x': case 'cross': return { glyph: { black: 'noteheadX', half: 'noteheadXHalf' }[value.head] || 'noteheadXWhole' };
+    case 'circle-x': return { glyph: { black: 'noteheadCircleX', half: 'noteheadCircleXHalf' }[value.head] || 'noteheadCircleXWhole' };
     case 'diamond': case 'triangle': return { glyph: open ? 'noteheadDiamondWhite' : 'noteheadDiamondBlack' };
     case 'slash': return { glyph: 'noteheadSlashHorizontalEnds' };
     case 'none': return { glyph: 'noteheadBlack', invisible: true };
-    default: return { glyph: headGlyph(value), breve: value.head === 'breve' || value.head === 'long' };
+    default: return { glyph: headGlyph(value) };
   }
 }
 
@@ -108,7 +108,6 @@ function layoutStack(entries) {
     for (const h of e.heads) {
       left = Math.min(left, e.dx + h.dx);
       right = Math.max(right, e.dx + h.dx + h.w);
-      if (h.breve) { left = Math.min(left, e.dx - 5); right = Math.max(right, e.dx + h.w + 5); }
       if (h.note.accidental) {
         const it = { glyph: h.note.accidental, y: h.y, scale: e.scale, parens: h.note.accidentalParens, entry: e, note: h.note };
         h.accidental = it;
@@ -182,9 +181,12 @@ function layoutStack(entries) {
   return { left, right, textL, textR };
 }
 
+/** Written values with one flag, two, and so on. */
+export const FLAG_NAMES = ['8th', '16th', '32nd', '64th', '128th', '256th', '512th', '1024th'];
+
 export function restGlyph(value) {
-  if (value.head !== 'black') return `rest-${value.head === 'half' ? 'half' : 'whole'}`;
-  return `rest-${['quarter', '8th', '16th', '32nd'][Math.min(3, value.flags)]}`;
+  if (value.head !== 'black') return `rest-${value.head}`;
+  return `rest-${['quarter', ...FLAG_NAMES][Math.min(8, value.flags)]}`;
 }
 
 export function keyWidth(key, from) {
@@ -201,7 +203,7 @@ export function timeWidth(bar) {
   if (!bar.time || bar.timeHidden) return 0;
   if (bar.timeScale) return bar.timeScale * timeWidth({ ...bar, timeScale: 0 });
   if (bar.timeSymbol) return width('timeSigCommon');
-  const w = (digits) => digits.reduce((s, d) => s + (d === '+' ? 18 : width(`time-${d}`) + 2), 0);
+  const w = (digits) => digits.reduce((s, d) => s + width(`time-${d === '+' ? 'plus' : d}`) + 2, 0);
   return Math.max(w(timeText(bar)), w(String(bar.time[1]).split('')));
 }
 export const clefWidth = (clef) => {

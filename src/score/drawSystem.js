@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, solveStretch,
+  HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, solveStretch, FLAG_NAMES,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -159,7 +159,7 @@ export class SystemDrawer {
     });
     this.drawSlurs();
     // Accents go outside a slur that starts or ends on their note.
-    this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, ['wedge', 'accent', 'marcato']); });
+    this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, ['staccatissimo', 'accent', 'marcato']); });
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTuplets(s);
@@ -276,11 +276,11 @@ export class SystemDrawer {
     if (bar.timeSymbol) { s.out.push(this.glyph(bar.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
     const w = timeWidth(bar);
     const row = (digits, y) => {
-      const wd = digits.map((d) => (d === '+' ? 18 : width(`time-${d}`) + 2));
+      const wd = digits.map((d) => width(`time-${d === '+' ? 'plus' : d}`) + 2);
       let cx = x + (w - wd.reduce((a, b) => a + b, 0)) / 2;
       digits.forEach((d, i) => {
-        if (d === '+') s.out.push(`<text x="${r1(cx + 9)}" y="${y + 8}" font-size="28" font-weight="bold" text-anchor="middle">+</text>`);
-        else s.out.push(this.glyph(`time-${d}`, cx - box(`time-${d}`).x0, y, 1, ' class="time-digit"'));
+        const name = `time-${d === '+' ? 'plus' : d}`;
+        s.out.push(this.glyph(name, cx - box(name).x0, y, 1, ' class="time-digit"'));
         cx += wd[i];
       });
     };
@@ -303,7 +303,7 @@ export class SystemDrawer {
     if (b.bar.rests) {
       const xa = b.x0 + b.size.lead + 14;
       const xb = b.x1 - 22;
-      s.out.push(rect(xa, 33, xb - xa, 14), rect(xa - 1.5, 20, 3, 40), rect(xb - 1.5, 20, 3, 40));
+      s.out.push(rect(xa + 26, 32, Math.max(0, xb - xa - 52), 16), this.glyph('restHBarLeft', xa, 40), this.glyph('restHBarRight', xb - width('restHBarRight'), 40));
       const digits = String(b.bar.rests).split('');
       let x = (xa + xb) / 2 - digits.reduce((a, d) => a + width(`time-${d}`) + 2, 0) / 2;
       digits.forEach((d) => { s.out.push(this.glyph(`time-${d}`, x, -26)); x += width(`time-${d}`) + 2; });
@@ -360,12 +360,10 @@ export class SystemDrawer {
         else while (y + bx.y0 < Math.max(...ys) + 12) y += SP;
       }
     }
-    const extra = Math.max(0, e.value.flags - 3);
-    for (let i = 0; i < extra; i += 1) out.push(this.glyph('rest-8th', x + 8 + 6 * (i + 1), y - 54 - i * SP));
     out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
     if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
     const bx = box(g);
-    s.sky.add(x, x + bx.x1, y + bx.y0 - extra * SP, y + bx.y1);
+    s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
     for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * 11, y + (g === 'rest-whole' ? 10 : -10)));
     e.top = y + bx.y0;
     e.bottom = y + bx.y1;
@@ -384,12 +382,13 @@ export class SystemDrawer {
           piece.push(this.glyph(a.glyph, x + a.dx, a.y, sc, ' class="accidental"'));
           const ab = box(a.glyph);
           if (!target) s.sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc);
-          if (a.parens) piece.push(`<text x="${r1(x + a.dx - 9)}" y="${r1(a.y + 10)}" font-size="34">(</text><text x="${r1(x + a.dx + ab.x1 * sc + 1)}" y="${r1(a.y + 10)}" font-size="34">)</text>`);
+          if (a.parens) {
+            const p = box('accidentalParensLeft');
+            piece.push(this.glyph('accidentalParensLeft', x + a.dx - p.x1 * sc, a.y, sc), this.glyph('accidentalParensRight', x + a.dx + ab.x1 * sc, a.y, sc));
+          }
         }
         const g = box(h.glyph);
         piece.push(this.glyph(h.glyph, hx - g.x0 * sc, h.y, sc, ' class="note-head"'));
-        if (h.ring) piece.push(`<circle cx="${r1(hx + h.w / 2)}" cy="${r1(h.y)}" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/>`);
-        if (h.breve) for (const bx of [hx - 5, hx - 1, hx + h.w + 1, hx + h.w + 5]) piece.push(line(bx, h.y - 13, bx, h.y + 13, 2));
         const { pos } = h.note;
         const edge = e.staff.lines === 5 || e.staff.lines === 0 ? 6 : 99;
         for (let p = edge; p <= pos; p += 2) this.ledger(ledger, target, p, hx, h.w);
@@ -433,7 +432,7 @@ export class SystemDrawer {
   /** Where a stem would end on its own, in staff coordinates. */
   stemEnd(e) {
     const ys = e.heads.map((h) => h.y);
-    const extra = Math.max(0, e.value.flags - 2) * 14;
+    const extra = Math.min(1, Math.max(0, e.value.flags - 2)) * 14; // longer flags carry their own stem
     const len = (3.5 * SP + extra) * (e.cue ? 0.8 : 1);
     if (e.stemDown) {
       const y = Math.max(...ys);
@@ -458,10 +457,7 @@ export class SystemDrawer {
     e.stemTip = y1;
     let flag = '';
     if (e.value.flags) {
-      const n = Math.min(3, e.value.flags);
-      const name = `flag${['', '8th', '16th', '32nd'][n]}${e.stemDown ? 'Down' : 'Up'}`;
-      flag = this.glyph(name, e.stemX - STEM / 2, y1, e.scale, ' class="flag"');
-      for (let k = 3; k < e.value.flags; k += 1) flag += this.glyph(`flag8th${e.stemDown ? 'Down' : 'Up'}`, e.stemX - STEM / 2, y1 + (e.stemDown ? 1 : -1) * (k - 2) * 15);
+      flag = this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - STEM / 2, y1, e.scale, ' class="flag"');
     }
     const trem = strokes ? this.tremolo(e, strokes, y1) : '';
     if (e.crossStaff && e.heads.every((h) => h.note.staff !== e.staff)) {
@@ -549,10 +545,7 @@ export class SystemDrawer {
   drawArpeggio(s, parts, e, x) {
     const top = Math.min(...e.heads.map((h) => h.y)) - 10;
     const bottom = Math.max(...e.heads.map((h) => h.y)) + 10;
-    const n = Math.max(2, Math.round((bottom - top) / 14));
-    let d = `M${r1(x + e.arpX)} ${r1(top)}`;
-    for (let i = 0; i < n; i += 1) d += `q${i % 2 ? -6 : 6} ${r1((bottom - top) / n / 2)} 0 ${r1((bottom - top) / n)}`;
-    parts.push(`<path d="${d}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
+    parts.push(`<g class="arpeggio" transform="translate(${r1(x + e.arpX)} ${r1(bottom)}) rotate(-90)">${this.wavy(0, bottom - top, 0, 'wiggleArpeggiatoUp')}</g>`);
   }
 
   // ---- beams -----------------------------------------------------------
@@ -743,12 +736,12 @@ export class SystemDrawer {
 
   drawArticulations(s, kinds) {
     const NAMES = {
-      staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'wedge',
+      staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
     };
     for (const e of this.staffEntries(s)) {
       const list = e.articulations.flatMap((a) => NAMES[a] || []).filter((a) => kinds.includes(a));
       if (!list.length || e.rest) continue; // eslint-disable-line no-continue
-      const order = ['staccato', 'wedge', 'tenuto', 'accent', 'marcato'];
+      const order = ['staccato', 'staccatissimo', 'tenuto', 'accent', 'marcato'];
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
       const poly = e.forced && !e.alone;
       const above = poly ? e.forced === 'up' : e.stemDown;
@@ -764,12 +757,6 @@ export class SystemDrawer {
       for (const a of list) {
         const flip = a === 'marcato' && !above && !poly; // marcato prefers above
         if (flip) { e.outside = [...(e.outside || []), 'marcatoAbove']; continue; } // eslint-disable-line no-continue
-        if (a === 'wedge') {
-          y += dir * 5;
-          t.late.push(`<path class="articulation" d="M${r1(mx - 4)} ${r1(y + dir * 14)}h8l-4 ${-dir * 14}Z"/>`);
-          y += dir * 14;
-          continue; // eslint-disable-line no-continue
-        }
         const name = `${a}${above ? 'Above' : 'Below'}`;
         const b = box(name);
         const h = b.y1 - b.y0;
@@ -943,16 +930,9 @@ export class SystemDrawer {
       };
       (e.outside || []).forEach((n) => put(n, true));
       delete e.outside;
-      if (e.articulations.includes('snapPizzicato')) {
-        const [y0] = this.outside(s, cx - 8, cx + 8, true, 26);
-        s.out.push(`<circle cx="${r1(cx)}" cy="${r1(y0 + 17)}" r="7.5" fill="none" stroke="currentColor" stroke-width="2.4"/>${line(cx, y0, cx, y0 + 16, 2.4)}`);
-      }
-      if (e.articulations.includes('upBow')) { const [y0, y1] = this.outside(s, cx - 7, cx + 7, true, 24); s.out.push(`<path d="M${r1(cx - 7)} ${r1(y0)}L${r1(cx)} ${r1(y1)}L${r1(cx + 7)} ${r1(y0)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`); }
-      if (e.articulations.includes('downBow')) { const [y0, y1] = this.outside(s, cx - 10, cx + 10, true, 18); s.out.push(`<path d="M${r1(cx - 9)} ${r1(y1)}V${r1(y0 + 3)}H${r1(cx + 9)}V${r1(y1)}" fill="none" stroke="currentColor" stroke-width="2.4"/>${rect(cx - 10, y0, 20, 7)}`); }
-      if (e.articulations.includes('harmonic') || e.articulations.includes('open')) { const [y0] = this.outside(s, cx - 6, cx + 6, true, 12); s.out.push(`<circle cx="${r1(cx)}" cy="${r1(y0 + 6)}" r="5" fill="none" stroke="currentColor" stroke-width="2"/>`); }
-      if (e.articulations.includes('stopped')) { const [y0] = this.outside(s, cx - 7, cx + 7, true, 14); s.out.push(line(cx, y0, cx, y0 + 14, 2.6), line(cx - 7, y0 + 7, cx + 7, y0 + 7, 2.6)); }
+      for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
       for (const o of e.ornaments) {
-        const at = put({ trill: 'ornamentTrill', turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentMordent', invertedTurn: 'ornamentTurn' }[o], true);
+        const at = put({ trill: 'ornamentTrill', turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o], true);
         if (o === 'trill') e.trillAt = at;
       }
       const alter = e.el.ornamentAccidental;
@@ -963,7 +943,7 @@ export class SystemDrawer {
         const [y0] = this.outside(s, cx - w / 2, cx + w / 2, true, (b.y1 - b.y0) * 0.7, 4);
         s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
       }
-      if (e.articulations.includes('fermata')) put(below ? 'fermataBelow' : 'fermataAbove', !below);
+      if (e.articulations.includes('fermata')) put(`fermata${FERMATAS[e.el.fermata] || ''}${below ? 'Below' : 'Above'}`, !below);
       const right = e.x + (e.dots ? 40 : 30);
       if (e.articulations.includes('breath')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('breathMarkComma', x, -4)); s.sky.add(x, x + 13, -26, 0); }
       if (e.articulations.includes('caesura')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('caesura', x - 12, 20)); s.sky.add(x - 12, x + 20, -24, 20); }
@@ -992,12 +972,14 @@ export class SystemDrawer {
     return Math.max(from, limit - 26);
   }
 
-  wavy(x0, x1, y) {
-    const n = Math.max(1, Math.round((x1 - x0) / 13));
-    const w = (x1 - x0) / n;
-    let d = `M${r1(x0)} ${r1(y + 3)}`;
-    for (let i = 0; i < n; i += 1) d += `q${r1(w / 4)} -8 ${r1(w / 2)} -3t${r1(w / 2)} 3`;
-    return `<path class="wavy" d="${d}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>`;
+  /** A run of wiggles, centred on y; the last one ends at or before x1. */
+  wavy(x0, x1, y, name = 'wiggleTrill') {
+    const b = box(name);
+    const step = GLYPHS[name].advance * FU;
+    const n = Math.max(1, Math.round((x1 - x0) / step));
+    const out = [];
+    for (let i = 0; i < n; i += 1) out.push(this.glyph(name, x0 + i * step, y - (b.y0 + b.y1) / 2));
+    return `<g class="wavy">${out.join('')}</g>`;
   }
 
   drawGliss(s, g) {
@@ -1014,7 +996,7 @@ export class SystemDrawer {
     if (x1 - x0 < 8) return;
     if (g.line !== 'wavy') { s.out.push(line(x0, y0, x1, y1, 2.4, ' class="glissando"')); return; }
     const len = Math.hypot(x1 - x0, y1 - y0);
-    s.out.push(`<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wavy(0, len, 0)}</g>`);
+    s.out.push(`<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wavy(0, len, 0, 'wiggleGlissando')}</g>`);
   }
 
   drawPairTremolos(s, entries) {
@@ -1151,11 +1133,14 @@ export class SystemDrawer {
       const size = Math.max(22, Math.min(52, (r.size || 1.75) * SP));
       top = Math.max(top, size * 0.72);
       if (r.glyph) {
-        const m = /^metNote(\w+?)(Up|Down)$/.exec(r.glyph);
-        if (m || r.glyph === 'metAugmentationDot') {
-          const w = this.metNote(m ? m[1] : 'dot', x, parts);
-          x += w;
-          top = Math.max(top, 34);
+        const name = TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
+        if (GLYPHS[name]) {
+          const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
+          const b = box(name);
+          const y = /^(accidental|flat|sharp|natural|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
+          parts.push(this.glyph(name, x - b.x0 * k, y, k));
+          x += (b.x1 - b.x0) * k + 4;
+          top = Math.max(top, -(b.y0 * k + y));
         }
         continue; // eslint-disable-line no-continue
       }
@@ -1166,19 +1151,6 @@ export class SystemDrawer {
     }
     if (enclosure) { parts.push(`<rect x="-7" y="${r1(-top - 6)}" width="${r1(x + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>`); top += 8; }
     return { w: x, h: top + 7, svg: parts.join('') };
-  }
-
-  /** A small note for a metronome mark; returns its width. */
-  metNote(kind, x, parts) {
-    if (kind === 'dot') { parts.push(this.glyph('dot', x, -4, 0.8)); return 11; }
-    const k = {
-      Quarter: ['noteheadBlack', 0], '8th': ['noteheadBlack', 1], '16th': ['noteheadBlack', 2], Half: ['noteheadHalf', 0], Whole: ['noteheadWhole', -1],
-    }[kind] || ['noteheadBlack', 0];
-    parts.push(this.glyph(k[0], x, -5, 0.7));
-    const sx = x + HEAD_W * 0.7 - 1;
-    if (k[1] >= 0) parts.push(line(sx, -6, sx, -42, 1.8));
-    if (k[1] > 0) parts.push(this.glyph(`flag${k[1] === 1 ? '8th' : '16th'}Up`, sx, -42, 0.6));
-    return HEAD_W * 0.7 + (k[1] > 0 ? 14 : 4);
   }
 
   tempoItem(t) {
@@ -1262,12 +1234,13 @@ export class SystemDrawer {
     const mine = brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
     if (mine[mine.length - 1] !== s) return;
     for (const m of mine.flatMap((t) => this.markers(t, (el) => el.pedal !== undefined))) {
-      const text = m.el.pedal === 'stop' ? '✱' : m.el.pedal === 'start' ? 'Ped.' : '';
-      if (!text) continue; // eslint-disable-line no-continue
-      const w = textWidth(text, 32);
+      const name = { start: 'keyboardPedalPed', stop: 'keyboardPedalUp' }[m.el.pedal];
+      if (!name) continue; // eslint-disable-line no-continue
+      const b = box(name);
+      const k = 0.8;
       const x = this.xAt(m.at);
-      const [, y1] = this.outside(s, x, x + w, false, 26);
-      s.out.push(`<text class="pedal" x="${r1(x)}" y="${r1(y1 - 4)}" font-size="32" font-style="italic">${text}</text>`);
+      const [y0] = this.outside(s, x, x + b.x1 * k, false, (b.y1 - b.y0) * k);
+      s.out.push(this.glyph(name, x, y0 - b.y0 * k, k, ' class="pedal"'));
     }
   }
 
@@ -1341,7 +1314,7 @@ export class SystemDrawer {
       let item;
       if (el.tempo !== undefined) item = this.tempoItem(typeof el.tempo === 'object' ? el.tempo : { text: String(el.tempo) });
       else if (el.rehearsal !== undefined) item = this.textItem([{ text: String(el.rehearsal), bold: true, size: 2.2, enclosure: 'rectangle' }]);
-      else if (el.navigation !== undefined) item = this.textItem([{ text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
+      else if (el.navigation !== undefined) item = this.textItem([['segno', 'coda'].includes(el.navigation) ? { glyph: el.navigation, size: 2.4 } : { text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
       else item = this.textItem(this.runsOf(el));
       const key = item.svg + m.at.toFixed(3);
       if (seen.has(key)) continue; // eslint-disable-line no-continue
@@ -1536,7 +1509,18 @@ export class SystemDrawer {
 }
 
 const NAVIGATION = {
-  segno: '𝄋', coda: '𝄌', fine: 'Fine', dc: 'D.C.', ds: 'D.S.', 'dc-al-fine': 'D.C. al Fine', 'dc-al-coda': 'D.C. al Coda', 'ds-al-fine': 'D.S. al Fine', 'ds-al-coda': 'D.S. al Coda', 'to-coda': 'To Coda',
+  fine: 'Fine', dc: 'D.C.', ds: 'D.S.', 'dc-al-fine': 'D.C. al Fine', 'dc-al-coda': 'D.C. al Coda', 'ds-al-fine': 'D.S. al Fine', 'ds-al-coda': 'D.S. al Coda', 'to-coda': 'To Coda',
 };
 
+const STRING_MARKS = [
+  ['snapPizzicato', 'snapPizzicato'], ['upBow', 'upBow'], ['downBow', 'downBow'], ['harmonic', 'harmonic'], ['open', 'harmonic'], ['stopped', 'stopped'],
+];
+// Fermata shapes by their MusicXML names.
+const FERMATAS = {
+  angled: 'Short', square: 'Long', 'double-angled': 'VeryShort', 'double-square': 'VeryLong',
+};
+// Symbols that turn up inside text, by SMuFL name.
+const TEXT_GLYPHS = {
+  accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'accidentalParensLeft', noteheadParenthesisRight: 'accidentalParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
+};
 const box_has = (name) => Boolean(GLYPHS[name]); // eslint-disable-line camelcase

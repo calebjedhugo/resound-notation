@@ -4,6 +4,7 @@
 
 - **`ScoreRenderer`** (`resound-notation/ScoreRenderer`): full scores for any number of staves, reflowed to the container's width. Mid-piece clef and key changes, cross-staff beams, cue-size staves, nested tuplets and staff groups, slurs and ties across line breaks, tremolos, trills, glissandi, pedal, multi-measure rests, hidden empty staves. Existing songs work in it too, except voices with different meters.
 - **`importMusicXml`** (`resound-notation/importMusicXml`): MusicXML to the song format, with a report of anything it could not represent.
+- `src/assets/BRAVURA-LICENSE.txt`: the Open Font License notice for the Bravura outlines in the package.
 - The song format gains the fields in `SPEC-score-format.md`. `MARKER_KEYS` gains `clef`, `keySignature`, `text`, `ottava`, `line`, `pedal`, `staffLines`; `NotationRenderer` skips them.
 
 - Slurs clear the notes they span (Gould, Behind Bars): side from the actual stem directions (mixed = above), endpoints at the stem end/beam when a stem points toward the slur and outside articulations, and the arc rises (or, past a cap, the whole slur moves out) until every interior head, stem, beam and articulation is cleared.
