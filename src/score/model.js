@@ -197,6 +197,7 @@ export function buildModel(input) {
 
   const bars = buildBars(song, voices);
   if (song.timeDisplay === 'large') bars.forEach((b) => { b.timeScale = 2; });
+  const groups = (song.staffGroups || []).map((g) => ({ ...g, instrument: isInstrument(g, voices) }));
   const barAt = (at) => {
     let lo = 0;
     let hi = bars.length - 1;
@@ -247,6 +248,7 @@ export function buildModel(input) {
         return v;
       };
     };
+    staff.clefs = clefs;
     staff.clefAt = lookup(clefs, 'clef', staff.clef);
     staff.keyAt = lookup(keys, 'key', staff.keySignature);
     // A hidden key rules the accidentals but prints nothing.
@@ -265,17 +267,12 @@ export function buildModel(input) {
       const o = ottavas.find((x) => x.start <= at + EPS && at < x.end - EPS);
       return o ? OCTAVE_SUFFIX[o.type] || 0 : 0;
     };
-    let prevClef = staff.clef;
     let prevKey = staff.keyHidden ? 'C' : staff.keySignature;
     staff.bars.forEach((sb, i) => {
       sb.clef = staff.clefAt(bars[i].start);
       sb.key = staff.keyAt(bars[i].start);
-      if (sb.clef !== prevClef) sb.clefBefore = sb.clef;
       sb.keyShown = shownKeyAt(bars[i].start);
       if (sb.keyShown !== prevKey && !keyHiddenAt(bars[i].start)) { sb.keyChange = { from: prevKey, to: sb.keyShown }; bars[i].hasKeyChange = true; }
-      const end = bars[i].start + bars[i].beats;
-      for (const c of clefs) if (c.at > bars[i].start + EPS && c.at < end - EPS) sb.clefChanges.push({ beat: c.at - bars[i].start, clef: c.clef });
-      prevClef = staff.clefAt(end - 2 * EPS);
       prevKey = sb.keyShown;
     });
   }
@@ -331,7 +328,11 @@ export function buildModel(input) {
     }
   }
 
-  staves.forEach((staff) => restoreLines(staff, bars));
+  staves.forEach((staff) => {
+    restoreLines(staff, bars);
+    showClefs(staff, bars, groups);
+    stopLines(staff, bars);
+  });
 
   // Voices visible together in a bar push stems apart; alone, stems are free.
   const said = voices.some((v) => v.events.some((ev) => stated(ev.entry)));
@@ -356,8 +357,15 @@ export function buildModel(input) {
   followCrossedNotes(staves);
 
   return {
-    song, staves, voices, bars, groups: (song.staffGroups || []).map((g) => ({ ...g, instrument: isInstrument(g, voices) })),
+    song, staves, voices, bars, groups,
   };
+}
+
+/** How many lines a staff has at a beat of the piece. */
+export function linesOf(staff, at) {
+  let n = staff.lines;
+  for (const c of staff.lineChanges || []) if (c.at <= at + EPS) n = c.lines;
+  return n;
 }
 
 /**
@@ -366,7 +374,7 @@ export function buildModel(input) {
  */
 function restoreLines(staff, bars) {
   const changes = staff.lineChanges || [];
-  const linesAt = (at) => changes.reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
+  const linesAt = (at) => linesOf(staff, at);
   const added = staff.bars.flatMap((sb, i) => {
     const { start } = bars[i];
     if (linesAt(start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
@@ -376,6 +384,48 @@ function restoreLines(staff, bars) {
     return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
   });
   if (added.length) staff.lineChanges = [...changes, ...added].sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Where a staff prints its clef. It has none while it has no lines, nor on one
+ * line, unless the clef is for percussion or tells the staves of one instrument
+ * apart. A clef that differs from the last one shown comes with the lines.
+ */
+function showClefs(staff, bars, groups) {
+  const mates = groups.filter((g) => g.instrument && staff.voices.some((v) => g.voiceIds.includes(v.id)))
+    .some((g) => g.voiceIds.some((id) => !staff.voices.some((v) => v.id === id)));
+  const bare = (at) => {
+    const n = linesOf(staff, at);
+    return n === 0 || (n === 1 && !mates && clefParts(staff.clefAt(at)).base !== 'percussion');
+  };
+  let shown;
+  staff.bars.forEach((sb, i) => {
+    const { start, beats } = bars[i];
+    const inside = [...staff.clefs, ...(staff.lineChanges || [])].map((c) => c.at).filter((at) => at > start + EPS && at < start + beats - EPS);
+    sb.clefless = bare(start);
+    for (const at of [start, ...new Set(inside)].sort((a, b) => a - b)) {
+      const clef = staff.clefAt(at);
+      if (bare(at) || clef === shown) continue; // eslint-disable-line no-continue
+      const back = i > 0 || at > start ? bare(at - 2 * EPS) : false;
+      if (at > start) sb.clefChanges.push({ beat: at - start, clef, back });
+      else if (back) sb.clefBack = clef;
+      else if (i) sb.clefBefore = clef;
+      shown = clef;
+    }
+  });
+}
+
+/**
+ * A short barline after notes on five lines says that these have ended: they
+ * stop after the last note, and the middle line alone runs on.
+ */
+function stopLines(staff, bars) {
+  staff.bars.forEach((sb, i) => {
+    const { start, beats, barline, staffBarlines, repeatEnd } = bars[i];
+    const short = ((staffBarlines || {})[staff.key] || barline) === 'short' && !repeatEnd;
+    const next = staff.bars[i + 1];
+    sb.linesStop = short && linesOf(staff, start + beats - 2 * EPS) === 5 && !(next && next.clefBefore);
+  });
 }
 
 /** The stem direction the song gives a note, if any. */

@@ -72,7 +72,8 @@ export class ScoreRenderer {
   // ---- widths every system shares ---------------------------------------
 
   clefColumn(bi) {
-    return SIG_GAP + Math.max(...this.model.staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
+    const widest = Math.max(...this.model.staves.map((s) => (s.bars[bi].clefless ? 0 : clefWidth(s.bars[bi].clef) * s.size)));
+    return widest && SIG_GAP + widest;
   }
 
   keyColumn(bi) {

@@ -8,12 +8,12 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
 } from './brackets.js';
-import { clefParts } from './model.js';
+import { clefParts, linesOf } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -301,12 +301,22 @@ export class SystemDrawer {
     s.sky.boxes = [];
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
+    for (const b of this.bars) {
+      const stop = b.size.linesStop.get(staff);
+      if (!stop) continue; // eslint-disable-line no-continue
+      changes.push({ x: b.colX[stop.col] + stop.x, lines: 1 });
+      // At the end of a line only a new key needs the lines of the next bar.
+      const next = staff.bars[b.bi + 1];
+      if (b.bi < this.last || (next && next.keyChange)) changes.push({ x: b.x1, lines: this.linesAt(staff, b.bar.start + b.bar.beats) });
+    }
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
       const bar = this.bars.find((b) => Math.abs(b.bar.start - c.at) < EPS);
       // Lines that return for a note start well before it, clear of its accidental.
       const from = this.bars.find((b) => c.at < b.bar.start + b.bar.beats - EPS);
-      changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) - (c.forNotes ? 72 : 6)), lines: c.lines });
+      const clef = staff.bars[from.bi].clefChanges.find((q) => q.back && q.dx !== undefined && Math.abs(from.bar.start + q.beat - c.at) < EPS);
+      changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) + Math.min(c.forNotes ? -LINES_BACK : -6, clef ? clef.dx - SIG_GAP : 0)), lines: c.lines });
     }
+    changes.sort((p, q) => p.x - q.x); // at one place the file's own change holds
     const d = changes.map((c, i) => {
       const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
       const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
@@ -317,7 +327,7 @@ export class SystemDrawer {
     const sb0 = staff.bars[this.first];
     const gap = SIG_GAP / this.k;
     let x = this.x0 + gap;
-    this.drawClef(s, sb0.clef, x, 1);
+    if (!sb0.clefless) this.drawClef(s, sb0.clef, x, 1);
     x = this.x0 + this.score.clefColumn(this.first) / this.k;
     this.drawKey(s, sb0.keyShown, null, sb0.clef, x + gap);
     if (this.score.keyColumn(this.first)) x += this.score.keyColumn(this.first) / this.k + gap;
@@ -326,6 +336,8 @@ export class SystemDrawer {
       const sb = staff.bars[b.bi];
       if (b.bi !== this.first) {
         let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
+        if (sb.clefBack) this.drawClef(s, sb.clefBack, hx, 1);
+        if (b.size.clefW) hx += b.size.clefW / this.k + gap;
         if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, hx);
         if (b.size.keyW) hx += b.size.keyW / this.k + gap;
         if (b.size.timeW) this.drawTime(s, b.bar, hx);
@@ -333,7 +345,7 @@ export class SystemDrawer {
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
       if (next && next.clefBefore) this.drawClef(s, next.clefBefore, b.x1 - clefWidth(next.clefBefore) * 0.7 - 7 - b.size.barlineW, 0.7);
-      for (const c of sb.clefChanges) if (c.owner !== undefined) this.drawClef(s, c.clef, this.xAt(b.bar.start + c.owner / 4096) + c.dx, 0.7);
+      for (const c of sb.clefChanges) if (c.owner !== undefined) this.drawClef(s, c.clef, this.xAt(b.bar.start + c.owner / 4096) + c.dx, c.scale);
       this.drawBarContent(s, sb, b);
     }
     // After every bar: a beam may cross a barline.
@@ -417,11 +429,7 @@ export class SystemDrawer {
     row(String(bar.time[1]).split(''), 60);
   }
 
-  linesAt(staff, at) {
-    let n = staff.lines;
-    for (const c of staff.lineChanges || []) if (c.at <= at + EPS) n = c.lines;
-    return n;
-  }
+  linesAt(staff, at) { return linesOf(staff, at); }
 
   voiceOut(s, voice) {
     if (!s.voices.has(voice.id)) s.voices.set(voice.id, []);

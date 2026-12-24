@@ -33,6 +33,11 @@ const SIGNS = {
 };
 const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead
 const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
+// Between five lines and one: where the five stop after a note and come back
+// before one, and how far the one line runs at least between there and a barline.
+const LINES_STOP = 26;
+export const LINES_BACK = 72;
+const LINE_RUNS_ON = 44;
 const MARK = 8; // barline to a ledger line, dynamic or fermata
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
@@ -448,7 +453,7 @@ export function measureBar(model, bi, common) {
       s.size = staff.size;
       s.staff = staff;
       const clef = sb.clefChanges.filter((c) => Math.round(c.beat * 4096) <= k && !c.owner);
-      if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = 0.7; const w = clefWidth(c.clef) * 0.7; s.left -= w + 12; c.dx = s.left + 2; }
+      if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = c.back ? 1 : 0.7; const w = clefWidth(c.clef) * c.scale; s.left -= w + 12; c.dx = s.left + 2; }
       list.push(s);
       if (!columns.has(k)) columns.set(k, { beat: k / 4096, staves: [] });
     }
@@ -548,6 +553,7 @@ export function measureBar(model, bi, common) {
     // Past the end of the bar the next one adds its own lead.
     else if (a) needs.push([index.get(a.key), Math.min(n, index.get(a.key) + 1), a.right * a.size + room, 0]);
   }
+  const linesStop = new Map();
   for (const list of staffStacks) {
     list.forEach((s, k) => {
       const i = index.get(s.key);
@@ -557,7 +563,18 @@ export function measureBar(model, bi, common) {
       const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + 5 / s.size);
       if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size, next.graced]);
       if (!next || next.key === Infinity) needs.push([i, n, Math.max(s.right * s.size + TAIL, s.markR * s.size + MARK), s.textR * s.size]);
+      if (!next && s.staff.bars[bi].linesStop) {
+        const x = s.right + LINES_STOP;
+        linesStop.set(s.staff, { col: i, x });
+        needs.push([i, n, (x + LINE_RUNS_ON) * s.size, 0]);
+      }
     });
+  }
+  for (const staff of model.staves) {
+    const back = (staff.lineChanges || []).find((c) => c.forNotes && c.at > bar.start + EPS && c.at < bar.start + bar.beats - EPS);
+    const i = back && index.get(Math.round((back.at - bar.start) * 4096));
+    const room = (LINES_BACK + LINE_RUNS_ON) * staff.size;
+    if (i === 0) lead = Math.max(lead, room); else if (i) needs.push([0, i, room - lead, 0]);
   }
   // A dynamic is centred on its note and may be much wider than the head.
   for (const staff of model.staves) {
@@ -597,13 +614,15 @@ export function measureBar(model, bi, common) {
   // Changes printed at the head of the bar.
   const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from) : 0)));
   const timeW = timeWidth(bar);
-  const head = signatureWidth(keyW, timeW) + (bar.repeatStart ? REPEAT_START : 0);
+  // A clef that comes back with the lines stands after the barline, full size.
+  const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.size : 0)));
+  const head = (clefW && SIG_GAP + clefW) + (signatureWidth(keyW, timeW) || (clefW && SIG_PAD)) + (bar.repeatStart ? REPEAT_START : 0);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    cols, ideal, min, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
   };
 }
 

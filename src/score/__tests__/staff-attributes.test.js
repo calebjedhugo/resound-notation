@@ -121,14 +121,14 @@ describe('barlines of one part', () => {
     expect(barlines(draw(song)).map((b) => b[0])).toEqual([FULL, SHORT, FULL]);
   });
 
-  test('bars on one line have barlines two spaces high, and the lines change at the barline', () => {
+  test('bars on one line have barlines two spaces high, and five lines stop before a short one', () => {
     const box = draw(songOf([open() + four + barline('short'), attributes(lines(1)) + silent + barline('light-light'), silent, attributes(lines(5)) + four], [open() + four, four, four, four]));
     const [upper, lower] = barlines(box);
     expect(upper.slice(0, 3)).toEqual([SHORT, SHORT, SHORT]);
     expect(lower.slice(0, 3)).toEqual([FULL, FULL, FULL]);
     const first = [...box.querySelectorAll('.barlines line:not(.system-barline)')].map((l) => num(l, 'x1')).sort((a, b) => a - b)[0];
     const end = Number(/H([\d.]+)/.exec(box.querySelector('.staff-lines').getAttribute('d'))[1]);
-    expect(Math.abs(end - first)).toBeLessThan(2);
+    expect(first - end).toBeGreaterThan(40);
   });
 
   test('where five lines start again the barline spans them, but not at the end of a line', () => {
