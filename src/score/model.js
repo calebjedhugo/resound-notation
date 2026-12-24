@@ -260,6 +260,9 @@ export function buildModel(input) {
     let prevClef = staff.clef;
     let prevKey = staff.keyHidden ? 'C' : staff.keySignature;
     staff.bars.forEach((sb, i) => {
+      // The meter this bar states for the staff; only a staff with lines can show it.
+      sb.meter = (bars[i].staffTimes && bars[i].staffTimes[staff.key]) || bars[i];
+      if (sb.meter.time && !sb.meter.timeHidden && linesAt(bars[i].start) > 0) sb.timeShown = { ...sb.meter, timeScale: bars[i].timeScale };
       sb.clef = staff.clefAt(bars[i].start);
       sb.key = staff.keyAt(bars[i].start);
       if (sb.clef !== prevClef) sb.clefBefore = sb.clef;
@@ -460,7 +463,7 @@ function beamVoice(voice, bars) {
   }
   let time = voice.timeSignature;
   bars.forEach((bar, bi) => {
-    if (bar.time) time = bar.time;
+    time = voice.staff.bars[bi].meter.time || time;
     if (!time) return;
     const inBar = entries.filter((e) => e.bar === bi);
     const plain = inBar.filter((e) => !e.tuplets.length);

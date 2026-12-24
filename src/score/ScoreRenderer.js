@@ -5,7 +5,7 @@
  */
 import { buildModel } from './model.js';
 import {
-  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
+  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
@@ -70,20 +70,13 @@ export class ScoreRenderer {
     return Math.max(0, ...this.model.staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown))));
   }
 
-  timeInForce(bi) {
-    for (let i = bi; i >= 0; i -= 1) if (this.model.bars[i].time) return this.model.bars[i];
-    return {};
-  }
-
-  showsTime(bi) { return Boolean(this.model.bars[bi].time) && !this.model.bars[bi].timeHidden; }
-
   preludeWidth(bi) {
-    const signatures = signatureWidth(this.keyColumn(bi), this.showsTime(bi) ? timeWidth(this.model.bars[bi]) : 0);
+    const signatures = signatureWidth(this.keyColumn(bi), this.sizes[bi].timeW);
     return this.clefColumn(bi) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
   }
 
   /** Notes stand closer to a bare clef than to a key or time signature. */
-  bareClef(bi) { return !this.keyColumn(bi) && !this.showsTime(bi) && !this.model.bars[bi].repeatStart; }
+  bareClef(bi) { return !this.keyColumn(bi) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
 
   nameWidth(first) {
     const field = first ? 'name' : 'abbreviation';

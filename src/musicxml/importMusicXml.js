@@ -340,6 +340,8 @@ function readDirection(el, report, where) {
   return out;
 }
 
+const staffIdOf = (partId, staff) => `${partId}-${staff}`;
+
 /** One part's measures: timed entries and directions per staff, in beats. */
 function readPart(partEl, partId, report, grid) {
   let divisions = 1;
@@ -348,7 +350,7 @@ function readPart(partEl, partId, report, grid) {
   const measures = partEl.children.filter((c) => c.name === 'measure').map((mEl, mi) => {
     const where = `${partId} m${mEl.attrs.number || mi + 1}`;
     const m = {
-      voices: new Map(), markers: [], clefs: [], keys: [], where,
+      voices: new Map(), markers: [], clefs: [], keys: [], times: [], where,
     };
     const g = grid[mi] || (grid[mi] = { number: mEl.attrs.number });
     if (mEl.attrs.implicit === 'yes') g.implicit = true;
@@ -394,12 +396,15 @@ function readPart(partEl, partId, report, grid) {
             else if (types.some((t) => t !== types[0])) report.add('time signature with mixed denominators', where);
             else {
               const total = beats.join('+').split('+').reduce((s, b) => s + num(b), 0);
-              g.time = [total, types[0]];
-              if (beats.join('+').includes('+')) g.timeText = beats.join('+');
-              // Hidden only when no part prints it. Finale scores with one big
-              // signature per family print it on an empty staff without lines.
-              if (a.attrs['print-object'] !== 'no') g.timeShown = true;
-              if (a.attrs.symbol === 'common' || a.attrs.symbol === 'cut') g.timeSymbol = a.attrs.symbol;
+              m.times.push({
+                staff,
+                print: a.attrs['print-object'],
+                meter: {
+                  time: [total, types[0]],
+                  ...(beats.join('+').includes('+') ? { timeText: beats.join('+') } : {}),
+                  ...(a.attrs.symbol === 'common' || a.attrs.symbol === 'cut' ? { timeSymbol: a.attrs.symbol } : {}),
+                },
+              });
             }
           } else if (a.name === 'transpose') {
             transpose = {
@@ -574,6 +579,37 @@ function keepTime(items, barBeats) {
   });
 }
 
+/**
+ * The meters each bar states. A staff has a new signature where its own meter
+ * or the look of it changes, or where the file insists (`print-object="yes"`);
+ * other repeats say nothing. The bar's `time` stands for every staff but those
+ * in `staffTimes`, which have their own, or none. A part that never names a meter
+ * goes with the others.
+ */
+function readMeters(parts, barCount) {
+  const staves = parts.flatMap(({ id, staffCount, measures }) => Array.from({ length: staffCount }, (_, k) => ({ id: staffIdOf(id, k + 1), staff: k + 1, measures })));
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  return Array.from({ length: barCount }, (_, mi) => {
+    const news = new Map();
+    for (const s of staves) {
+      const { times = [] } = s.measures[mi] || {};
+      const said = times.filter((t) => t.staff === null || t.staff === s.staff).pop();
+      if (said) {
+        news.set(s, said.print === 'yes' || !same(said.meter, s.meter) ? said : null);
+        s.meter = said.meter;
+      } else if (s.meter) news.set(s, null);
+    }
+    // Hidden only when no part prints it. Finale scores with one big
+    // signature per family print it on an empty staff without lines.
+    const stated = [...news.values()].filter(Boolean);
+    const shown = stated.filter((t) => t.print !== 'no');
+    const entry = (t) => (t ? { ...t.meter, ...(shown.some((x) => same(x.meter, t.meter)) ? {} : { timeHidden: true }) } : {});
+    const common = entry(shown[0] || stated[0]);
+    const own = [...news].map(([s, t]) => [s.id, entry(t)]).filter(([, e]) => common.time && !same(e, common));
+    return { ...common, ...(own.length ? { staffTimes: Object.fromEntries(own) } : {}) };
+  });
+}
+
 const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
 
 /**
@@ -687,15 +723,15 @@ export function importMusicXml(xml) {
   const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid) }));
 
   // The measure grid: a full bar, or its content where the bar is short or long.
+  const meters = readMeters(parts, grid.length);
   let time = null;
   const fullBeats = [];
   const measures = grid.map((g, mi) => {
-    if (g.time) time = g.time;
-    const { contentBeats, timeShown, ...rest } = g;
+    if (meters[mi].time) time = meters[mi].time;
+    const { contentBeats, ...rest } = { ...g, ...meters[mi] };
     // One look in every part is the bar's own; else only the parts that ask have it.
     const looks = parts.map((p) => p.measures[mi] && p.measures[mi].barline);
     if (looks[0] && looks.every((l) => l === looks[0])) rest.barline = looks[0];
-    if (rest.time && !timeShown) rest.timeHidden = true;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
     fullBeats.push(Math.max(beats, nominal));
@@ -732,7 +768,7 @@ export function importMusicXml(xml) {
       const home = (v) => Number(Object.entries(homes.get(v)).sort((a, b) => b[1] - a[1])[0][0]);
       const names = [...homes.keys()].filter((v) => home(v) === staff).sort((a, b) => Number(a) - Number(b));
       if (!names.length) names.push(null);
-      const staffId = `${part.id}-${staff}`;
+      const staffId = staffIdOf(part.id, staff);
       let opening = {};
       const slotNotes = names.map(() => []);
       part.measures.forEach((m, mi) => {

@@ -278,14 +278,14 @@ export class SystemDrawer {
     x = this.x0 + this.score.clefColumn(this.first) / this.k;
     this.drawKey(s, sb0.keyShown, null, sb0.clef, x + gap);
     if (this.score.keyColumn(this.first)) x += this.score.keyColumn(this.first) / this.k + gap;
-    if (this.score.showsTime(this.first)) this.drawTime(s, this.score.timeInForce(this.first), x + gap);
+    if (sb0.timeShown) this.drawTime(s, sb0.timeShown, x + gap);
     for (const b of this.bars) {
       const sb = staff.bars[b.bi];
       if (b.bi !== this.first) {
         let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
         if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, hx);
         if (b.size.keyW) hx += b.size.keyW / this.k + gap;
-        if (b.size.timeW) this.drawTime(s, b.bar, hx);
+        if (sb.timeShown) this.drawTime(s, sb.timeShown, hx);
       }
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
@@ -305,7 +305,7 @@ export class SystemDrawer {
       const sb = staff.bars[this.last + 1];
       if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, cx);
       if (size.keyW) cx += size.keyW / this.k + gap;
-      if (size.timeW) this.drawTime(s, next, cx);
+      if (sb.timeShown && this.linesAt(staff, this.end - 2 * EPS) > 0) this.drawTime(s, sb.timeShown, cx);
     }
   }
 
@@ -347,20 +347,19 @@ export class SystemDrawer {
     }
   }
 
-  drawTime(s, bar, x) {
-    if (!bar.time || bar.timeHidden) return;
-    if (bar.timeScale) {
+  drawTime(s, meter, x) {
+    if (meter.timeScale) {
       // Centred on the staff that carries it; its size does not follow the staff's.
       if (!this.largeTimes.includes(s)) return;
-      const k = bar.timeScale / this.k;
+      const k = meter.timeScale / this.k;
       const pen = { out: [] };
-      this.drawTime(pen, { ...bar, timeScale: 0 }, 0);
+      this.drawTime(pen, { ...meter, timeScale: 0 }, 0);
       s.out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(40 - 40 * k)}) scale(${r1(k)})">${pen.out.join('')}</g>`);
-      s.sky.add(x, x + timeWidth(bar) / this.k, 40 - 40 * k, 40 + 40 * k);
+      s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k);
       return;
     }
-    if (bar.timeSymbol) { s.out.push(this.glyph(bar.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
-    const w = timeWidth(bar);
+    if (meter.timeSymbol) { s.out.push(this.glyph(meter.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
+    const w = timeWidth(meter);
     const row = (digits, y) => {
       const wd = digits.map((d) => width(`time-${d === '+' ? 'plus' : d}`) + 2);
       let cx = x + (w - wd.reduce((a, b) => a + b, 0)) / 2;
@@ -370,8 +369,8 @@ export class SystemDrawer {
         cx += wd[i];
       });
     };
-    row(timeText(bar), 20);
-    row(String(bar.time[1]).split(''), 60);
+    row(timeText(meter), 20);
+    row(String(meter.time[1]).split(''), 60);
   }
 
   linesAt(staff, at) {
