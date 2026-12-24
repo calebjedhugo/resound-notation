@@ -1241,8 +1241,9 @@ export class SystemDrawer {
     if (!own) return e.x + (isStart ? HEAD_W : 0);
     const d = up ? -1 : 1;
     const middle = e.x + own.dx + (own.w || HEAD_W) / 2;
-    // A stem on the tie's side, with its flag.
-    const stem = e.value.stem && e.el.stem !== 'none' && e.stemDown !== up ? e.stemX : null;
+    // A stem on the tie's side, with its flag, or the tremolo of a note without one.
+    const stemmed = e.value.stem && e.el.stem !== 'none';
+    const stem = e.stemDown !== up && (stemmed || tremoloSign(e)) ? (stemmed ? e.stemX : middle) : null;
     // A tenuto in the next space of the staff leaves no way under it, only beside it.
     const mark = own.y + d * SP;
     const beside = !inner && stem === null && mark > 0 && mark < 80 && own.y % SP !== 0 && e.articulations.some((k) => k === 'tenuto' || k === 'portato');

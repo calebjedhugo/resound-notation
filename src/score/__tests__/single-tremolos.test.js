@@ -122,6 +122,15 @@ describe('on a note without a stem', () => {
     expect(Math.min(...heads.map((h) => between(s, h)))).toBeGreaterThan(AIR - 0.02);
   });
 
+  test('a tie on their side starts and ends beside them', () => {
+    const chord = (tie) => [roll('E4', '1/1', { tie }), note('A4', '1/1', { tie })];
+    const { div, signs } = draw(treble([chord('start'), chord('stop')]));
+    const ties = [...div.querySelectorAll('.tie')].map((el) => el.getAttribute('d').match(/-?[\d.]+/g).map(Number));
+    const [top] = ties.sort((a, b) => a[1] - b[1]);
+    expect(top[0]).toBeGreaterThan(signs[0].x1);
+    expect(top[6]).toBeLessThan(signs[1].x0);
+  });
+
   test('above on a staff of one line, with its tenuto below', () => {
     const { div, signs: [s], heads: [h] } = draw(treble([{ unpitched: 'B4', length: '1/1', tremolo: 3, articulation: 'tenuto' }], { clef: 'percussion', lines: 1 }));
     expect(s.y1).toBeLessThan(h.y0);
