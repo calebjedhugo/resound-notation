@@ -1036,14 +1036,17 @@ export class SystemDrawer {
 
   /**
    * Breath marks and caesuras, at the end of their note's time. A comma stands on
-   * the staff, a caesura across its top line; both rise with a note above the
-   * staff, and over whatever else is in their way.
+   * the staff, a caesura across its top line. A comma rises with a note above the
+   * staff, a caesura only when the note after it in the bar is up there too, or
+   * none follows. Both rise over whatever else is in their way.
    */
   drawBreaths(s) {
     for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const { glyph, absX } of e.signs) {
       const m = box(glyph);
       const comma = glyph === 'breathMarkComma';
-      const head = Math.min(Infinity, ...(e.heads || []).filter((h) => h.note.staff === s.staff).map((h) => h.y));
+      const top = (o) => Math.min(Infinity, ...(o.heads || []).filter((h) => h.note.staff === s.staff).map((h) => h.y));
+      const next = !comma && s.staff.bars[b.bi].entries.find((o) => !o.hidden && o.x > absX);
+      const head = next ? Math.max(top(e), top(next)) : top(e);
       // Other notes or a beam may run through the staff here, where only a comma is clear of them.
       const busy = s.staff.bars[b.bi].polyphonic || (e.beam && e.beam.entries[e.beam.entries.length - 1] !== e);
       let y = Math.min(comma || busy ? -4 : SP, head + (comma ? -18 : 10));

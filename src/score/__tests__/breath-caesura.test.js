@@ -97,8 +97,22 @@ test('a comma stands on the staff, a caesura across its top line', () => {
   // Both rise with a note above the staff.
   const high = sign([breath('C6', '1/2'), n('A4', '1/2')]);
   expect(high.s.y1).toBeLessThan(high.heads[0].y0 - 0.3 * SP);
-  const higher = sign([caesura('E6', '1/2'), n('A4', '1/2')]);
-  expect(higher.s.y1).toBeLessThan(higher.heads[0].y1 + 2);
+  const higher = sign([n('A4', '1/2'), caesura('E6', '1/2')]);
+  expect(higher.s.y1).toBeLessThan(higher.heads[1].y1 + 2);
+});
+
+test.each([
+  ['a note in the staff', n('F4', '1/4'), true],
+  ['a rest', { length: '1/4' }, true],
+  ['a high note', n('E6', '1/4'), false],
+  ['an invisible note', n('F4', '1/4', { hidden: true }), false],
+])('after a high note a caesura before %s: across the top line %s', (_, next, across) => {
+  const { ink, s } = sign([caesura('E6', '1/2', { dotted: true, articulation: ['fermata', 'caesura'] }), next]);
+  if (across) {
+    expect(s.y0).toBeLessThan(-0.8 * SP);
+    expect(s.y1).toBeGreaterThan(0.8 * SP);
+  } else expect(s.y1).toBeLessThan(-2 * SP);
+  ink.filter((i) => i !== s).forEach((i) => expect(touches(i, s)).toBe(false));
 });
 
 test('the sign keeps clear of a slur that passes over it', () => {
