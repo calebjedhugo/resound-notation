@@ -452,8 +452,9 @@ export class ScoreRenderer {
    */
   layout(cssWidth) {
     const k = this.options.scale * BASE_SCALE;
-    // A bar wider than the window makes the whole score a little smaller; past
-    // that, only the line that holds it shrinks (see layoutAt).
+    // A bar wider than the window, its columns as close as they can stand, makes
+    // the whole score a little smaller; past that, only the line that holds it
+    // shrinks (see layoutAt).
     if (this.needed === undefined) {
       this.needed = Math.max(...this.sizes.map((s, i) => {
         const next = this.sizes[i + 1];

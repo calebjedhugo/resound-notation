@@ -49,3 +49,37 @@ test('a long run opens a little for one crowded grace note, and does not swell',
   expect(crowded[2] / plain[2]).toBeLessThan(1.3);
   expect(crowded[8] / crowded[2]).toBeLessThan(1.8);
 });
+
+describe('a bar too full for its line', () => {
+  const low = (extra = {}) => run(32, '1/32', { pitch: 'A3', ...extra });
+  const head = 23.6;
+  /** Alone on a line: the drawing, the gaps between its heads, and the white between its ledger lines. */
+  const alone = (notes, width) => {
+    const score = new ScoreRenderer({ minScale: 1 }).setSong(song(voice(notes)));
+    const { systems, body } = score.layout(width);
+    const xs = [...new Set([...body.matchAll(/<use href="#rs-noteheadBlack" x="([\d.-]+)"/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+    const lines = [...body.matchAll(/<line x1="([\d.-]+)" y1="100" x2="([\d.-]+)" y2="100"/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    return { scale: systems[0].scale, gaps: xs.slice(1).map((x, i) => x - xs[i]), lines, needed: score.needed, xs };
+  };
+
+  test('shortens its ledger lines before its staff gets smaller, and keeps the white between them', () => {
+    const { needed } = alone(low(), 400);
+    const plain = alone(run(32, '1/32'), 400).needed;
+    // 0.15 spaces of line on each side of a head and 0.25 between them, against 0.25 between plain heads.
+    expect(needed - plain).toBeLessThan(31 * 6 + 1);
+    const { scale, gaps, lines, xs } = alone(low(), needed * 0.3473);
+    expect(scale).toBe(1);
+    expect(ratio(gaps)).toBeLessThan(1.05);
+    expect(lines).toHaveLength(32);
+    lines.forEach(([a, b], i) => {
+      expect(xs[i] - a).toBeGreaterThan(2.5);
+      expect(b - xs[i] - head).toBeGreaterThan(2.5);
+      if (i) expect(a - lines[i - 1][1]).toBeGreaterThan(4.5);
+    });
+  });
+
+  test('has ledger lines of full length again as soon as there is room', () => {
+    const { lines, xs } = alone(low(), 900);
+    expect(xs[0] - lines[0][0]).toBeCloseTo(7, 0);
+  });
+});

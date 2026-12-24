@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd, signBox,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd, signBox,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -132,6 +132,7 @@ export class SystemDrawer {
     const { bars, f: full } = fitLine(sizes, room);
     // With given line breaks every line is filled, as the engraver meant it.
     const f = this.isLast && !this.options.lineBreaks && full > LOOSEST ? SHORT_LINE : full;
+    this.ledgerReach = ledgerReach(f);
     let x = music;
     this.bars = bars.map((size, k) => {
       const bi = this.first + k;
@@ -522,8 +523,9 @@ export class SystemDrawer {
     }
     for (const [key, [a, b]] of ledger) {
       const [si, p] = key.split('|');
-      if (si === '-') s.ledgers.push({ x0: a - 7 * sc, x1: b + 7 * sc, y: yOf(Number(p)) });
-      const mark = line(a - 7 * sc, yOf(Number(p)), b + 7 * sc, yOf(Number(p)), THIN);
+      const over = this.ledgerReach * sc;
+      if (si === '-') s.ledgers.push({ x0: a - over, x1: b + over, y: yOf(Number(p)) });
+      const mark = line(a - over, yOf(Number(p)), b + over, yOf(Number(p)), THIN);
       if (si === '-') parts.push(mark); else this.onStaff(Number(si), mark, a, b, yOf(Number(p)), yOf(Number(p)));
     }
     if (e.dots) {

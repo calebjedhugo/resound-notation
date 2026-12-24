@@ -49,6 +49,9 @@ export const LOOSEST = 2.5;
 const EVEN = 2;
 const EVEN_COST = 1.1;
 const LONG_NOTE = 0.6; // a bar with one long note, of the mean bar as long as it is
+// How far a ledger line reaches past its head, and at least where a bar hardly fits its line.
+const LEDGER = 7;
+const LEDGER_LEAST = 3;
 const MARK = 8; // barline to a ledger line, dynamic or fermata
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
@@ -333,18 +336,18 @@ function layoutStack(entries) {
   // Marks that hang over the heads and must stay on their side of a barline.
   let markR = 0;
   let ledgerL = 0;
-  const ledgers = {}; // from where to where they reach, above and below the staff
+  const ledgers = {}; // from where to where they reach, and how much shorter they may be, above and below the staff
   for (const e of sounding) {
     for (const h of e.heads) {
       if (Math.abs(h.note.pos) < 6) continue; // eslint-disable-line no-continue
-      const x0 = e.dx + h.dx - 7 * e.scale;
-      const x1 = e.dx + h.dx + h.w + 7 * e.scale;
+      const x0 = e.dx + h.dx - LEDGER * e.scale;
+      const x1 = e.dx + h.dx + h.w + LEDGER * e.scale;
       markR = Math.max(markR, x1);
       ledgerL = Math.min(ledgerL, x0);
       if (h.note.staff !== e.staff) continue; // eslint-disable-line no-continue
       const side = h.note.pos > 0 ? 'above' : 'below';
-      const [a, b] = ledgers[side] || [x0, x1];
-      ledgers[side] = [Math.min(a, x0), Math.max(b, x1)];
+      const [a, b, give] = ledgers[side] || [x0, x1, Infinity];
+      ledgers[side] = [Math.min(a, x0), Math.max(b, x1), Math.min(give, (LEDGER - LEDGER_LEAST) * e.scale)];
     }
   }
   const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
@@ -686,7 +689,7 @@ export function measureBar(model, bi) {
       if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size]);
       for (const side of ['above', 'below']) {
         const [mine, other] = [s, next].map((o) => o && o.ledgers && o.ledgers[side]);
-        if (mine && other) needs.push([i, index.get(next.key), (mine[1] - other[0]) * s.size + 5, 0]);
+        if (mine && other) needs.push([i, index.get(next.key), (mine[1] - other[0]) * s.size + 5, 0, (mine[2] + other[2]) * s.size]);
       }
       if (!next || next.key === Infinity) needs.push([i, n, Math.max(s.right * s.size + TAIL, s.markR * s.size + MARK), s.textR * s.size]);
     });
@@ -721,16 +724,21 @@ export function measureBar(model, bi) {
   for (const list of staffStacks) {
     if (!list.length) continue; // eslint-disable-line no-continue
     const i = index.get(list[0].key);
-    if (i > 0) { const short = -list[0].left * list[0].size + LEAD_INK - lead - reach(0, i); if (short > 0) min[i - 1] += short; }
+    if (i > 0) {
+      const room = -list[0].left * list[0].size + LEAD_INK - lead;
+      min[i - 1] += Math.max(0, room - reach(0, i));
+      needs.push([0, i, room, 0]);
+    }
   }
+  const least = closest(ideal, needs);
   // Ink that needs more than the natural distances widens the bar as a whole, so that equal notes stay even.
   const law = ideal.reduce((a, w) => a + w, 0);
   if (law > 0) {
     const grown = stretched([{ ideal, min }], 1) / law;
     ideal.forEach((w, i) => { ideal[i] = w * grown; });
   }
-  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
-  if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
+  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); least.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
+  if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; least[0] = 5 * SP; }
   const { rise, even } = evenRuns(ideal, min, runs);
   // Changes printed at the head of the bar.
   const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from) : 0)));
@@ -741,7 +749,7 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, rise, even, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min, rise, even }], 1), minSum: min.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min, rise, even }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 
@@ -778,8 +786,41 @@ function evenRuns(ideal, min, { within, joined }) {
   return { rise, even };
 }
 
-/** The distance from column `i` of a bar to the next when its line is stretched by `f`. */
-export const gapWidth = ({ min, ideal, rise, even }, i, f) => Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], even * f) : 0));
+/**
+ * The gaps of a bar whose columns stand as close as its needs allow, for a line
+ * that has no room for the even distances. Columns that are free to move keep
+ * their time between those that are not.
+ */
+function closest(ideal, needs) {
+  const n = ideal.length;
+  const rooms = needs.filter(([i, j]) => i < j).map(([i, j, ink, text, give = 0]) => [i, j, Math.max(ink - give, text)]);
+  for (let i = 0; i < n; i += 1) rooms.push([i, i + 1, 0]);
+  rooms.sort((a, b) => a[1] - b[1]);
+  const first = new Array(n + 1).fill(0);
+  for (const [i, j, room] of rooms) first[j] = Math.max(first[j], first[i] + room);
+  const last = new Array(n + 1).fill(first[n]);
+  for (const [i, j, room] of [...rooms].sort((a, b) => b[0] - a[0])) last[i] = Math.min(last[i], last[j] - room);
+  const law = [0];
+  ideal.forEach((w, i) => law.push(law[i] + w));
+  const x = [0];
+  let [a, b, k] = [0, 0, 0]; // the fixed columns on either side
+  for (let j = 1; j <= n; j += 1) {
+    if (j > b) { a = b; do b += 1; while (last[b] - first[b] > EPS); }
+    x[j] = Math.min(last[j], first[a] + ((law[j] - law[a]) / (law[b] - law[a] || 1)) * (first[b] - first[a]));
+    for (; k < rooms.length && rooms[k][1] === j; k += 1) x[j] = Math.max(x[j], x[rooms[k][0]] + rooms[k][2]);
+  }
+  return ideal.map((_, i) => x[i + 1] - x[i]);
+}
+
+/**
+ * The distance from column `i` of a bar to the next when its line is stretched
+ * by `f`. From 0 down to -1 the ink gives way: from even runs to the closest columns.
+ */
+export const gapWidth = ({ min, least = min, ideal, rise, even }, i, f) => (f < 0 ? min[i] + f * (min[i] - least[i])
+  : Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], even * f) : 0)));
+
+/** How far ledger lines reach past the head on a line stretched by `f`. */
+export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEAST);
 
 /** Width of a run of columns when every spring is scaled by `f`. */
 const stretched = (bars, f) => {
@@ -789,8 +830,9 @@ const stretched = (bars, f) => {
 };
 
 export function solveStretch(bars, target) {
-  let lo = 0;
-  let hi = 1;
+  const full = stretched(bars, 0) > target;
+  let lo = full ? -1 : 0;
+  let hi = full ? 0 : 1;
   while (stretched(bars, hi) < target && hi < 64) hi *= 2;
   for (let k = 0; k < 40; k += 1) {
     const mid = (lo + hi) / 2;
