@@ -24,6 +24,11 @@ const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
 const CROSS_CLEAR = 0.5 * SP; // from a beam between two staves down to a dynamic
 const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem hanging to such a beam; the second if nothing else fits
 const CROSS_GAP = 8 * SP; // the widest gap two staves open to keep a dynamic between them
+// The line that dynamics and hairpins of one staff share.
+const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
+const DYN_CLEAR = SP; // between the line and other ink
+const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
+const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
 const F_LEAN = 8; // an f leans this far past its width
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const LYRIC = 34;
@@ -517,6 +522,7 @@ export class SystemDrawer {
       return;
     }
     parts.push(svg, flag, trem);
+    if (trem) s.sky.add(...e.tremoloInk);
     s.sky.add(e.stemX - 1, e.stemX + (flag ? 20 : 1), Math.min(y0, y1), Math.max(y0, y1));
   }
 
@@ -524,7 +530,14 @@ export class SystemDrawer {
     const n = Math.min(5, strokes);
     const near = e.stemDown ? Math.max(...e.heads.map((h) => h.y)) : Math.min(...e.heads.map((h) => h.y));
     const mid = e.value.flags || e.beam ? tip + (e.stemDown ? -1 : 1) * (e.value.flags * 15 + n * 7) : (near + tip) / 2 + (e.stemDown ? 4 : -4);
-    return this.glyph(`tremolo${n}`, e.stemX, mid, 1, ' class="tremolo"');
+    return this.strokes(e, n, mid);
+  }
+
+  /** Tremolo strokes on a stem, and the room they take. */
+  strokes(e, n, y) {
+    const b = box(`tremolo${n}`);
+    e.tremoloInk = [e.stemX + b.x0, e.stemX + b.x1, y + b.y0, y + b.y1];
+    return this.glyph(`tremolo${n}`, e.stemX, y, 1, ' class="tremolo"');
   }
 
   drawGraces(s, parts, e, x) {
@@ -624,6 +637,7 @@ export class SystemDrawer {
     const target = home === s.staff ? this.voiceOut(s, beam.voice) : t.late;
     target.push(out.svg);
     notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom)));
+    notes.forEach((e) => { if (e.tremoloInk) t.sky.add(...e.tremoloInk); });
     for (let i = 1; i < notes.length; i += 1) {
       const [p, q] = [notes[i - 1], notes[i]];
       t.sky.add(p.stemX, q.stemX, Math.min(p.stemTip, q.stemTip), Math.max(p.stemTip, q.stemTip));
@@ -679,7 +693,7 @@ export class SystemDrawer {
   }
 
   tremoloAt(e, tip, dir) {
-    return this.glyph(`tremolo${Math.min(5, e.el.tremolo)}`, e.stemX, tip - dir * (e.value.flags * 15 + e.el.tremolo * 6 + 2), 1, ' class="tremolo"');
+    return this.strokes(e, Math.min(5, e.el.tremolo), tip - dir * (e.value.flags * 15 + e.el.tremolo * 6 + 2));
   }
 
   beamStrokes(notes, xs, yAt, dir, small = 1, strokes = []) {
@@ -1196,6 +1210,7 @@ export class SystemDrawer {
         const o = dir * k * 15;
         const [xa, xb] = [e.stemX + 6, f.stemX - 6];
         s.out.push(`<path class="tremolo" d="M${r1(xa)} ${r1(y0 + o)}L${r1(xb)} ${r1(y1 + o)}v${dir * 10}L${r1(xa)} ${r1(y0 + o + dir * 10)}Z"/>`);
+        s.sky.add(xa, xb, Math.min(y0, y1) + Math.min(o, o + dir * 10), Math.max(y0, y1) + Math.max(o, o + dir * 10));
       }
     });
   }
@@ -1241,28 +1256,78 @@ export class SystemDrawer {
     return letters ? [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))] : [-24, 10];
   }
 
-  /** Dynamics and the hairpins between them share one level. */
+  /**
+   * Dynamics close together sit side by side, never on top of each other, and
+   * each stays between the barlines of its bar.
+   */
+  spreadDynamics(items) {
+    const bars = this.bars.map((b, i) => [i ? b.x0 + 4 : -Infinity, b.x1 - 4]);
+    const by = (it, d) => { it.x0 += d; it.x1 += d; };
+    for (const side of [true, false]) {
+      const row = items.filter((o) => o.above === side).sort((a, b) => a.x0 - b.x0);
+      const ink = (it) => it.x1 + (/f$/.test(it.el.dynamic) ? F_LEAN : 0);
+      const push = () => row.forEach((it, i) => { if (i && it.x0 < row[i - 1].x1 + 5) by(it, row[i - 1].x1 + 5 - it.x0); });
+      for (const it of row) {
+        const [lo, hi] = bars[it.bar];
+        by(it, Math.min(0, hi - ink(it)));
+        by(it, Math.max(0, lo - it.x0));
+      }
+      push();
+      for (let i = row.length - 1; i >= 0; i -= 1) {
+        const it = row[i];
+        const next = row[i + 1];
+        const [lo, hi] = bars[it.bar];
+        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - ink(it), next ? next.x0 - 5 - it.x1 : 0)));
+      }
+      push();
+    }
+  }
+
+  /** The height, for its middle, at which a dynamic or hairpin clears the ink on its side by `gap`. */
+  dynamicLevel(s, it, gap) {
+    const [top, bottom] = it.hairpin ? [-12, 12] : this.dynamicInk(it.size).map((v) => v + 8);
+    const x1 = it.x1 + (it.hairpin ? 0 : F_LEAN);
+    return it.above ? Math.min(0, s.sky.topIn(it.x0, x1)) - gap - bottom : Math.max(80, s.sky.bottomIn(it.x0, x1)) + gap - top;
+  }
+
+  /**
+   * One line for all marks on one side of the staff, clear of the lowest ink
+   * under any of them. A few marks that would drag it down by more than
+   * DYN_DROP go lower alone, with the marks next to them.
+   */
+  dynamicLine(s, items) {
+    const { above } = items[0];
+    const d = above ? -1 : 1;
+    const chains = [];
+    for (const it of items) {
+      const last = chains[chains.length - 1];
+      if (last && it.x0 - last.x1 < 2 * SP) { last.items.push(it); last.x1 = Math.max(last.x1, it.x1); } else chains.push({ x1: it.x1, items: [it] });
+    }
+    const deepest = (c, gap) => Math.max(...c.items.map((it) => d * this.dynamicLevel(s, it, gap)));
+    chains.forEach((c) => { c.want = deepest(c, DYN_CLEAR); c.need = deepest(c, DYN_TIGHT); });
+    chains.sort((p, q) => p.want - q.want);
+    const rest = above ? -Infinity : 80 + DYN_LINE;
+    let level;
+    for (let n = 1; n <= chains.length; n += 1) {
+      level = Math.max(rest, chains[n - 1].want);
+      const out = chains.slice(n);
+      const few = out.length < 2 || out.reduce((sum, c) => sum + c.items.length, 0) * 3 <= items.length;
+      if (few && out.every((c) => c.need > level + DYN_DROP)) break; // eslint-disable-line no-loop-func
+    }
+    for (const c of chains) for (const it of c.items) it.mid = d * (c.need > level + DYN_DROP ? c.want : level);
+  }
+
+  /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
     const items = [];
-    for (const m of this.markers(s, (el) => el.dynamic !== undefined)) {
-      const size = this.dynamicSize(String(m.el.dynamic));
-      const cx = this.xAt(m.at) + HEAD_W / 2;
-      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el: m.el, above: m.el.placement === 'above' });
-    }
-    for (const e of this.staffEntries(s)) {
-      for (const d of [].concat(e.el.dynamics || [])) {
-        const size = this.dynamicSize(d);
-        const cx = e.x + HEAD_W / 2;
-        items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el: { dynamic: d }, above: false });
-      }
-    }
+    const add = (at, cx, el, above) => {
+      const size = this.dynamicSize(String(el.dynamic));
+      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
+    };
+    for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at) + HEAD_W / 2, m.el, m.el.placement === 'above');
+    for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e.at, e.x + HEAD_W / 2, { dynamic }, false);
     items.push(...(s.guests || []));
-    // Two dynamics close together sit side by side, never on top of each other.
-    items.sort((a, b) => a.x0 - b.x0);
-    items.forEach((it, i) => {
-      const prev = items.slice(0, i).reverse().find((o) => o.above === it.above);
-      if (prev && it.x0 < prev.x1 + 5) { const by = prev.x1 + 5 - it.x0; it.x0 += by; it.x1 += by; }
-    });
+    this.spreadDynamics(items);
     for (const it of [...items]) {
       if (it.above || this.fitBetween(s, it, items.filter((o) => o !== it && !o.above))) continue; // eslint-disable-line no-continue
       // No room under a beam between two staves: the mark goes below the lower one.
@@ -1289,37 +1354,40 @@ export class SystemDrawer {
         x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), h.to) - h.from) / (h.to - h.from),
       });
     }
-    // Neighbours that touch join one line.
+    // Marks that lie over each other cannot share a line: the later one goes outside.
     items.sort((a, b) => a.x0 - b.x0);
-    const lines = [];
-    for (const it of items) {
-      if (it.mid !== undefined) { lines.push({ x1: -Infinity, mid: it.mid, items: [it] }); continue; } // eslint-disable-line no-continue
-      const l = lines.find((q) => q.above === it.above && it.x0 - q.x1 < 60 && it.x0 > q.x1 - 14);
-      if (l) { l.items.push(it); l.x1 = Math.max(l.x1, it.x1); } else lines.push({ above: it.above, x1: it.x1, items: [it] });
-    }
-    for (const l of lines) {
-      const mid = l.mid !== undefined ? l.mid : l.above
-        ? Math.min(...l.items.map((i) => Math.min(-6, s.sky.topIn(i.x0, i.x1) - 6) - (i.hairpin ? 12 : Math.max(12, 8 + this.dynamicInk(i.size)[1]))))
-        : Math.max(...l.items.map((i) => Math.max(88, s.sky.bottomIn(i.x0, i.x1) + 7) + (i.hairpin ? 12 : 18)));
-      for (const it of l.items) {
-        if (it.hairpin) {
-          const wide = (at) => { const f = it.frac(at); return 11 * (it.hairpin.type === 'crescendo' ? f : 1 - f); };
-          const a = wide(Math.max(this.start, it.hairpin.from));
-          const z = wide(Math.min(this.end, it.hairpin.to));
-          s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
-          s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
-        } else {
-          const y = mid + 8;
-          if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
-          else {
-            let x = it.x0 - box(`dyn-${it.size.letters[0]}`).x0;
-            s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
-          }
-          const [top, bottom] = it.above || it.mid !== undefined ? this.dynamicInk(it.size) : [-24, 10];
-          s.sky.add(it.x0, it.x1, y + top, y + bottom);
-        }
+    const rows = [true, false].map((above) => {
+      const row = { line: [], over: [] };
+      let end = -Infinity;
+      for (const it of items) {
+        if (it.above !== above || it.mid !== undefined) continue; // eslint-disable-line no-continue
+        if (it.x0 > end - 14) { row.line.push(it); end = Math.max(end, it.x1); } else row.over.push(it);
       }
+      return row;
+    });
+    for (const { line: row } of rows) if (row.length) this.dynamicLine(s, row);
+    items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
+    for (const it of rows.flatMap((r) => r.over)) { it.mid = this.dynamicLevel(s, it, 7); this.drawDynamic(s, it); }
+  }
+
+  drawDynamic(s, it) {
+    const { mid } = it;
+    if (it.hairpin) {
+      const wide = (at) => { const f = it.frac(at); return 11 * (it.hairpin.type === 'crescendo' ? f : 1 - f); };
+      const a = wide(Math.max(this.start, it.hairpin.from));
+      const z = wide(Math.min(this.end, it.hairpin.to));
+      s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
+      s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
+      return;
     }
+    const y = mid + 8;
+    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
+    else {
+      let x = it.x0 - box(`dyn-${it.size.letters[0]}`).x0;
+      s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
+    }
+    const [top, bottom] = this.dynamicInk(it.size);
+    s.sky.add(it.x0, it.x1, y + top, y + bottom);
   }
 
   runsOf(el) {
