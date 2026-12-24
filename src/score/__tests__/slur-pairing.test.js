@@ -78,6 +78,50 @@ describe('slur pairing', () => {
     expect(slursOf(song)).toEqual([[0, 0, 0, 1], [0, 2, 0, 3]]);
   });
 
+  describe('a slur that changes voice', () => {
+    // Bars of quarters; `marks` maps a beat (counted over all bars) to its slur marks.
+    const line = (pitch, bars, marks) => Array.from({ length: bars * 4 }, (_, i) => q(pitch, ...(marks[i] || [])));
+
+    test('sets a whole chain of odd pairs right', () => {
+      // Voice by voice the first pairs would be 0-13 and 12-25, with 1 and 24 left over.
+      const song = oneStaff(
+        line('C5', 8, { 0: [start()], 13: [stop()], 24: [start()] }),
+        line('C4', 8, { 1: [stop()], 12: [start()], 25: [stop()] }),
+      );
+      expect(slursOf(song, 3000)).toEqual([[0, 0, 0, 1], [0, 12, 0, 13], [0, 24, 0, 25]]);
+    });
+
+    test('takes the nearest start, not one bars before it', () => {
+      const song = oneStaff(
+        line('C5', 4, { 14: [start()] }),
+        line('C4', 4, { 0: [start()], 15: [stop()] }),
+      );
+      expect(slursOf(song, 3000)).toEqual([[0, 14, 0, 15]]);
+    });
+
+    test('does not disturb long slurs that overlap in two voices or hands', () => {
+      const upper = line('C5', 4, { 0: [start()], 8: [stop()] });
+      const lower = line('C4', 4, { 7: [start()], 15: [stop()] });
+      expect(slursOf(oneStaff(upper, lower), 3000)).toEqual([[0, 0, 0, 8], [0, 7, 0, 15]]);
+      expect(slursOf(piano(upper, lower), 3000)).toEqual([[0, 0, 0, 8], [1, 7, 1, 15]]);
+    });
+
+    test('an end left over does not break up a short slur of one voice', () => {
+      const song = oneStaff(
+        line('C5', 1, { 0: [start()], 3: [stop()] }),
+        line('C4', 1, { 2: [stop()] }),
+      );
+      expect(slursOf(song)).toEqual([[0, 0, 0, 3]]);
+    });
+  });
+
+  test('a slur from one grace note to the next of the same note', () => {
+    const grace = (pitch, ...slurs) => ({ pitch, length: '1/16', slurs });
+    const main = { ...q('F5'), grace: [grace('C5', start()), grace('D5'), grace('E5', stop())] };
+    const song = { timeSignature: [4, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: [q('C5'), main, q('C5'), q('C5')] }] };
+    expect(slursOf(song)).toHaveLength(1);
+  });
+
   test('instruments that only share a brace never share a slur', () => {
     const song = piano(
       [q('C5'), q('D5'), q('E5', stop()), q('F5')],

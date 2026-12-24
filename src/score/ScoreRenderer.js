@@ -17,6 +17,60 @@ export const FONT_STACK = "'Times New Roman', Times, 'Liberation Serif', serif";
 // 1.75 mm to a staff space at 96 dpi, as in NotationRenderer.
 const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
 
+// What it costs a slur, in quarter notes of length, to end in another voice or on another staff.
+const VOICE_FEE = 4;
+const STAFF_FEE = 8;
+
+/**
+ * Joins the slur starts and stops of one instrument and number. Voices and
+ * hands may use a number at the same time, so a stop takes the latest open
+ * start of its own voice. A slur that changes voice leaves an end over there,
+ * or makes its voices pair ends that lie far apart: an end left over takes the
+ * nearest partner, also out of a pair that is longer, whose other end then
+ * looks on in the same way.
+ */
+const matchSlurs = (starts, stops) => {
+  const mate = new Map();
+  const free = (q) => !mate.has(q);
+  const join = (o, z) => { mate.set(o, z); mate.set(z, o); };
+  const before = (o, z) => o.at < z.at - EPS / 2;
+  const cost = (a, b) => {
+    const [o, z] = a.mark.type === 'start' ? [a, b] : [b, a];
+    if (!before(o, z)) return Infinity;
+    if (o.voice === z.voice) return z.at - o.at;
+    return z.at - o.at + (o.voice.staff === z.voice.staff ? VOICE_FEE : STAFF_FEE);
+  };
+  starts.sort((a, b) => a.at - b.at);
+  stops.sort((a, b) => a.at - b.at);
+  for (const z of stops) {
+    const o = starts.filter((q) => q.voice === z.voice && free(q) && before(q, z)).pop();
+    if (o) join(o, z);
+  }
+  // Each exchange puts a cheaper pair in the place of a dearer one, so this ends.
+  const left = [...stops, ...starts].filter(free);
+  while (left.length) {
+    const end = left.shift();
+    let best;
+    let least = Infinity;
+    for (const q of free(end) ? (end.mark.type === 'start' ? stops : starts) : []) {
+      const price = cost(end, q);
+      if (price < least && (free(q) || price < cost(q, mate.get(q)))) { best = q; least = price; }
+    }
+    if (best) {
+      const other = mate.get(best);
+      if (other) { mate.delete(other); left.push(other); }
+      join(best, end);
+    }
+  }
+  // Two short slurs that swap voices leave a stop, then a start, inside one pair.
+  for (const z of stops.filter(free)) {
+    const inside = (s) => starts.find((o) => free(o) && o.at >= z.at && before(o, mate.get(s)));
+    const s = starts.find((q) => !free(q) && before(q, z) && inside(q));
+    if (s) { join(inside(s), mate.get(s)); join(s, z); }
+  }
+  return starts.filter((o) => !free(o)).map((o) => [o, mate.get(o)]);
+};
+
 export class ScoreRenderer {
   /**
    * @param {Object} [options]
@@ -360,59 +414,28 @@ export class ScoreRenderer {
     }
   }
 
-  /**
-   * Numbered slurs. Two voices or hands may use one number at the same time,
-   * so a stop looks for its start in its own voice first. What that leaves
-   * over pairs within the staff, then across the staves of one instrument.
-   */
+  /** Numbered slurs: every end, by instrument and number, then joined in pairs. */
   pairSlurs() {
-    const { model } = this;
-    const pairs = [];
-    let starts = [];
-    let stops = [];
-    for (const voice of model.voices) {
+    const ends = new Map();
+    for (const voice of this.model.voices) {
       const instrument = this.instrumentOf(voice);
-      const open = [];
       for (const { entry: e } of voice.events) {
-        const take = (list, g) => {
-          const marks = [].concat(list || []);
-          // A grace note before the beat comes earlier than any note on it.
-          const at = e.at + (!g ? 0 : g.after ? EPS : -EPS);
-          for (const mark of marks.filter((m) => m.type === 'stop')) {
-            const end = { ref: { e, g }, mark, at, voice, instrument };
-            const i = open.map((o) => o.mark.id).lastIndexOf(mark.id);
-            if (i >= 0) pairs.push([open.splice(i, 1)[0], end]); else stops.push(end);
+        const take = (list, g, at) => {
+          for (const mark of [].concat(list || [])) {
+            const key = `${instrument} ${mark.id}`;
+            if (!ends.has(key)) ends.set(key, { start: [], stop: [] });
+            const same = ends.get(key)[mark.type];
+            if (same) same.push({ ref: { e, g }, mark, at, voice });
           }
-          for (const mark of marks.filter((m) => m.type === 'start')) open.push({ ref: { e, g }, mark, at, voice, instrument });
         };
-        e.graces.filter((g) => !g.after).forEach((g) => take(g.src.slurs, g));
-        take(e.el.slurs);
-        e.graces.filter((g) => g.after).forEach((g) => take(g.src.slurs, g));
+        const before = e.graces.filter((g) => !g.after);
+        before.forEach((g, i) => take(g.src.slurs, g, e.at - EPS * (before.length - i)));
+        take(e.el.slurs, undefined, e.at);
+        e.graces.filter((g) => g.after).forEach((g, i) => take(g.src.slurs, g, e.at + EPS * (i + 1)));
       }
-      starts.push(...open);
-    }
-    for (const near of [(o, z) => o.voice.staff === z.voice.staff, (o, z) => o.instrument === z.instrument]) {
-      starts.sort((a, b) => a.at - b.at);
-      stops = stops.sort((a, b) => a.at - b.at).filter((z) => {
-        const o = starts.filter((q) => q.at < z.at - EPS / 2 && q.mark.id === z.mark.id && near(q, z)).pop();
-        if (!o) return true;
-        starts = starts.filter((q) => q !== o);
-        pairs.push([o, z]);
-        return false;
-      });
-    }
-    // Two slurs that swap voices leave a stop, then a start, inside one pair.
-    for (const z of stops) {
-      const lies = ([a, b], o) => a.at < z.at - EPS / 2 && z.at <= o.at && o.at < b.at - EPS / 2;
-      const alike = (o) => o.instrument === z.instrument && o.mark.id === z.mark.id;
-      const pair = pairs.find((q) => alike(q[0]) && starts.some((o) => alike(o) && lies(q, o)));
-      if (!pair) continue; // eslint-disable-line no-continue
-      const o = starts.find((q) => alike(q) && lies(pair, q));
-      starts = starts.filter((q) => q !== o);
-      pairs.push([o, pair[1]]);
-      pair[1] = z;
     }
     const shown = ({ e, g }) => Boolean(g) || !e.hidden;
+    const pairs = [...ends.values()].flatMap(({ start, stop }) => matchSlurs(start, stop));
     pairs.sort(([, a], [, b]) => a.at - b.at);
     for (const [o, z] of pairs) if (shown(o.ref) && shown(z.ref)) this.addSlur(o.ref, z.ref, o.mark);
   }
