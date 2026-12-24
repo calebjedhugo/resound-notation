@@ -224,7 +224,9 @@ function nestTuplets(items, report) {
         const x = it.ratio[0] * outer[1];
         const y = it.ratio[1] * outer[0];
         const g = stack.length === 1 && starts.length === 1 ? 1 : gcd(x, y);
-        own = [x / g, y / g];
+        // Finale reduces that ratio (6:4 to 3:2); the number to print is in the tag.
+        const printed = a ? num(childText(a, 'tuplet-number'), 0) : 0;
+        own = printed > 0 ? [printed, (printed * y) / x] : [x / g, y / g];
       } else if (a && b) own = [num(childText(a, 'tuplet-number'), 1), num(childText(b, 'tuplet-number'), 1)];
       else { own = [1, 1]; report.add('nested tuplet without its own ratio', it.where); }
       open(own, [outer[0] * own[0], outer[1] * own[1]], {
