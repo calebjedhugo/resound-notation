@@ -31,6 +31,8 @@ const SIGNS = {
   breath: { glyph: 'breathMarkComma', next: 12, bar: 20 },
   caesura: { glyph: 'caesura', next: 12, bar: 12 },
 };
+const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead
+const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
 const MARK = 8; // barline to a ledger line, dynamic or fermata
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
@@ -173,7 +175,8 @@ function layoutStack(entries) {
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
-    e.dotX = right - e.dx + 7;
+    const flag = e.value.flags && !e.beam && !e.stemDown && e.value.stem && e.el.stem !== 'none';
+    e.dotX = Math.max(right - e.dx, flag ? (HEAD_W + FLAG_W) * e.scale : 0) + 7;
     const taken = new Set();
     e.dotYs = [...e.heads].sort((a, b) => b.note.pos - a.note.pos).map((h) => {
       let p = h.note.pos % 2 === 0 ? h.note.pos + (e.forced === 'down' && !e.alone ? -1 : 1) : h.note.pos;
@@ -182,8 +185,8 @@ function layoutStack(entries) {
       return yOf(p);
     });
   }
-  const dotted = Math.max(0, ...sounding.map((e) => e.dots));
-  if (dotted) right += 7 + dotted * 11;
+  right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + e.dotX + e.dots * 11));
+  right = Math.max(right, ...sounding.filter((e) => [].concat(e.el.trillLine).includes('start')).map((e) => e.dx + TRILL_W));
   for (const e of sounding) {
     if (e.value.flags && !e.beam && e.value.stem && e.el.stem !== 'none') right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
     if (e.el.arpeggio) { left -= 16; e.arpX = left + 4 - e.dx; }

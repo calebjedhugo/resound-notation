@@ -733,7 +733,7 @@ export class SystemDrawer {
         const next = Math.min(this.x1 - 6, t.from.at + t.from.dur < this.end - EPS ? this.xAt(t.from.at + t.from.dur) - 8 : Infinity);
         xz = Math.max(xa + 24, Math.min(xa + 90, next));
       }
-      if (t.from.dots && a && !single) xa += 8 + 10 * t.from.dots;
+      if (t.from.dots && a && !single) xa = Math.max(xa + 8 + 10 * t.from.dots, t.from.x + t.from.dotX + 11 * t.from.dots);
       if (xz - xa < 14) { const c = (xa + xz) / 2; xa = c - 8; xz = c + 8; }
       const ya = y + (up ? -1 : 1) * (single ? 13 : 5);
       target.late.push(this.arc(xa, ya, xz, ya, up, Math.min(18, 8 + (xz - xa) * 0.05), 'tie', 4));
@@ -801,7 +801,7 @@ export class SystemDrawer {
   drawGraceMarks(s) {
     const order = ['staccato', 'staccatissimo', 'tenuto', 'accent', 'marcato'];
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) for (const g of e.graces) {
-      const marks = [].concat(g.src.articulation || []).flatMap((a) => (a === 'portato' ? ['tenuto', 'staccato'] : a)).filter((a) => order.includes(a));
+      const marks = [...new Set([].concat(g.src.articulation || []).flatMap((a) => (a === 'portato' ? ['tenuto', 'staccato'] : a)))].filter((a) => order.includes(a));
       if (!marks.length || g.hidden || g.sys !== this) continue; // eslint-disable-line no-continue
       marks.sort((a, z) => order.indexOf(a) - order.indexOf(z));
       const strong = marks.some((a) => a !== 'staccato' && a !== 'tenuto');
@@ -1007,16 +1007,31 @@ export class SystemDrawer {
       if (t.from.at >= this.end - EPS || z <= this.start + EPS) continue; // eslint-disable-line no-continue
       const here = t.from.at >= this.start - EPS && t.from.x !== undefined;
       const x0 = here ? (t.from.trillAt ? t.from.trillAt.x1 + 4 : t.from.x) : this.x0 + this.preludeW - 8;
-      const sign = z <= this.end + EPS && (t.to || t.from).signs[0];
-      const x1 = Math.max(x0 + 12, Math.min(z >= this.end - EPS ? this.x1 - 10 : this.xAt(z) - 14, sign ? sign.absX - 8 : Infinity));
+      const last = t.to || t.from;
+      const sign = z <= this.end + EPS && last.signs[0];
+      const step = GLYPHS.wiggleTrill.advance * FU;
+      const waves = Math.floor((Math.min(this.trillEnd(all, last, z), sign ? sign.absX - 10 : Infinity) - x0) / step);
+      if (waves < 1) continue; // eslint-disable-line no-continue
+      const x1 = x0 + waves * step;
       let y = here && t.from.trillAt ? t.from.trillAt.y - 10 : null;
-      if (y === null || s.sky.topIn(x0 + 6, x1) < y + 8) y = this.outside(s, x0, x1, true, 14)[0] + 7;
+      if (y === null || s.sky.topIn(x0 + 12, x1) < y + 8) y = this.outside(s, x0, x1, true, 14)[0] + 7;
       s.sky.add(x0, x1, y - 7, y + 7);
       s.out.push(this.wavy(x0, x1, y));
     }
     this.drawBreaths(s);
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
     this.drawPairTremolos(s, entries);
+  }
+
+  /** A trill's line ends just before the barline or the next ink on its staff: graces, accidental, head, sign or rest. */
+  trillEnd(entries, last, z) {
+    const gap = SP / 2;
+    const bar = this.bars.find((b) => z < b.bar.start + b.bar.beats + EPS) || this.bars[this.bars.length - 1];
+    const atBarline = z > bar.bar.start + bar.bar.beats - EPS;
+    const ink = (x, heads) => heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0));
+    const graces = (e, after) => e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).flatMap((g) => ink(g.absX, g.heads));
+    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
+    return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, ...graces(last, true).map((x) => x - gap));
   }
 
   /**

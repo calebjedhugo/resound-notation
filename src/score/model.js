@@ -272,7 +272,7 @@ export function buildModel(input) {
           id: `${staff.index}.${voice.slot}.${ev.at.toFixed(4)}`,
           ev, el: lead, staff, voice, bar: bi, beat: ev.at - bars[bi].start, at: ev.at, dur: ev.dur,
           rest: pitched.length === 0, hidden, fullMeasure: Boolean(lead.fullMeasure), value: lead.fullMeasure ? valueOf('1/1') : valueOf(lead.length),
-          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: asList(lead.articulation), ornaments: asList(lead.ornament),
+          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: [...new Set(asList(lead.articulation))], ornaments: asList(lead.ornament),
         };
         ev.entry = entry;
         entry.notes = pitched.map((n) => {

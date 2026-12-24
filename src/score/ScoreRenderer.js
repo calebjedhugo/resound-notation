@@ -113,10 +113,13 @@ export class ScoreRenderer {
         }
       }
       const openTrill = [];
+      // The stop of a trill line may stand on the note after it. Only a tie carries the trill on to that note.
+      const lastTrilled = (from, stop) => (this.ties.some((t) => t.to === stop) ? stop
+        : entries.filter((e) => e.voice === from.voice && !e.rest && e.at > from.at && e.at < stop.at - 1e-4).pop() || from);
       for (const e of entries) {
         for (const t of [].concat(e.el.trillLine || [])) {
           if (t === 'start') openTrill.push(e);
-          else if (openTrill.length) this.trills.push({ staff, from: openTrill.shift(), to: e });
+          else if (openTrill.length) { const from = openTrill.shift(); this.trills.push({ staff, from, to: lastTrilled(from, e) }); }
         }
       }
       openTrill.forEach((e) => this.trills.push({ staff, from: e, to: null }));
@@ -287,7 +290,7 @@ export class ScoreRenderer {
     };
     if (title) centre(title, 84, ' class="title"');
     if (subtitle) centre(subtitle, 44, ' class="subtitle"');
-    for (const c of [composer, arranger && `arr. ${arranger}`]) {
+    for (const c of [composer, arranger && (/^\s*arr(\.|\s|ang)/i.test(arranger) ? arranger : `arr. ${arranger}`)]) {
       if (c) { y += 46; parts.push(`<text class="composer" x="${width - 6}" y="${Math.round(y)}" font-size="36" text-anchor="end">${esc(c)}</text>`); }
     }
     return y + 50;
