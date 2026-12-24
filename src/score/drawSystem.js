@@ -1747,8 +1747,9 @@ export class SystemDrawer {
    * Bend a slur until it clears the ink under it. Its middle rises first, more so on
    * the side of the obstacle, up to `top`; only then an end moves, as `ends` says.
    * Far from its ends it keeps a good distance (`pads`) if a modest bow gives it that.
+   * Null: an end would have to go beyond `limit`. If no more than `spare` is wanting it stays there.
    */
-  fitSlur(from, to, up, ink, { pads, top, ends, small, limit = Infinity }) {
+  fitSlur(from, to, up, ink, { pads, top, ends, small, limit = Infinity, spare = 0 }) {
     const d = up ? -1 : 1;
     const base = Math.min(top, this.plainBow(from, to, small));
     let [a, z, h1, h2] = [from, to, base, base];
@@ -1777,7 +1778,9 @@ export class SystemDrawer {
         const by = d * Math.min(6, hit);
         if (first) a = [a[0], a[1] + by];
         if (second) z = [z[0], z[1] + by];
-        if (Math.max(Math.abs(a[1] - from[1]), Math.abs(z[1] - to[1])) > limit) return null;
+        const [da, dz] = [d * (a[1] - from[1]), d * (z[1] - to[1])];
+        if (Math.max(da, dz) > limit + spare) return null;
+        if (Math.max(da, dz) > limit) return [[a[0], from[1] + d * Math.min(da, limit)], [z[0], to[1] + d * Math.min(dz, limit)], up, h1, h2];
       }
     }
     return [a, z, up, h1, h2];
@@ -1852,9 +1855,10 @@ export class SystemDrawer {
         // Between two hands an end stays by its note, even if the arc then meets another voice.
         // On one staff the slur's own notes come first if there is no way round all voices.
         const bend = (one, other, stacks) => {
-          for (const others of cross ? [null] : [!(Z && Z.under), false]) {
-            const ink = cross ? this.crossInk(q, wait ? null : s, undefined, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
-            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity } : others ? { limit: 2 * SP } : {});
+          // By half spaces first; where that leaves no way between two staves, by the notes' own width.
+          for (const others of wait ? [undefined, 2] : cross ? [undefined] : [!(Z && Z.under), false]) {
+            const ink = cross ? this.crossInk(q, wait ? null : s, others, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
+            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0 } : others ? { limit: 2 * SP } : {});
             if (shape) return { shape, ink: cross || others || (Z && Z.under) ? ink : null };
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
