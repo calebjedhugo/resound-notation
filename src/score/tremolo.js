@@ -1,4 +1,4 @@
-/** The strokes, or the z of a buzz roll, that stand on the stem of one note. */
+/** The strokes, or the z of a buzz roll, that stand on the stem of one note, and those between two. */
 import { SP, box, width } from './metrics.js';
 
 const HEAD_HALF = 0.5 * SP; // of a notehead's height
@@ -46,3 +46,18 @@ export const tremoloStem = (e, sign, ink) => tremoloBack(e, sign, ink) + sign.ha
 
 /** From the head's middle to that of the sign on a note without a stem. */
 export const tremoloAlone = (e, sign) => Math.max(STEM * e.scale, tremoloStem(e, sign, 0)) - tremoloBack(e, sign, 0);
+
+const PAIR_CLEAR = [0.5 * SP, SP]; // from the strokes between two notes to a stem, or to the ink of a chord without one
+const PAIR_STROKE = 1.5 * SP; // the shortest of those strokes
+
+/** The room between such stems or chords. */
+export const PAIR_ROOM = PAIR_STROKE + 2 * PAIR_CLEAR[0];
+
+/** How far the strokes stay from either side of `room`. */
+export const pairClear = (room) => Math.max(PAIR_CLEAR[0], Math.min(PAIR_CLEAR[1], (room - PAIR_STROKE) / 2));
+
+/** How many strokes meet at a note's stem: its beams, and those of a tremolo with its neighbour. */
+export const strokeCount = (e) => e.value.flags + (e.pair ? e.pair.strokes : 0);
+
+/** How far strokes that float between two chords rise over a length `long`. */
+export const floatRise = (long) => Math.min(0.35 * SP, 0.06 * long);

@@ -12,7 +12,7 @@ import {
 } from './spacing.js';
 import { clefParts, linesAt } from './model.js';
 import { beamLine, crossBeamRise, stemReach } from './beamLine.js';
-import { tremoloSign, flagDepth, tremoloBack, tremoloStem, tremoloAlone } from './tremolo.js';
+import { tremoloSign, flagDepth, tremoloBack, tremoloStem, tremoloAlone, pairClear, strokeCount, floatRise } from './tremolo.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -221,7 +221,7 @@ export class SystemDrawer {
   draw(systemWidth) {
     this.layoutX(systemWidth);
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [], ledgers: [],
+      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [], floating: [], ledgers: [],
     }));
     this.later = [];
     this.waves = [];
@@ -312,6 +312,7 @@ export class SystemDrawer {
     for (const beam of s.beams) this.drawBeam(s, beam);
     // These rests give way to stems and beams, so they come last.
     for (const args of s.lateRests) this.drawRest(s, ...args);
+    for (const args of s.floating) this.drawFloating(s, ...args);
     // Courtesy key and time for a change that opens the next line.
     const next = this.model.bars[this.last + 1];
     if (next) {
@@ -748,6 +749,7 @@ export class SystemDrawer {
     if (beam.cross) {
       const [upper, lower] = this.stavesOf(notes);
       if (upper !== lower) {
+        if (beam.floats && beam.split) { s.floating.push([beam, notes, ends]); return; }
         const c = { beam, ends, split: beam.split, notes, upper, lower };
         this.crossBeams.push(c);
         if (c.split) return;
@@ -757,6 +759,7 @@ export class SystemDrawer {
         return;
       }
     }
+    if (beam.floats) { s.floating.push([beam, notes, ends]); return; }
     const home = notes[0].notes[0].staff;
     const t = this.staves[home.index];
     const dir = notes[0].stemDown ? 1 : -1; // not the beam's: one between staves may have only one staff's notes in this line
@@ -769,6 +772,33 @@ export class SystemDrawer {
     notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom)));
     notes.forEach((e) => { if (e.tremoloInk) t.sky.add(...e.tremoloInk); });
     this.beamSky(t, out);
+  }
+
+  /**
+   * The strokes between two chords in tremolo without stems: where the beam of
+   * stems without length would be, level with the outermost head on their
+   * side, or as near to that as other ink allows.
+   */
+  drawFloating(s, beam, notes, ends) {
+    const dir = notes[0].stemDown ? 1 : -1;
+    const index = this.stavesOf(notes)[dir > 0 ? 1 : 0];
+    const t = this.staves[index];
+    const small = notes.every((e) => e.cue) ? 0.75 : 1;
+    const outer = notes.map((e) => e.heads.filter((h) => h.note.staff.index === index).map((h) => dir * h.y)).filter((ys) => ys.length).map((ys) => Math.max(...ys));
+    const runs = this.beamRuns(notes, notes.map((e) => e.stemX), { small, ends });
+    const { xa, xb } = runs[0];
+    const rise = dir * Math.sign(outer[outer.length - 1] - outer[0]) * floatRise(xb - xa);
+    const tall = beamDepth(runs.length, small) + Math.abs(rise);
+    const clear = 0.5 * SP * small;
+    const beside = t.sky.boxes.filter((k) => k.x1 > xa && k.x0 < xb);
+    const wanted = dir * Math.max(...outer) + (dir * (0.5 * SP * small + Math.abs(rise)) - dir * tall) / 2;
+    const free = (y) => !beside.some((k) => k.y1 > y - tall / 2 - clear && k.y0 < y + tall / 2 + clear);
+    let middle = wanted;
+    for (let k = 1; k < 40 && !free(middle); k += 1) middle = wanted + (k % 2 ? dir : -dir) * Math.ceil(k / 2) * (SP / 2);
+    const yAt = (x) => middle + (dir * beamDepth(runs.length, small)) / 2 + rise * ((x - xa) / (xb - xa) - 0.5);
+    const svg = this.beamStrokes(notes, notes.map((e) => e.stemX), yAt, dir, { small, ends });
+    (t === s ? this.voiceOut(s, beam.voice) : t.late).push(svg);
+    t.sky.add(xa, xb, middle - tall / 2, middle + tall / 2, { floatsFrom: beam.entries[0].at });
   }
 
   /**
@@ -814,7 +844,7 @@ export class SystemDrawer {
     const n = notes.length;
     const xs = notes.map((e) => e.stemX);
     const span = xs[n - 1] - xs[0] || 1;
-    const maxFlags = Math.max(...notes.map((e) => e.value.flags));
+    const maxFlags = Math.max(...notes.map(strokeCount));
     const small = notes.every((e) => e.cue) ? 0.75 : 1;
     const heads = near.map((y) => (dir * (y - 40)) / SP);
     const signs = notes.map(tremoloSign);
@@ -846,15 +876,15 @@ export class SystemDrawer {
   beamStrokes(notes, xs, yAt, dir, look, strokes = []) {
     const { small } = look;
     const th = BEAM * small;
-    return this.beamRuns(notes, xs, look).map(({ xa, xb, level }) => {
+    return this.beamRuns(notes, xs, look).map(({ xa, xb, level, tremolo }) => {
       const o = -dir * level * (BEAM + BEAM_GAP) * small;
       strokes.push({ dir, xa, xb, edge: (x) => yAt(x) + o - dir * th }); // the side toward the notes
-      return this.beamStroke(xa, xb, (x) => yAt(x) + o, -dir * th);
+      return this.beamStroke(xa, xb, (x) => yAt(x) + o, -dir * th, tremolo);
     }).join('');
   }
 
-  beamStroke(xa, xb, edge, thick) {
-    return `<path class="beam" d="M${r1(xa)} ${r1(edge(xa))}L${r1(xb)} ${r1(edge(xb))}v${r1(thick)}L${r1(xa)} ${r1(edge(xa) + thick)}Z"/>`;
+  beamStroke(xa, xb, edge, thick, tremolo) {
+    return `<path class="${tremolo ? 'tremolo' : 'beam'}" d="M${r1(xa)} ${r1(edge(xa))}L${r1(xb)} ${r1(edge(xb))}v${r1(thick)}L${r1(xa)} ${r1(edge(xa) + thick)}Z"/>`;
   }
 
   /** What the strokes of a beam join: notes `from` to `to`, the main beam (level 0) first. */
@@ -884,7 +914,28 @@ export class SystemDrawer {
         i = j + 1;
       }
     }
+    for (let i = 1; i < n; i += 1) {
+      const { pair, value } = list[i];
+      if (!pair || pair.from !== list[i - 1]) continue; // eslint-disable-line no-continue
+      const [xa, xb] = this.pairSpan(pair, i > first ? null : xs[i - 1], i <= last ? null : xs[i], stem);
+      for (let k = 0; k < pair.strokes; k += 1) runs.push({ from: Math.max(i - 1, first) - first, to: Math.min(i, last) - first, xa, xb, level: value.flags + k, tremolo: true });
+    }
     return runs;
+  }
+
+  /**
+   * Where the strokes between two notes in tremolo begin and end: at the stems
+   * of half notes, else clear of both notes. `start` and `end` are given where
+   * the line breaks between them.
+   */
+  pairSpan({ from, to, joined, floats }, start, end, stem) {
+    if (joined) return [start ?? from.stemX - stem / 2, end ?? to.stemX + stem / 2];
+    const edge = (e, side) => (floats ? e.x - e.dx + e.room[side] : e.stemX);
+    if (start !== null) { const x = edge(to, 0) - pairClear(0); return [Math.min(start, x - SP), x]; }
+    if (end !== null) { const x = edge(from, 1) + pairClear(0); return [x, Math.max(end, x + SP)]; }
+    const [a, b] = [edge(from, 1), edge(to, 0)];
+    const clear = pairClear(b - a);
+    return [a + clear, b - clear];
   }
 
   /** The side of a lone short note's stub: as the song says, else toward the note it shares a beat with. */
@@ -956,12 +1007,12 @@ export class SystemDrawer {
    */
   crossStrokes(c) {
     c.strokes = [];
-    for (const { from, to, xa, xb, level } of this.beamRuns(c.notes, c.notes.map((e) => e.stemX), { ends: c.ends })) {
+    for (const { from, to, xa, xb, level, tremolo } of this.beamRuns(c.notes, c.notes.map((e) => e.stemX), { ends: c.ends })) {
       const hanging = c.notes.slice(from, to + 1).filter((e) => c.hang.includes(e)).length;
       const over = hanging && hanging <= to - from ? c.beam.stemDown : hanging > 0;
       const side = level && (over ? -1 : 1);
       const before = c.strokes.filter((k) => k.side === side && k.from <= to && k.to >= from).map((k) => k.row * side);
-      c.strokes.push({ from, to, xa, xb, side, row: level && side * (1 + Math.max(0, ...before)) });
+      c.strokes.push({ from, to, xa, xb, tremolo, side, row: level && side * (1 + Math.max(0, ...before)) });
     }
     const rows = c.strokes.map((k) => k.row);
     c.over = -Math.min(...rows);
@@ -1011,7 +1062,7 @@ export class SystemDrawer {
     const { xs, yAt, stems } = this.crossBeamShape(c, this.staves[c.upper].y, this.staves[c.lower].y);
     stems.forEach(([x, y0, y1], i) => {
       const e = c.notes[i];
-      if (e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, STEM));
+      if (!c.beam.floats && e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, STEM));
       // For the marks there, the tip is the far side of all strokes that pass the stem.
       const rows = c.strokes.filter((k) => k.from <= i && k.to >= i).map((k) => k.row);
       const hangs = c.hang.includes(e);
@@ -1020,7 +1071,7 @@ export class SystemDrawer {
       if (sign) this.overlay.push(this.drawTremolo(e, sign, x, y1 + (hangs ? -1 : 1) * tremoloBack(e, sign, beamDepth(1 + Math.max(0, ...rows.map((n) => (hangs ? -n : n)))))));
       e.stemTip = y1 + beyond * (BEAM + BEAM_GAP) - this.staves[e.notes[0].staff.index].y;
     });
-    for (const { xa, xb, row } of c.strokes) this.overlay.push(this.beamStroke(xa, xb, (x) => yAt(x) + row * (BEAM + BEAM_GAP), -BEAM));
+    for (const { xa, xb, row, tremolo } of c.strokes) this.overlay.push(this.beamStroke(xa, xb, (x) => yAt(x) + row * (BEAM + BEAM_GAP), -BEAM, tremolo));
   }
 
   /**
@@ -1199,7 +1250,7 @@ export class SystemDrawer {
       const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * src.scale;
       let xa = a ? this.tieEnd(t.from, t.note, up, inner, true) : 0;
       let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
-      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa);
+      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa, ya);
       // From the line before: from just after the signatures, nearer to them when its note is close.
       if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
       // Where the notes stand close it comes nearer to them, but is always there to see.
@@ -1263,7 +1314,7 @@ export class SystemDrawer {
   }
 
   /** A tie that only rings on reaches toward what its staff shows next, or to the barline. */
-  ringEnd(e, staff, xa) {
+  ringEnd(e, staff, xa, y) {
     const b = this.bars.find((q) => e.at < q.bar.start + q.bar.beats - EPS);
     const after = staff.bars[b.bi + 1];
     let end = Infinity;
@@ -1272,6 +1323,8 @@ export class SystemDrawer {
       const ink = (o.heads || []).flatMap((h) => [h.dx, h.accidental ? h.accidental.dx : 0]);
       end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((g) => g.absX ?? Infinity));
     }
+    // Also toward the strokes of a tremolo at its height.
+    for (const k of this.staves[staff.index].sky.boxes) if (k.floatsFrom >= e.at - EPS && k.y0 < y + SP && k.y1 > y - SP) end = Math.min(end, k.x0);
     if (end < Infinity) return end - Math.max(5, Math.min(0.8 * SP, end - xa - 2 * SP));
     return b.x1 - 3 - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
   }
@@ -1910,7 +1963,6 @@ export class SystemDrawer {
     }
     this.drawBreaths(s);
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
-    this.drawPairTremolos(s, entries);
   }
 
   /** An ornament or the like centred on cx; its baseline is no lower than `floor`. Returns the baseline. */
@@ -2047,23 +2099,6 @@ export class SystemDrawer {
       const [p, r] = [i, i + 1].map((t) => y0 + ((y1 - y0) * t) / steps);
       s.sky.add(x0 + ((x1 - x0) * i) / steps, x0 + ((x1 - x0) * (i + 1)) / steps, Math.min(p, r) - 3, Math.max(p, r) + 3);
     }
-  }
-
-  drawPairTremolos(s, entries) {
-    entries.forEach((e, i) => {
-      if (!e.el.tremolo || e.el.tremolo.type !== 'start') return;
-      const f = entries.slice(i + 1).find((o) => o.voice === e.voice && o.el.tremolo && o.el.tremolo.type === 'stop');
-      if (!f) return;
-      const y0 = e.stemTip !== undefined ? e.stemTip : 40;
-      const y1 = f.stemTip !== undefined ? f.stemTip : 40;
-      const dir = e.stemDown ? -1 : 1;
-      for (let k = 0; k < e.el.tremolo.strokes; k += 1) {
-        const o = dir * k * 15;
-        const [xa, xb] = [e.stemX + 6, f.stemX - 6];
-        s.out.push(`<path class="tremolo" d="M${r1(xa)} ${r1(y0 + o)}L${r1(xb)} ${r1(y1 + o)}v${dir * 10}L${r1(xa)} ${r1(y0 + o + dir * 10)}Z"/>`);
-        s.sky.add(xa, xb, Math.min(y0, y1) + Math.min(o, o + dir * 10), Math.max(y0, y1) + Math.max(o, o + dir * 10));
-      }
-    });
   }
 
   drawOttavas(s, above) {

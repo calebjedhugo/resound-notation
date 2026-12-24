@@ -349,7 +349,7 @@ export function buildModel(input) {
     }
   }
 
-  for (const voice of voices) beamVoice(voice, bars);
+  for (const voice of voices) { beamVoice(voice, bars); pairTremolos(voice); }
   for (const staff of staves) resolveAccidentals(staff, staves);
   voices.forEach(placeVisitors);
   assignStems(voices);
@@ -512,6 +512,37 @@ function beamVoice(voice, bars) {
       }
       add(run);
     }
+  });
+}
+
+/**
+ * Two notes in tremolo share their strokes like the notes of a beam, so they
+ * are one: `e.pair` on both of them, `floats` where there are no stems to join.
+ */
+function pairTremolos(voice) {
+  const entries = voice.events.map((ev) => ev.entry);
+  const half = (e, type) => e && !e.rest && !e.hidden && e.el.tremolo && e.el.tremolo.type === type;
+  const leaveBeam = (e) => {
+    if (!e.beam) return;
+    const { beam } = e;
+    e.beam = undefined;
+    beam.entries = beam.entries.filter((o) => o !== e);
+    if (beam.entries.length > 1) return;
+    beam.entries.forEach((o) => { o.beam = undefined; });
+    voice.beams.splice(voice.beams.indexOf(beam), 1);
+  };
+  entries.forEach((from, i) => {
+    const to = entries[i + 1];
+    if (!half(from, 'start') || !half(to, 'stop')) return;
+    const floats = [from, to].some((e) => !e.value.stem || e.el.stem === 'none');
+    from.pair = { from, to, strokes: from.el.tremolo.strokes, joined: !floats && from.value.head === 'half', floats };
+    to.pair = from.pair;
+    if (from.beam && from.beam === to.beam && !floats) return;
+    [from, to].forEach(leaveBeam);
+    const beam = { entries: [from, to], voice, floats };
+    voice.beams.push(beam);
+    from.beam = beam;
+    to.beam = beam;
   });
 }
 

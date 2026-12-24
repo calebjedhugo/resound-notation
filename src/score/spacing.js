@@ -9,7 +9,7 @@ import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
 import { clefParts, stemDownFor } from './model.js';
-import { tremoloSign } from './tremolo.js';
+import { tremoloSign, PAIR_ROOM } from './tremolo.js';
 import { getKeySignature } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -336,6 +336,7 @@ function layoutStack(entries) {
     if (sign && e.stemDown) left = Math.min(left, e.dx - sign.wide);
     else if (sign) right = Math.max(right, e.dx + e.headW + sign.wide);
   }
+  for (const e of sounding) if (e.pair) e.room = [left, right];
   let textL = 0;
   let textR = 0;
   for (const e of entries) {
@@ -493,8 +494,7 @@ export function measureBar(model, bi, common) {
       if (before.length && e.hidden) closing.push({ e, list, graces: before, beat: e.beat });
       e.signs = [];
       // Two notes in tremolo are one sound: its breath comes after both.
-      const pair = e.el.tremolo && e.el.tremolo.type === 'start' && sb.entries.find((o) => o.voice === e.voice && o.beat > e.beat && o.el.tremolo && o.el.tremolo.type === 'stop');
-      const { beat: start, dur } = pair || e;
+      const { beat: start, dur } = e.pair && e.pair.to.bar === bi ? e.pair.to : e;
       for (const kind of Object.keys(SIGNS)) {
         const beat = start + dur;
         if (e.hidden || !e.articulations.includes(kind)) continue; // eslint-disable-line no-continue
@@ -581,6 +581,16 @@ export function measureBar(model, bi, common) {
     // Past the end of the bar the next one adds its own lead.
     else if (a) needs.push([index.get(a.key), Math.min(n, index.get(a.key) + 1), a.right * a.size + room, 0]);
   }
+  for (const staff of model.staves) {
+    for (const e of staff.bars[bi].entries) {
+      if (!e.pair || e !== e.pair.from) continue; // eslint-disable-line no-continue
+      const { to, floats } = e.pair;
+      const stem = (o) => o.dx + (o.stemDown ? 0 : o.headW);
+      const [i, j] = [e, to].map((o) => (o.bar === bi ? index.get(Math.round(o.beat * 4096)) : n));
+      const next = to.bar !== bi ? 0 : floats ? to.room[0] : stem(to);
+      needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + PAIR_ROOM) * staff.size, 0]);
+    }
+  }
   for (const list of staffStacks) {
     list.forEach((s, k) => {
       const i = index.get(s.key);
@@ -636,7 +646,7 @@ export function measureBar(model, bi, common) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
   };
 }
 
@@ -697,6 +707,7 @@ export function breakSystems(sizes, available) {
       const r = room / ideal;
       let bad = r >= 1 ? (last ? 0.02 * (r - 1) : (r - 1) ** 2) : 4 * (1 - r) ** 2;
       if (!fits) bad += 50;
+      if (sizes[j].goesOn) bad += 100; // two notes in tremolo stay in one line
       if (last && j === i && n > 2 && r > 2) bad += 0.6; // a lone bar on the last line
       const c = cost[i] + bad + 0.02;
       if (c < cost[j + 1]) { cost[j + 1] = c; from[j + 1] = i; }

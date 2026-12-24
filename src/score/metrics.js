@@ -78,7 +78,7 @@ export class Skyline {
     return [lo, hi];
   }
 
-  /** `tag` says what some ink is: { voice } for a slur or tie, { markOf: entry } for an articulation, { accidentalOf: entry }. */
+  /** `tag` says what some ink is: { voice } for a slur or tie, { markOf: entry } for an articulation, { accidentalOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
     this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
