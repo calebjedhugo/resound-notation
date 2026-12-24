@@ -505,10 +505,13 @@ export class SystemDrawer {
     return this.glyph(`tremolo${n}`, e.stemX, mid, 1, ' class="tremolo"');
   }
 
-  drawGraces(s, parts, e, x) {
+  drawGraces(home, main, e, x) {
     if (!e.graces.length) return;
     for (const list of [e.graces.filter((g) => !g.after), e.graces.filter((g) => g.after)]) {
       if (!list.length) continue; // eslint-disable-line no-continue
+      // They may stand on the other staff of the instrument.
+      const s = list[0].notes.length ? this.staves[list[0].notes[0].staff.index] : home;
+      const parts = s === home ? main : [];
       const beamed = list.length > 1 && list.every((g) => g.value.flags > 0);
       const dir = list[0].stemDown ? 1 : -1;
       const tips = list.map((g) => {
@@ -559,6 +562,7 @@ export class SystemDrawer {
         }
         if (list[0].type === 'acciaccatura') parts.push(line(list[0].stemX - 9, a - dir * 16, list[0].stemX + 14, a + dir * 5, 1.8));
       }
+      if (s !== home) s.late.push(parts.join(''));
     }
   }
 
@@ -741,7 +745,10 @@ export class SystemDrawer {
       // Between two notes of a chord it lies in the gap between them, else outside the head.
       const d = up ? -1 : 1;
       const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
-      const inner = within(t.from) || within(t.to);
+      // Also from the left head of a second without a stem, when the chord has marks on that side: they stand under its neighbour.
+      const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
+      const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
+      const inner = within(t.from) || within(t.to) || aside;
       const ya = y + d * (inner ? 5 : 15.6) * src.scale;
       let xa = a ? this.tieEnd(t.from, t.note, up, inner, true) : 0;
       let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
@@ -933,7 +940,7 @@ export class SystemDrawer {
   }
 
   /** Ends of a slur from a grace note to the note it leads to: from head to head, or from the stem tip above. */
-  graceAnchors(A, Z, { g }, { e }, up) {
+  graceAnchors(A, Z, { e: from, g }, { e }, up) {
     const mid = e.x + (HEAD_W * e.scale) / 2;
     if (up) {
       Object.assign(Z, { x: mid, y: e.top - 5, beside: false });
@@ -952,6 +959,10 @@ export class SystemDrawer {
     const low = Math.max(e.bottom, ...e.heads.filter((n) => n.accidental).map((n) => n.y + box(n.accidental.glyph).y1));
     Object.assign(Z, { x: e.stemX - 5, y: this.offLine(low + 4, up), beside: false });
     if (g.tip === undefined || !g.stemDown) A.y = this.offLine(g.bottom + 3, up);
+    // The flag of a single grace leaves no way up steeper than 45 degrees: a short slur ends level by the stem, a long one climbs as far as it is long.
+    const len = Z.x - A.x;
+    const flag = g.value.flags && from.graces.filter((o) => Boolean(o.after) === Boolean(g.after)).length === 1;
+    if (flag && A.y - Z.y > 1.1 * Math.max(len, 1.5 * SP)) Z.y = this.offLine(A.y - (len < 2 * SP ? 0 : len), up);
   }
 
   /**
@@ -1070,12 +1081,12 @@ export class SystemDrawer {
     for (const q of list) {
       const a = inside(q.from.e.at);
       const z = inside(q.to.e.at);
-      const home = ({ e, g }) => this.staves[(g || !e.heads ? e.staff : e.notes[0].staff).index];
+      const home = ({ e, g }) => this.staves[((g ? g.notes : e.heads ? e.notes : [])[0]?.staff || e.staff).index];
       // Half of a slur broken over two lines lies on the staff of its one note.
       const half = a !== z ? (a ? q.from : q.to) : null;
       // A stem that ends in a beam between two staves, on the slur's side.
       const tip = ({ e, g }) => !g && Boolean(e.beam && e.beam.cross) && e.stemDown !== q.up;
-      const cross = half ? half.e.crossStaff || tip(half) : a && (q.from.e.crossStaff || q.to.e.crossStaff || tip(q.from) || tip(q.to) || q.from.e.staff !== q.to.e.staff);
+      const cross = half ? half.e.crossStaff || tip(half) : a && (q.from.e.crossStaff || q.to.e.crossStaff || tip(q.from) || tip(q.to) || q.from.e.staff !== q.to.e.staff || home(q.from) !== home(q.to));
       const s = half ? home(half) : cross ? home(q.from) : this.staves[q.from.e.staff.index];
       // That tip, and the way to another staff, are known once the staves are placed.
       const spread = ({ e, g }) => !g && Boolean(e.heads) && e.notes.some((n) => n.staff !== e.notes[0].staff);

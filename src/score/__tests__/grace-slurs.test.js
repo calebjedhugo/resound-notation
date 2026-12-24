@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { ScoreRenderer } from '../ScoreRenderer.js';
+import { importMusicXml } from '../../musicxml/importMusicXml.js';
 
 const SP = 20;
 const slur = (type, side) => ({ id: 1, type, ...(side ? { side } : {}) });
@@ -85,6 +86,21 @@ describe('slur from a grace note to its own note', () => {
     }
   });
 
+  test.each([['G4', 'F5'], ['E4', 'D5'], ['F4', 'E5']])('far below a stem that points down, a flagged grace keeps a small level arc by the stem (%s to %s)', (grace, main) => {
+    for (const width of [375, 700]) {
+      const page = draw(song(note(main, { grace: from(grace), ...stop }), note(main)), width);
+      const { slurs: [s], graces: [small], heads: [head] } = page;
+      expect(Math.abs(s.yz - s.ya)).toBeLessThan(0.4 * SP);
+      expect(s.xz).toBeGreaterThan(small.x + 12);
+      expect(s.xz).toBeLessThan(head.x);
+      expect(Math.min(...s.points.map((p) => p[1]))).toBeGreaterThan(small.y + 7);
+      expect(touched(s, page)).toEqual([]);
+    }
+    // Within reach it still ends under the head.
+    const near = draw(song(note(main, { grace: from({ F5: 'E5', D5: 'C5', E5: 'D5' }[main]), ...stop }), note(main)));
+    expect(near.slurs[0].yz - near.heads[0].y).toBeLessThan(1.1 * SP);
+  });
+
   test('its bow is that of a small slur', () => {
     const { slurs: [s] } = draw(song(note('C5', { grace: from('D5'), ...stop }), note('C5')));
     const depth = Math.max(...s.points.map(([x, y]) => y - (s.ya + ((s.yz - s.ya) * (x - s.xa)) / (s.xz - s.xa))));
@@ -117,5 +133,37 @@ describe('slur that ends on a grace note', () => {
     expect(Math.abs(s.xz - (grace.x + 7.4))).toBeLessThan(2);
     expect(s.yz - grace.y).toBeGreaterThan(0.7 * SP);
     expect(touched(s, page)).toEqual([]);
+  });
+});
+
+describe('grace note printed on the other staff', () => {
+  const xml = (graceStaff) => {
+    const n = (step, octave, staff, beam) => `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><stem>${staff === 1 ? 'down' : 'up'}</stem><staff>${staff}</staff><beam number="1">${beam}</beam>`;
+    const grace = `<note><grace slash="yes"/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type><staff>${graceStaff}</staff><notations><slur type="start" number="1" orientation="under"/></notations></note>`;
+    const measure = `${n('G', 2, 2, 'begin')}</note>${n('A', 2, 2, 'end')}</note>${grace}${n('E', 4, 1, 'begin')}<notations><slur type="stop" number="1"/></notations></note>${n('G', 2, 2, 'end')}</note>`;
+    return `<score-partwise><part-list><score-part id="P1"><part-name>P</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>2</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>${measure}</measure></part></score-partwise>`;
+  };
+  const place = (graceStaff) => {
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer().toSvg(importMusicXml(xml(graceStaff)).song, 700);
+    const down = (el) => Number(/translate\([^ ,)]+[ ,]+([-\d.]+)\)/.exec(el.closest('.staff')?.getAttribute('transform') || '')?.[1] ?? 0);
+    const staves = [...div.querySelectorAll('.staff')];
+    const head = div.querySelector('.note-head.grace');
+    const pos = head.getAttribute('transform').match(/-?[\d.]+/g).map(Number);
+    const slur = div.querySelector('.slur');
+    const d = slur.getAttribute('d').match(/-?[\d.]+/g).map(Number);
+    return { staff: staves.indexOf(head.closest('.staff')), x: pos[0], y: pos[1] + down(head), local: pos[1], slur: { xa: d[0], ya: d[1] + down(slur), xz: d[6], yz: d[7] + down(slur) } };
+  };
+
+  test('it stands there, at the height of that staff\'s clef, with its slur beside it', () => {
+    const upper = place(1);
+    expect(upper.staff).toBe(0);
+    expect(upper.local).toBe(90); // D4 under the treble staff
+    expect(upper.slur.ya - upper.y).toBeGreaterThan(0.3 * SP);
+    expect(upper.slur.ya - upper.y).toBeLessThan(1.2 * SP);
+    expect(Math.abs(upper.slur.yz - upper.slur.ya)).toBeLessThan(SP);
+    const lower = place(2);
+    expect(lower.staff).toBe(1);
+    expect(lower.local).toBe(-30); // D4 over the bass staff
   });
 });

@@ -82,6 +82,26 @@ describe('ties', () => {
     expect(above.marks[0].y).toBeLessThan(above.ties[0].y - 3);
   });
 
+  test.each([['C4', 'D4'], ['D4', 'E4'], ['B4', 'C5'], ['C5', 'D5']])('from the left head of a whole-note second it starts beside that head, clear of the accent (%s-%s)', (low, high) => {
+    const whole = (extra) => ({ timeSignature: [4, 4], voices: [
+      { id: 'a', staff: 's', clef: 'treble', keySignature: 'C', notes: [q('A5'), q('A5'), q('A5'), q('A5')] },
+      { id: 'b', staff: 's', clef: 'treble', keySignature: 'C', notes: [[{ pitch: low, length: '1/1', letRing: true, ...extra }, { pitch: high, length: '1/1', letRing: true }]] },
+    ] });
+    for (const width of [375, 700]) {
+      const { heads: [left], marks: [accent], ties } = draw(whole({ articulation: 'accent' }), width);
+      const under = ties.reduce((m, t) => (t.y > m.y ? t : m));
+      expect(ties).toHaveLength(2);
+      expect(under.up).toBe(false);
+      expect(under.x).toBeGreaterThan(left.x + 34); // right of the whole note's ink
+      expect(under.y - left.y).toBeLessThan(8);
+      expect(accent.y - under.y).toBeGreaterThan(5);
+      // Without a mark it leaves from under the head, like any outer tie.
+      const plain = draw(whole({}), width).ties.reduce((m, t) => (t.y > m.y ? t : m));
+      expect(plain.x).toBeLessThan(left.x + 34);
+      expect(plain.y - left.y).toBeGreaterThan(14);
+    }
+  });
+
   test.each([300, 375, 700])('ties between close chords stay long enough to see (%i px)', (width) => {
     const notes = Array.from({ length: 16 }, (_, i) => chord(['G4', 'B4', 'D5'], { ...(i % 2 ? stop : start), length: '1/16' }));
     const { ties } = draw(one(notes), width);

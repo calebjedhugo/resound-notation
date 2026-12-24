@@ -274,8 +274,9 @@ export function buildModel(input) {
           dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: asList(lead.articulation), ornaments: asList(lead.ornament),
         };
         ev.entry = entry;
+        const shifted = (n) => (n.staffShift && staves[staff.index + n.staffShift]) || staff;
         entry.notes = pitched.map((n) => {
-          const target = n.staffShift && staves[staff.index + n.staffShift] ? staves[staff.index + n.staffShift] : staff;
+          const target = shifted(n);
           const note = { src: n, staff: target, head: n.notehead || (n.position !== undefined ? 'x' : undefined), tie: n.tie, hidden: Boolean(n.hidden) };
           if (n.position !== undefined) note.pos = n.position - 5;
           else {
@@ -294,8 +295,9 @@ export function buildModel(input) {
           src: g,
           notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
             const p = parsePitchName(n.pitch || n.unpitched);
+            const on = shifted(n);
             return {
-              src: n, staff, pos: p.index - clefParts(staff.clefAt(ev.at)).middle - staff.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff: on, pos: p.index - clefParts(on.clefAt(ev.at)).middle - on.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));
