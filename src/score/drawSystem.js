@@ -318,6 +318,7 @@ export class SystemDrawer {
       return;
     }
     for (const e of sb.entries) {
+      if (e.graces.length && (e.hidden || e.rest)) this.drawGraces(s, this.voiceOut(s, e.voice), e, b);
       if (e.hidden) continue; // eslint-disable-line no-continue
       const out = this.voiceOut(s, e.voice);
       if (e.rest) { this.drawRest(s, out, sb, e, b); continue; } // eslint-disable-line no-continue
@@ -329,7 +330,7 @@ export class SystemDrawer {
       e.stemX = e.stemDown ? x + STEM / 2 : x + HEAD_W * e.scale - STEM / 2 - 0.6;
       if (e.value.head === 'half' && !e.stemDown) e.stemX -= 0.6;
       if (!e.beam) this.drawStem(s, parts, e);
-      this.drawGraces(s, parts, e, x);
+      this.drawGraces(s, parts, e, b);
       if (e.el.arpeggio) this.drawArpeggio(s, parts, e, x);
       out.push(`<g class="note" data-beat="${r1(e.at)}" data-dur="${r1(e.dur)}">${parts.join('')}</g>`);
       if (e.beam) s.beams.add(e.beam);
@@ -492,11 +493,15 @@ export class SystemDrawer {
     return this.glyph(`tremolo${n}`, e.stemX, mid, 1, ' class="tremolo"');
   }
 
-  drawGraces(s, parts, e, x) {
-    if (!e.graces.length) return;
-    for (const list of [e.graces.filter((g) => !g.after), e.graces.filter((g) => g.after)]) {
-      if (!list.length) continue; // eslint-disable-line no-continue
-      const beamed = list.length > 1 && list.every((g) => g.value.flags > 0);
+  drawGraces(s, parts, e, b) {
+    const shown = e.graces.filter((g) => !g.hidden);
+    for (const g of shown) {
+      g.sys = this;
+      g.absX = g.x + (g.col === undefined ? this.entryX(e) : b.colX[g.col] ?? b.contentEnd);
+    }
+    for (const list of shown.filter((g) => !g.beam || g.beam[0] === g).map((g) => g.beam || [g])) {
+      const beamed = list.length > 1;
+      const along = (i) => (list[i].absX - list[0].absX) / (list[list.length - 1].absX - list[0].absX);
       const dir = list[0].stemDown ? 1 : -1;
       const tips = list.map((g) => {
         const ys = g.heads.map((h) => h.y);
@@ -506,13 +511,12 @@ export class SystemDrawer {
       let z = tips[tips.length - 1];
       if (beamed) {
         const slope = Math.max(-10, Math.min(10, z - a));
-        const at = (i) => slope * (i / (list.length - 1));
+        const at = (i) => slope * along(i);
         a = (dir > 0 ? Math.max : Math.min)(...tips.map((t, i) => t - at(i)));
         z = a + slope;
       }
       list.forEach((g, i) => {
-        const gx = x + g.x;
-        g.absX = gx;
+        const gx = g.absX;
         const led = new Map();
         for (const h of g.heads) {
           if (h.accidental) parts.push(this.glyph(h.accidental.glyph, gx + h.accidental.dx, h.y, GRACE));
@@ -526,11 +530,11 @@ export class SystemDrawer {
         g.bottom = Math.max(...g.heads.map((h) => h.y)) + 7;
         if (!g.value.stem) return;
         const sx = dir > 0 ? gx + 0.8 : gx + HEAD_W * GRACE - 1.2;
-        const tip = beamed ? a + (z - a) * (i / (list.length - 1)) : tips[i];
+        const tip = beamed ? a + (z - a) * along(i) : tips[i];
         g.stemX = sx;
         g.tip = tip;
         parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, 1.7));
-        s.sky.add(sx - 1, sx + 1, Math.min(tip, g.top), Math.max(tip, g.bottom));
+        s.sky.add(sx - 1, sx + (!beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
           parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - 0.8, tip, GRACE));
           if (g.type === 'acciaccatura') parts.push(line(sx - 9, tip - dir * 12, sx + 14, tip - dir * 30, 1.8));
@@ -809,7 +813,7 @@ export class SystemDrawer {
       const run = () => {
         const { up } = q;
         // A grace note's slur to its own note is a small hook between the heads.
-        if (q.from.g && !q.from.g.after && q.from.e === q.to.e && !cross) {
+        if (q.from.g && !q.from.g.after && q.from.e === q.to.e && !q.to.g && !cross) {
           const { g, e } = q.from;
           const xa = g.absX + 4;
           const xz = Math.max(xa + 14, e.x + 2);
@@ -973,7 +977,7 @@ export class SystemDrawer {
   gapAfter(s, e, from) {
     const { events } = e.voice;
     const next = events[events.indexOf(e.ev) + 1];
-    const graces = next && next.entry.sys === this ? next.entry.graces.filter((g) => !g.after && g.absX !== undefined) : [];
+    const graces = next ? next.entry.graces.filter((g) => !g.after && g.sys === this) : [];
     const end = graces.length ? graces[0].absX : this.xAt(Math.min(e.at + e.dur, this.end), false);
     const limit = e.at + e.dur >= this.end - EPS ? this.x1 : end;
     return Math.max(from, limit - 26);

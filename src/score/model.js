@@ -291,15 +291,19 @@ export function buildModel(input) {
         entry.graces = [...asList(lead.grace).map((g) => ({ g })), ...asList(lead.graceAfter).map((g) => ({ g, after: true }))].map(({ g, after }) => ({
           type: g.type || 'appoggiatura',
           after,
+          hidden: [g, ...asList(g.chord)].every((n) => n.hidden),
           value: valueOf(g.length || '1/8'),
           src: g,
           notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
             const p = parsePitchName(n.pitch || n.unpitched);
+            const at = after ? ev.at + ev.dur - 2 * EPS : ev.at;
             return {
-              src: n, staff, pos: p.index - clefParts(staff.clefAt(ev.at)).middle - staff.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff, pos: p.index - clefParts(staff.clefAt(at)).middle - staff.ottavaAt(at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));
+        beamGraces(entry.graces.filter((g) => !g.after && !g.hidden));
+        beamGraces(entry.graces.filter((g) => g.after && !g.hidden));
         if (lead.restAt) entry.restPos = parsePitchName(lead.restAt).index - clefParts(staff.clefAt(ev.at)).middle;
         staff.bars[bi].entries.push(entry);
       }
@@ -317,7 +321,7 @@ export function buildModel(input) {
         e.alone = sounding.size <= 1;
         e.rank = active.indexOf(e.voice.slot);
       }
-      sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden)) && sb.markers.length === 0;
+      sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden) && e.graces.every((g) => g.hidden)) && sb.markers.length === 0;
     }
   }
 
@@ -329,6 +333,20 @@ export function buildModel(input) {
   return {
     song, staves, voices, bars, groups: song.staffGroups || [],
   };
+}
+
+/** Grace notes beam in the groups the song marks; without marks, all together. */
+function beamGraces(list) {
+  const marked = list.some((g) => g.src.beam);
+  let group = [];
+  const close = () => { const beam = group; if (beam.length > 1) beam.forEach((g) => { g.beam = beam; }); group = []; };
+  for (const g of list) {
+    const joins = g.value.flags > 0 && (!marked || g.src.beam);
+    if (!joins || g.src.beam === 'start') close();
+    if (joins) group.push(g);
+    if (g.src.beam === 'end') close();
+  }
+  close();
 }
 
 /** Beam groups: the song's own `beam` marks, or the meter's default. */
@@ -397,7 +415,7 @@ function resolveAccidentals(staff) {
     const memory = new Map();
     const seen = [];
     for (const e of sb.entries) {
-      for (const g of e.graces) for (const n of g.notes) if (n.pitch) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
+      for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
       for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push([e.beat, e, n]);
     }
     seen.sort((a, b) => a[0] - b[0]);

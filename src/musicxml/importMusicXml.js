@@ -497,20 +497,25 @@ function readPart(partEl, partId, report, grid) {
   return { measures, staffCount, transpose };
 }
 
-function entryElement(e) {
+const beamMark = (e) => {
   const beam = e.beams.find(([n]) => n === 1);
+  return beam && (beam[1] === 'begin' ? 'start' : beam[1] === 'continue' ? 'continue' : 'end');
+};
+
+function entryElement(e) {
+  const beam = beamMark(e);
   const notes = e.notes.map((n, i) => (i === 0 ? { ...n, ...e.props } : n));
   const first = notes[0];
-  if (beam && beam[1] !== 'end') first.beam = beam[1] === 'begin' ? 'start' : beam[1];
-  else if (beam) first.beam = 'end';
+  if (beam) first.beam = beam;
   const breaks = e.beams.filter(([n, t]) => n > 1 && t === 'begin').map(([n]) => n);
-  if (breaks.length && beam && beam[1] === 'continue') first.beamBreak = Math.min(...breaks);
+  if (breaks.length && beam === 'continue') first.beamBreak = Math.min(...breaks);
   const graceList = (list) => list.map((g) => {
     const members = g.notes.map((n) => ({ ...n }));
     const lead = {
       ...members[0], ...g.props, type: g.slash ? 'acciaccatura' : 'appoggiatura',
     };
     if (members.length > 1) lead.chord = members.slice(1);
+    if (beamMark(g)) lead.beam = beamMark(g);
     return lead;
   });
   if (e.graces && e.graces.length) first.grace = graceList(e.graces);
