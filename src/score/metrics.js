@@ -67,6 +67,7 @@ export class Skyline {
     const n = Math.max(1, Math.ceil((x1 - x0) / this.step) + 1);
     this.top = new Float64Array(n).fill(Infinity);
     this.bottom = new Float64Array(n).fill(-Infinity);
+    this.boxes = [];
   }
 
   range(a, b) {
@@ -76,7 +77,9 @@ export class Skyline {
     return [lo, hi];
   }
 
-  add(x0, x1, y0, y1) {
+  /** `tag` says what some ink is: { markOf: entry } for an articulation, { accidentalOf: entry }. */
+  add(x0, x1, y0, y1, tag) {
+    this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
     for (let i = lo; i <= hi; i += 1) {
       if (y0 < this.top[i]) this.top[i] = y0;
@@ -95,6 +98,21 @@ export class Skyline {
     const [lo, hi] = this.range(x0, x1);
     let v = -Infinity;
     for (let i = lo; i <= hi; i += 1) if (this.bottom[i] > v) v = this.bottom[i];
+    return v;
+  }
+
+  /**
+   * How far the ink standing over (or under) x0..x1 reaches, by its own edges
+   * and not by half spaces, for the marks of note `e`. What is beside the note
+   * does not count: its own accidental, and the marks of the notes before and
+   * after, which would push each other up a stair.
+   */
+  reach(x0, x1, up, e) {
+    let v = up ? Infinity : -Infinity;
+    for (const b of this.boxes) {
+      const beside = b.x0 >= x1 || b.x1 <= x0 || b.accidentalOf === e || (b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6);
+      if (!beside) v = up ? Math.min(v, b.y0) : Math.max(v, b.y1);
+    }
     return v;
   }
 }

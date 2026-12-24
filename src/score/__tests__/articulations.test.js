@@ -27,7 +27,7 @@ const draw = (music, width = 900) => {
     return { xa, ya, xz, yz, points };
   });
   const beams = [...div.querySelectorAll('.beam')].map((el) => el.getAttribute('d').match(/-?[\d.]+/g).map(Number));
-  return { marks: glyphs('.articulation'), heads: glyphs('.note-head'), slurs: arcs('.slur'), ties: arcs('.tie'), beams };
+  return { marks: glyphs('.articulation'), heads: glyphs('.note-head'), brackets: glyphs('[href^="#rs-accidentalParens"]'), slurs: arcs('.slur'), ties: arcs('.tie'), beams };
 };
 const crosses = (arc, m) => arc.points.some((p) => p.x > m.x0 && p.x < m.x1 && p.y > m.y0 && p.y < m.y1);
 const middle = (m) => (m.x0 + m.x1) / 2;
@@ -98,6 +98,43 @@ describe('accents, slurs and ties', () => {
       expect(ties).toHaveLength(1);
       expect(crosses(ties[0], marks[0])).toBe(false);
     }
+  });
+});
+
+describe('what stands beside a mark does not push it away', () => {
+  const marksOf = (d, name) => d.marks.filter((m) => m.name.startsWith(name));
+
+  test.each(WIDTHS)('accents over dense repeated notes stand in one level row at %i px', (width) => {
+    for (const pitch of ['A4', 'D5', 'A5', 'C6', 'F4']) {
+      const run = Array.from({ length: 32 }, (_, i) => ({ pitch, length: '1/32', articulation: i % 4 === 3 ? ['accent', 'tenuto'] : 'accent', beam: i % 8 === 0 ? 'start' : i % 8 === 7 ? 'end' : 'continue' }));
+      const drawn = draw(song(voice(run)), width);
+      const accents = marksOf(drawn, 'accent');
+      expect(accents).toHaveLength(32);
+      const ys = (list) => new Set(list.map((m) => Math.round(m.y0)));
+      expect(ys(accents.filter((_, i) => i % 4 !== 3)).size).toBe(1);
+      expect(ys(accents.filter((_, i) => i % 4 === 3)).size).toBe(1);
+      // An accent over its tenuto is that much higher and no more.
+      expect(Math.abs(accents[3].y0 - accents[0].y0)).toBeLessThan(10);
+    }
+  });
+
+  test.each(WIDTHS)('a mark is as near to a note with an accidental as to one without at %i px', (width) => {
+    for (const [plain, altered] of [['E6', 'E#6'], ['A5', 'A#5'], ['A5', 'Ab5'], ['C4', 'C#4']]) {
+      for (const [articulation, accidental] of [['accent'], ['marcato'], [['accent', 'tenuto']], ['accent', 'parenthesized']]) {
+        const { marks, heads } = draw(song(voice([q(altered, { articulation, accidental }), q('B4'), q(plain, { articulation: 'accent' }), q('B4')])), width);
+        const { marks: same } = draw(song(voice([q(plain, { articulation }), q('B4'), q(plain, { articulation: 'accent' }), q('B4')])), width);
+        expect(heads).toHaveLength(4);
+        expect(marks.map((m) => [m.name, m.y0])).toEqual(same.map((m) => [m.name, m.y0]));
+      }
+    }
+  });
+
+  test.each(WIDTHS)('an accent keeps clear of the bracketed accidental of the next note at %i px', (width) => {
+    const run = Array.from({ length: 32 }, (_, i) => ({ pitch: i % 2 ? 'C#4' : 'G4', length: '1/32', articulation: i % 2 ? [] : 'accent', ...(i % 2 ? { accidental: 'parenthesized' } : {}) }));
+    const { marks, brackets } = draw(song(voice(run)), width);
+    expect(marks).toHaveLength(16);
+    expect(brackets).toHaveLength(32);
+    marks.forEach((m) => brackets.forEach((b) => expect(m.x0 < b.x1 - 0.5 && m.x1 > b.x0 + 0.5 && m.y0 < b.y1 - 0.5 && m.y1 > b.y0 + 0.5).toBe(false)));
   });
 });
 

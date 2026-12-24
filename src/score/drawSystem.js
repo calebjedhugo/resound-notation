@@ -465,10 +465,11 @@ export class SystemDrawer {
           const a = h.accidental;
           piece.push(this.glyph(a.glyph, x + a.dx, a.y, sc, ' class="accidental"'));
           const ab = box(a.glyph);
-          if (!target) s.sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc);
+          if (!target) s.sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc, { accidentalOf: e });
           if (a.parens) {
             const p = box('accidentalParensLeft');
             piece.push(this.glyph('accidentalParensLeft', x + a.dx - p.x1 * sc, a.y, sc), this.glyph('accidentalParensRight', x + a.dx + ab.x1 * sc, a.y, sc));
+            if (!target) s.sky.add(x + a.dx - (p.x1 - p.x0) * sc, x + a.dx + (ab.x1 + box('accidentalParensRight').x1) * sc, a.y + p.y0 * sc, a.y + p.y1 * sc, { accidentalOf: e });
           }
         }
         const g = box(h.glyph);
@@ -1051,7 +1052,12 @@ export class SystemDrawer {
       let y = above ? e.top : e.bottom;
       if (split) y = above ? Math.min(...near) - 10 : Math.max(...near) + 10;
       if (stemSide) y = above ? Math.min(e.stemTip, e.top) : Math.max(e.stemTip, e.bottom);
-      if (strong) y = above ? Math.min(y, t.sky.topIn(mx - 9, mx + 9)) : Math.max(y, t.sky.bottomIn(mx - 9, mx + 9));
+      if (strong) {
+        // Clear of the staff and of what stands right over the note, not of what is beside it.
+        const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) + 1;
+        const ink = t.sky.reach(mx - half, mx + half, above, e);
+        y = above ? Math.min(y, 0, ink) : Math.max(y, 80, ink);
+      }
       let gap = strong || dotted ? 0.4 * SP : 5;
       e.diamond = null;
       list.forEach((a, i) => {
@@ -1062,7 +1068,7 @@ export class SystemDrawer {
           t.late.push(this.glyph(HARMONIC, mx - w, mid, 1, ' class="harmonic"'));
           y = mid + dir * b.y1;
           // A little narrower than it is: ties and slurs start right beside it.
-          t.sky.add(mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1);
+          t.sky.add(mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1, { markOf: e });
           if (i === list.length - 1) e.diamond = { above, y: mid, x: mx, w };
           gap = 0.4 * SP;
           return;
@@ -1082,7 +1088,7 @@ export class SystemDrawer {
         }
         t.late.push(this.glyph(name, x, at, 1, ' class="articulation"'));
         y = at + dir * h;
-        t.sky.add(mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y));
+        t.sky.add(mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y), { markOf: e });
         if (strong) gap = 0.15 * SP;
       });
       if (afterSlurs) continue; // eslint-disable-line no-continue
