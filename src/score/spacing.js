@@ -9,6 +9,7 @@ import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
 import { clefParts, stemDownFor } from './model.js';
+import { tremoloSign } from './tremolo.js';
 import { getKeySignature } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -329,6 +330,11 @@ function layoutStack(entries) {
       const g = restGlyph(e.value);
       right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? 7 + e.dots * 11 : 0));
     }
+  }
+  for (const e of sounding) {
+    const sign = e.value.stem && e.el.stem !== 'none' && tremoloSign(e);
+    if (sign && e.stemDown) left = Math.min(left, e.dx - sign.wide);
+    else if (sign) right = Math.max(right, e.dx + e.headW + sign.wide);
   }
   let textL = 0;
   let textR = 0;

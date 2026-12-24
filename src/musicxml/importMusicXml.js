@@ -150,7 +150,8 @@ function readNotations(noteEl, target, ctx, report, where) {
             if (ORNAMENTS[a.name]) flag(target.entry, 'ornament', ORNAMENTS[a.name]);
             else if (a.name === 'tremolo') {
               const strokes = num(a.text.trim(), 3);
-              if (a.attrs.type === 'start' || a.attrs.type === 'stop') target.entry.tremolo = { strokes, type: a.attrs.type };
+              if (a.attrs.type === 'unmeasured') target.entry.tremolo = 'buzz';
+              else if (a.attrs.type === 'start' || a.attrs.type === 'stop') target.entry.tremolo = { strokes, type: a.attrs.type };
               else target.entry.tremolo = strokes;
             } else if (a.name === 'wavy-line') {
               if (a.attrs.type !== 'continue') flag(target.entry, 'trillLine', a.attrs.type);
@@ -339,6 +340,21 @@ function readDirection(el, report, where) {
   return out;
 }
 
+/**
+ * Finale writes the z of a buzz roll as a symbol of its own: it belongs to the
+ * note that starts there on its staff, in its own voice if both have one.
+ */
+function takeBuzzRolls(m) {
+  m.markers = m.markers.filter(({ beat, staff, voice, element: { text } }) => {
+    if (!text || text.length !== 1 || text[0].glyph !== 'dynamicZ') return true;
+    const starts = (e) => e.staff === staff && Math.abs(e.beat - beat) < EPS && e.notes.some((n) => (n.pitch || n.unpitched) && !n.hidden);
+    const own = m.voices.get(voice) || [];
+    const entry = [own, ...m.voices.values()].flat().find(starts);
+    if (entry) entry.props.tremolo = 'buzz';
+    return !entry;
+  });
+}
+
 /** One part's measures: timed entries and directions per staff, in beats. */
 function readPart(partEl, partId, report, grid) {
   let divisions = 1;
@@ -412,7 +428,9 @@ function readPart(partEl, partId, report, grid) {
         const beat = pos + num(childText(el, 'offset')) / divisions;
         const staff = num(childText(el, 'staff'), 1);
         for (const element of readDirection(el, report, where)) {
-          const mark = { beat, staff, element, wrap: OFFSET_RANGE / divisions };
+          const mark = {
+            beat, staff, element, wrap: OFFSET_RANGE / divisions, voice: childText(el, 'voice'),
+          };
           m.markers.push(mark);
           sinceNote.push(mark);
         }
@@ -511,6 +529,7 @@ function readPart(partEl, partId, report, grid) {
       if (list) list[list.length - 1].gracesAfter = mine;
       else report.add('grace notes in a bar with no notes', where);
     }
+    takeBuzzRolls(m);
     m.length = furthest;
     g.contentBeats = Math.max(g.contentBeats || 0, furthest);
     return m;

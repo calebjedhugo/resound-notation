@@ -16,17 +16,22 @@ const STEM = 3.5;
 const SHORTEST = 3.25;
 const SHORTEST_INWARD = 2.75; // for stems that point to the middle line from well outside it
 const INWARD = -1.5;
+const EPS = 0.02; // glyphs are not measured finer
 const LEVEL = 0.75; // the third beam and every further one lengthen the stems
+
+/** The next half space outward. */
+const halfSpace = (y) => Math.ceil((y - EPS) * 2) / 2;
 
 /**
  * Where the outer edge of a beam runs. All lengths are staff spaces, counted
  * from the middle line toward the beam's side.
  * @param {number[]} heads  each note's head nearest to the beam
  * @param {number[]} xs  the stems' places, in any unit
- * @param {{ down: boolean, levels: number, scale: number }} look
+ * @param {{ down: boolean, levels: number, scale: number, least?: number[] }} look
+ *   `least`: how far out the edge must at least be at each stem
  * @returns {[number, number]} the edge at the first and at the last stem
  */
-export function beamLine(heads, xs, { down, levels, scale }) {
+export function beamLine(heads, xs, { down, levels, scale, least = [] }) {
   const first = heads[0];
   const last = heads[heads.length - 1];
   const right = last > first; // the end whose note lies nearer to the beam
@@ -34,20 +39,23 @@ export function beamLine(heads, xs, { down, levels, scale }) {
   const inner = Math.max(...heads.slice(1, -1), -Infinity);
   const extra = Math.max(0, levels - 2) * LEVEL * scale;
   const slanted = (end, rise) => (right ? [end - rise, end] : [end, end - rise]);
+  const span = xs[xs.length - 1] - xs[0] || 1;
+  const lag = (i) => (right ? xs[xs.length - 1] - xs[i] : xs[i] - xs[0]) / span; // 0 at the nearer end, 1 at the other
+  /** Where the nearer end must be for a beam with this rise to go past them all. */
+  const past = (list, rise) => Math.max(...list.map((y, i) => y + rise * lag(i)));
 
   if (first === last || inner === outer || (inner > outer && outer < 0)) {
     // A beam reaches the middle line, however far away its notes are.
-    const level = Math.max(0, Math.max(outer, inner) + STEM * scale + extra);
+    const level = Math.max(0, Math.max(outer, inner) + STEM * scale + extra, halfSpace(Math.max(...least)));
     return [level, level];
   }
   if (inner > outer) {
-    const span = xs[xs.length - 1] - xs[0];
-    const lag = (x) => RISE * (right ? xs[xs.length - 1] - x : x - xs[0]) / span;
-    return slanted(Math.max(...heads.map((h, i) => h + STEM * scale + lag(xs[i]))) + extra, RISE);
+    return slanted(Math.max(past(heads, RISE) + STEM * scale + extra, past(least, RISE)), RISE);
   }
-  const least = outer + (outer > INWARD ? SHORTEST : SHORTEST_INWARD) * scale;
+  const nearest = outer + (outer > INWARD ? SHORTEST : SHORTEST_INWARD) * scale;
+  const from = (rise) => Math.max(nearest, past(least, rise) - extra);
   const places = INSIDE[`${down ? 'sinks' : 'climbs'}${right ? 'Right' : 'Left'}`];
-  const [end, rise] = places.find(([e]) => e >= least) || [Math.max(OUTSIDE, Math.ceil(least * 2) / 2), RISE];
+  const [end, rise] = places.find(([e, r]) => e >= from(r) - EPS) || [Math.max(OUTSIDE, halfSpace(from(RISE))), RISE];
   return slanted(end + extra, rise);
 }
 

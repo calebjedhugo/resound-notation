@@ -360,20 +360,22 @@ export function buildModel(input) {
   };
 }
 
+/** How many lines a staff has at a point in time. */
+export const linesAt = (staff, at) => (staff.lineChanges || []).reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
+
 /**
  * One line cannot show a pitch: notes off that line, in a clef with pitches,
  * bring the five lines back from the first of them to the end of their bar.
  */
 function restoreLines(staff, bars) {
   const changes = staff.lineChanges || [];
-  const linesAt = (at) => changes.reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
   const added = staff.bars.flatMap((sb, i) => {
     const { start } = bars[i];
-    if (linesAt(start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
+    if (linesAt(staff, start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
     const at = Math.min(...sb.entries.filter((e) => !e.hidden && e.notes.some((n) => n.staff === staff && n.pitch && n.pos !== 0)).map((e) => e.at));
     if (at === Infinity) return [];
     const next = bars[i + 1];
-    return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
+    return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(staff, next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
   });
   if (added.length) staff.lineChanges = [...changes, ...added].sort((a, b) => a.at - b.at);
 }
@@ -621,9 +623,12 @@ function assignStems(voices) {
       // A beam between staves: upper-staff notes hang down, lower ones reach up.
       notes.forEach((e) => { e.stemDown = b.cross && !b.split ? hangs(e) : b.stemDown; });
     }
-    // Stemless notes still need a side for ties and articulations.
+    // Stemless notes still need a side for ties, articulations and tremolos.
+    // On a staff of one line the strokes stand above.
     for (const { entry: e } of voice.events) {
-      if (e.stemDown === undefined && !e.rest) e.stemDown = voiceSide(e) ? voiceSide(e) === 'down' : stemDownFor(outerPositions(e));
+      if (e.stemDown !== undefined || e.rest) continue; // eslint-disable-line no-continue
+      const side = voiceSide(e) || (e.el.tremolo && !e.el.tremolo.type && linesAt(e.staff, e.at) === 1 ? 'up' : null);
+      e.stemDown = side ? side === 'down' : stemDownFor(outerPositions(e));
     }
   }
 }

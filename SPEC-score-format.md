@@ -33,7 +33,7 @@ Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size
 | `tie`, `letRing`, `gliss { id, type, line }` | per notehead |
 | `accidental` | `'show' \| 'courtesy' \| 'parenthesized'` |
 | `articulation` | also `breath`, `caesura`, `portato`, `upBow`, `downBow`, `snapPizzicato`, `harmonic`, `open`, `stopped` |
-| `tremolo` | stroke count, or `{ strokes, type }` between two notes |
+| `tremolo` | stroke count, `'buzz'` (a z on the stem), or `{ strokes, type }` between two notes |
 | `ornament`, `ornamentAccidental`, `trillLine`, `arpeggio` | |
 | `grace`, `graceAfter` | arrays of `{ pitch, length, type, chord?, slurs? }` |
 | `notehead`, `stem`, `dynamics`, `lyric` | |
