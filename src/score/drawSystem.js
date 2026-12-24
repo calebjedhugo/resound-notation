@@ -21,6 +21,7 @@ const THICK = 10;
 const BEAM = 10;
 const BEAM_GAP = 5;
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
+const NEST = 2.7; // a marcato's open end lies this far off its middle
 const LYRIC = 34;
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -156,11 +157,10 @@ export class SystemDrawer {
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTies(s);
-      this.drawArticulations(s, ['staccato', 'tenuto']);
+      this.drawArticulations(s, false);
     });
     this.drawSlurs();
-    // Accents go outside a slur that starts or ends on their note.
-    this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, ['staccatissimo', 'accent', 'marcato']); });
+    this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, true); });
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTuplets(s);
@@ -783,46 +783,67 @@ export class SystemDrawer {
     return `<path class="${cls}" d="${outer}C${r1(xz - c)} ${r1(yz + d * i)} ${r1(xa + c)} ${r1(ya + d * i)} ${r1(xa)} ${r1(ya)}Z" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`;
   }
 
-  drawArticulations(s, kinds) {
+  /**
+   * All marks of a note in one stack: dot or line nearest, then the accent.
+   * Dots and lines alone may sit in a space of the staff; a stack with an
+   * accent stands wholly outside it. `afterSlurs` picks the stacks that go
+   * outside a slur ending on their note.
+   */
+  drawArticulations(s, afterSlurs) {
     const NAMES = {
       staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
     };
+    const order = ['staccato', 'staccatissimo', 'tenuto', 'accent', 'marcato'];
     for (const e of this.staffEntries(s)) {
-      const list = e.articulations.flatMap((a) => NAMES[a] || []).filter((a) => kinds.includes(a));
+      const list = e.articulations.flatMap((a) => NAMES[a] || []);
       if (!list.length || e.rest) continue; // eslint-disable-line no-continue
-      const order = ['staccato', 'staccatissimo', 'tenuto', 'accent', 'marcato'];
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-      const poly = e.forced && !e.alone;
-      const above = poly ? e.forced === 'up' : e.stemDown;
+      // A beam between two staves leaves only the notehead side free.
+      const poly = e.forced && !e.alone && !(e.beam && e.beam.cross);
+      const marcato = list.includes('marcato');
+      const lifted = marcato && !poly && !e.stemDown && !(e.beam && e.beam.cross); // marcato prefers above, even past a stem
+      const above = lifted || (poly ? e.forced === 'up' : e.stemDown);
+      const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
+      const dotted = marcato && list.includes('staccato');
+      const strong = list.some((a) => a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
+      // With two spaces free inside the staff a slur starts at the note, under the stack; else outside it.
+      const room = stemSide || (above ? e.top >= 2 * SP : e.bottom <= 2 * SP);
+      if (afterSlurs !== (strong && room && this.slurEnds(e, above))) continue; // eslint-disable-line no-continue
       const t = e.crossStaff ? this.staves[e.notes[0].staff.index] : s;
       const cx = e.x + (HEAD_W * e.scale) / 2;
-      const stemSide = poly && e.value.stem && e.stemTip !== undefined;
-      const outer = kinds.includes('accent');
-      let y = above ? e.top : e.bottom;
-      if (outer && e.slurred) y = above ? Math.min(y, t.sky.topIn(cx - 9, cx + 9)) : Math.max(y, t.sky.bottomIn(cx - 9, cx + 9));
-      if (stemSide) y = above ? Math.min(e.stemTip, e.top) : Math.max(e.stemTip, e.bottom);
       const dir = above ? -1 : 1;
-      const mx = stemSide ? e.stemX : cx;
+      const mx = stemSide && !lifted ? e.stemX : cx;
+      let y = above ? e.top : e.bottom;
+      if (stemSide) y = above ? Math.min(e.stemTip, e.top) : Math.max(e.stemTip, e.bottom);
+      if (strong) y = above ? Math.min(y, t.sky.topIn(mx - 9, mx + 9)) : Math.max(y, t.sky.bottomIn(mx - 9, mx + 9));
+      let gap = strong || dotted ? 0.4 * SP : 5;
       for (const a of list) {
-        const flip = a === 'marcato' && !above && !poly; // marcato prefers above
-        if (flip) { e.outside = [...(e.outside || []), 'marcatoAbove']; continue; } // eslint-disable-line no-continue
         const name = `${a}${above ? 'Above' : 'Below'}`;
         const b = box(name);
         const h = b.y1 - b.y0;
-        let at = y + dir * 5;
+        let at = y + dir * gap;
+        let x = mx - (b.x0 + b.x1) / 2;
+        if (dotted && a === 'staccato') { at -= dir * (h / 2); x += dir * NEST; } // the dot sits in the marcato's open end
+        else if (dotted && a === 'marcato') at = y - dir * (box('staccatoAbove').y1 - box('staccatoAbove').y0) / 2;
         // Small marks inside the staff sit in a space, never on a line.
-        const inside = at > -4 && at < 84;
-        if (inside && (a === 'staccato' || a === 'tenuto')) {
+        else if (!strong && at > -4 && at < 84) {
           let c = at + dir * (h / 2);
           c = dir < 0 ? Math.floor((c - 10) / SP) * SP + 10 : Math.ceil((c - 10) / SP) * SP + 10;
           at = c - dir * (h / 2);
-        } else if (inside) at = above ? Math.min(-5, at) : Math.max(85, at);
-        t.late.push(this.glyph(name, mx - (b.x0 + b.x1) / 2, at, 1, ' class="articulation"'));
+        }
+        t.late.push(this.glyph(name, x, at, 1, ' class="articulation"'));
         y = at + dir * h;
         t.sky.add(mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y));
+        if (strong) gap = 0.15 * SP;
       }
+      if (afterSlurs) continue; // eslint-disable-line no-continue
       if (above) e.top = Math.min(e.top, y); else e.bottom = Math.max(e.bottom, y);
     }
+  }
+
+  /** Whether a slur starts or ends on this note, on the given side. */
+  slurEnds(e, up) {
+    return this.spanners.slurs.some((q) => q.up === up && ((q.from.e === e && !q.from.g) || (q.to.e === e && !q.to.g)));
   }
 
   /** Where a slur meets a note, on the given side. */
@@ -977,8 +998,6 @@ export class SystemDrawer {
         s.out.push(this.glyph(name, cx - w / 2 - b.x0 * scale, y0 - b.y0 * scale, scale, ' class="ornament"'));
         return { y: y0 - b.y0 * scale, x1: cx + w / 2 };
       };
-      (e.outside || []).forEach((n) => put(n, true));
-      delete e.outside;
       for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
       for (const o of e.ornaments) {
         const at = put({ trill: 'ornamentTrill', turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o], true);
