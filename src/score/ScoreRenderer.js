@@ -8,7 +8,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, commonValue, tiedOn, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
+  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
 } from './drawSystem.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
@@ -24,6 +24,7 @@ const STAFF_FEE = 8;
 // Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
 const SNAP = 0.15;
 const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
+const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
 
 /**
  * Joins the slur starts and stops of one instrument and number. Voices and
@@ -181,8 +182,10 @@ export class ScoreRenderer {
     };
     // A line of dashes takes its words along.
     for (const l of this.lines) {
-      const from = l.word ? Math.min(l.word.at, l.from) : l.from;
-      const beam = !l.system && beams.find((b) => between(b, l.staff, l.above) && b.to >= from - EPS && b.from < l.to - EPS);
+      const run = this.lines.filter((q) => q.head === l.head);
+      const from = Math.min(...run.map((q) => q.from), l.head.word ? l.head.word.at : Infinity);
+      const to = Math.max(...run.map((q) => q.to));
+      const beam = !l.system && beams.find((b) => between(b, l.staff, l.above) && b.to >= from - EPS && b.from < to - EPS);
       if (!beam) continue; // eslint-disable-line no-continue
       const staff = outside(beam, l.above);
       for (const m of [l.word, l.next]) if (m && m.staff === l.staff) move(m, staff);
@@ -260,33 +263,47 @@ export class ScoreRenderer {
   /**
    * Which word a line of dashes continues, and which word follows it: the
    * three are one line of text. A word like "accel." comes before any other
-   * text near the start of the line. A bracket that opens with a hook stands
-   * for itself. What touches a mark of the whole system is printed with it.
+   * text near the start of the line, then the last text there, and of several on
+   * one beat the one about playing, "sul G". A line without a word of its own that
+   * starts soon after the last one goes on with it (`head`). A bracket that opens
+   * with a hook stands for itself. What touches a mark of the whole system is
+   * printed with it.
    */
   joinLines() {
     const { staves, bars } = this.model;
     const change = (m) => CHANGE.test(wordsOf(m.el));
+    const playing = (m) => PLAYING.test(wordsOf(m.el));
     const used = new Set();
+    const nexts = new Set();
     const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el))));
+    for (const l of this.lines) l.head = l;
     const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
-    for (const l of joined) {
+    joined.forEach((l, i) => {
       const top = l.staff.index === 0;
-      const pool = all.flatMap((list, i) => list.filter((m) => (m.el.system ? top && l.above : i === l.staff.index) && wordsAbove(m.el) === l.above));
+      const pool = all.flatMap((list, k) => list.filter((m) => (m.el.system ? top && l.above : k === l.staff.index) && wordsAbove(m.el) === l.above));
       pool.sort((a, b) => a.at - b.at || Boolean(a.el.system) - Boolean(b.el.system));
       const bar = bars.findIndex((b) => l.from < b.start + b.beats - EPS);
-      const since = bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
-      const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && !used.has(m)).reverse();
+      const last = l.dash !== 'solid' && joined.slice(0, i).reverse().find((q) => q.staff === l.staff && q.above === l.above && q.dash === l.dash && !q.end && l.from > q.to - EPS && l.from <= q.to + LINE_PAUSE);
+      const since = last ? last.to - 0.5 : bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
+      const own = (m) => !used.has(m) && (change(m) || !m.el.system);
+      const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && own(m)).reverse();
       const inside = pool.find((m) => m.at > l.from && m.at < l.from + ((l.to - l.from) * 2) / 3 && change(m));
-      l.word = before.find(change) || inside || before[0];
+      l.word = before.find(change) || before.find((m) => playing(m) && m.at > before[0].at - EPS) || inside || before[0];
       if (l.word) used.add(l.word);
-      const after = pool.filter((m) => m !== l.word && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1);
+      else if (last) l.head = last.head;
+      // A line about playing does not lead to a new tempo, which has a line of its own.
+      const plays = l.head.word && !change(l.head.word) && playing(l.head.word);
+      const after = pool.filter((m) => m !== l.word && !nexts.has(m) && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1 && !(plays && change(m)));
       l.next = after.find(change) || after[0];
-    }
-    for (const l of joined.reverse()) {
-      const words = [l.word, l.next].filter(Boolean);
-      l.system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
-      if (l.system) for (const m of words) m.el = { ...m.el, system: true };
-      l.level = Boolean(l.word) && !l.system && levelWord(l.word.el);
+      if (l.next) nexts.add(l.next);
+    });
+    for (const head of joined.filter((l) => l.head === l).reverse()) {
+      const run = joined.filter((l) => l.head === head);
+      const words = [head.word, ...run.map((l) => l.next)].filter(Boolean);
+      const system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
+      if (system) for (const m of words) m.el = { ...m.el, system: true };
+      const level = Boolean(head.word) && !system && levelWord(head.word.el);
+      for (const l of run) Object.assign(l, { system, level });
     }
   }
 

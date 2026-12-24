@@ -52,12 +52,13 @@ const TIE_MIN = 24; // a shorter tie comes nearer to its notes
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
+const RULE_DASH = 0.75 * SP; // a dash after a word or an octave sign, and the gap after it
+const DASH_LINE = 2.8;
 const HOOK = 12;
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes as text
 const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
-const OTTAVA_STEP = 1.5 * SP; // a dash of the line and the gap after it, equally long
-const OTTAVA_LINE = 2.8;
+const OTTAVA_STEP = 2 * RULE_DASH; // a dash of the line and the gap after it
 // Boxes round free notes, and the lines that show how long these go on.
 const HEAVY = 7;
 const BOX_PAST = 2 * SP; // from the staff to the box, at least
@@ -69,6 +70,8 @@ const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
+/** Words that say how to play, and for how long if a line follows. */
+export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
 /** A text mark's words, one string. */
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
@@ -2059,7 +2062,7 @@ export class SystemDrawer {
       const ly = above ? y0 + 6 : y1 - 4;
       // Whole dashes: one at the start, and one at a line break; before the hook a gap.
       const parts = closes ? 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP)) : 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP + 0.5)) - 1;
-      s.out.push(`<g class="ottava">${label(y1 - 1)}<path d="M${r1(from)} ${r1(ly)}H${r1(x1)}" stroke="currentColor" stroke-width="${OTTAVA_LINE}" stroke-dasharray="${r1((x1 - from) / parts)}" fill="none"/>${closes ? line(x1, ly, x1, ly + (above ? HOOK : -HOOK), OTTAVA_LINE) : ''}</g>`);
+      s.out.push(`<g class="ottava">${label(y1 - 1)}<path d="M${r1(from)} ${r1(ly)}H${r1(x1)}" stroke="currentColor" stroke-width="${DASH_LINE}" stroke-dasharray="${r1((x1 - from) / parts)}" fill="none"/>${closes ? line(x1, ly, x1, ly + (above ? HOOK : -HOOK), DASH_LINE) : ''}</g>`);
     }
   }
 
@@ -2291,8 +2294,8 @@ export class SystemDrawer {
     const out = [];
     for (const l of (this.spanners.lines.get(s.staff) || []).filter((q) => q.level)) {
       const r = this.ruleSpan(l);
-      const own = s.level.get(l.word);
-      if (own) r.x = own.x1 + RULE_GAP;
+      const own = s.level.get(l.head.word);
+      if (own) r.x = l.head === l ? own.x1 + RULE_GAP : Math.max(r.x, own.x1 + RULE_GAP);
       const row = points.filter((p) => p.above === l.above && p !== own && Boolean(p.apart) === Boolean(own && own.apart) && p.x1 > r.x - 8).sort((a, b) => a.x0 - b.x0);
       let { x } = r;
       const piece = (x1) => { if (x1 - x >= SP) out.push({ x0: x, x1, rule: l, above: l.above, apart: own && own.apart, own }); };
@@ -2531,22 +2534,22 @@ export class SystemDrawer {
   textRows(marks, rules) {
     const rows = marks.map((t) => [t]);
     for (const r of rules) {
-      const word = marks.find((t) => t.m === r.l.word);
+      const word = marks.find((t) => t.m === r.l.head.word);
       let next = marks.find((t) => t.m === r.l.next);
-      if (word) r.x = word.x1 + RULE_GAP;
+      if (word) r.x = r.l.head === r.l ? word.x1 + RULE_GAP : Math.max(r.x, word.x1 + RULE_GAP);
       if (next) {
         // The next word gives way a little; if that is not enough it takes a line of its own.
         const by = Math.max(0, (word ? word.x1 + SP / 2 : r.x) - next.x);
-        if (by > 2 * SP || next.x1 + by > this.endX) next = undefined;
+        if (by > 2 * SP || next.x1 + by > this.endX + EPS) next = undefined;
         else { next.x += by; next.x1 += by; r.x1 = Math.min(r.x1, next.x - RULE_GAP); }
       }
-      const joined = rows.filter((row) => row.includes(word) || row.includes(next));
+      const joined = rows.filter((row) => row.includes(word) || row.includes(next) || row.some((t) => t.l && t.l.head === r.l.head));
       joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
       rows.push([...joined.flat(), ...(r.x1 - r.x >= SP || r.l.begin || r.l.end ? [r] : [])]);
       r.x1 = Math.max(r.x1, r.x + 12);
     }
-    // Words that a line passes over stand inside it, and an octave sign stands next to its note.
-    const ruled = (row) => row.some((t) => !t.item);
+    // Words that a line passes over stand inside it, a line about playing inside one of tempo, and an octave sign next to its note.
+    const ruled = (row) => Math.max(...row.map((t) => (t.item ? 0 : 1 + (t.l.head.word && CHANGE.test(wordsOf(t.l.head.word.el)) ? 1 : 0))));
     const octave = (row) => row.some((t) => t.item && this.wordRuns(t.m.el).some((run) => /^ottava/.test(run.glyph)));
     return rows.filter((row) => row.length).sort((p, q) => octave(q) - octave(p) || ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
   }
@@ -2577,8 +2580,12 @@ export class SystemDrawer {
 
   drawRule(s, t, base) {
     const y = base - RULE_RISE;
-    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0)) || ''));
-    s.out.push(line(t.x, y, t.x1, y, 2.4, t.l.dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hooks.join(''));
+    const solid = t.l.dash === 'solid';
+    const weight = solid ? 2.4 : DASH_LINE;
+    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), weight) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0)) || ''));
+    // Dashes and gaps are fitted so that the line begins and ends with a whole dash.
+    const parts = 2 * Math.max(1, Math.round((t.x1 - t.x) / RULE_DASH / 2 + 0.5)) - 1;
+    s.out.push(line(t.x, y, t.x1, y, weight, solid ? '' : ` stroke-dasharray="${r1((t.x1 - t.x) / parts)}"`) + hooks.join(''));
     s.sky.add(t.x, t.x1, y - 3, y + 3);
   }
 
@@ -2623,7 +2630,7 @@ export class SystemDrawer {
     const staves = this.instrument(s);
     const lowest = staves.length > 1 && staves[staves.length - 1] === s;
     const pedalled = (t) => {
-      const m = t.item ? t.m : t.l.word;
+      const m = t.item ? t.m : t.l.head.word;
       return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
     };
     s.pedalWords = [];
@@ -2693,14 +2700,14 @@ export class SystemDrawer {
   /** Words stand behind the sign they would touch. False if the row of pedalling has no room for them. */
   fitPedalWords(row, signs, taken) {
     const [word, ...more] = row.filter((t) => t.item);
-    const dashes = row.find((t) => !t.item);
+    const lines = row.filter((t) => !t.item);
     let by = 0;
     if (word) for (const g of signs) if (g.x < word.x1 + by + PEDAL_GAP && g.x + g.w + PEDAL_GAP > word.x + by) by = g.x + g.w + PEDAL_GAP - word.x;
-    const x = word ? word.x + by : dashes.x;
+    const x = word ? word.x + by : lines[0].x;
     const x1 = Math.max(...row.map((t) => t.x1 + (t.item ? by : 0)));
     if (by > 5 * SP || (word && word.x1 + by > this.endX) || (by && more.length) || taken.some((t) => t.x < x1 + PEDAL_GAP && t.x1 > x - PEDAL_GAP)) return false;
     if (word) { word.x += by; word.x1 += by; }
-    if (dashes) {
+    for (const dashes of lines) {
       if (word) dashes.x = Math.max(dashes.x, word.x1 + RULE_GAP);
       for (const g of signs) if (g.x + g.w > dashes.x) dashes.x1 = Math.min(dashes.x1, g.x - PEDAL_GAP);
       if (dashes.x1 - dashes.x < SP) row.splice(row.indexOf(dashes), 1);
