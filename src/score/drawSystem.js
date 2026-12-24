@@ -184,6 +184,8 @@ export class SystemDrawer {
 
   drawStaff(s) {
     const { staff } = s;
+    // The skyline without the staff itself, for curves that may run inside it.
+    s.sky.ink = new Skyline(0, this.endX + 40 / s.k);
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) changes.push({ x: this.xAt(c.at) - 6, lines: c.lines });
@@ -808,12 +810,16 @@ export class SystemDrawer {
     for (const q of list) {
       const a = inside(q.from.e.at);
       const z = inside(q.to.e.at);
-      const s = this.staves[q.from.e.staff.index];
-      const cross = q.from.e.crossStaff || q.to.e.crossStaff || q.from.e.staff !== q.to.e.staff;
+      const home = ({ e, g }) => this.staves[(g || !e.heads ? e.staff : e.notes[0].staff).index];
+      // Half of a slur broken over two lines lies on the staff of its one note.
+      const half = a !== z ? (a ? q.from : q.to) : null;
+      const s = half ? home(half) : this.staves[q.from.e.staff.index];
+      const cross = half ? half.e.crossStaff : a && (q.from.e.crossStaff || q.to.e.crossStaff || q.from.e.staff !== q.to.e.staff);
       const placed = ({ e, g }) => (g ? g.absX !== undefined : e.x !== undefined);
       if ((a && !placed(q.from)) || (z && !placed(q.to))) continue; // eslint-disable-line no-continue
       const run = () => {
         const { up } = q;
+        this.useStaff(cross ? null : s);
         // A grace note's slur to its own note is a small hook between the heads.
         if (q.from.g && !q.from.g.after && q.from.e === q.to.e && !cross) {
           const { g, e } = q.from;
@@ -826,24 +832,42 @@ export class SystemDrawer {
         }
         const A = a ? this.slurAnchor(q.from, up, true) : null;
         const Z = z ? this.slurAnchor(q.to, up, false) : null;
-        const off = (end) => (cross ? this.staves[(end.g || !end.e.heads ? end.e.staff : end.e.notes[0].staff).index].y : 0);
+        const off = (end) => (cross ? home(end).y : 0);
         if (A) A.y += off(q.from);
         if (Z) Z.y += off(q.to);
         if (A) q.from.e.slurred = true;
         if (Z) q.to.e.slurred = true;
-        const xa = A ? A.x : this.x0 + this.preludeW - 16;
+        // An open end stands at the barline, or just clear of the signatures: nearer
+        // to them when the first note is close, but never on them.
+        const music = this.x0 + this.preludeW;
         const xz = Z ? Z.x : this.x1 - 3;
+        const xa = A ? (Z ? A.x : Math.min(A.x, xz - SP)) : Math.max(music - SP / 2, Math.min(music, Z ? Z.x - 2 * SP : music));
         const sky = (x0, x1) => (up ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1));
-        let ya = A ? A.y : Z ? Z.y : (up ? Math.min(-14, sky(xa, xz) - 6) : Math.max(94, sky(xa, xz) + 6));
-        let yz = Z ? Z.y : A && !(up ? A.y < -10 : A.y > 90) ? (up ? Math.min(-12, A.y) : Math.max(92, A.y)) : ya;
-        if (!A && Z) ya = up ? Math.min(Z.y, -12) : Math.max(Z.y, 92);
+        // Its height is that of the slur's note here, or higher to clear the staff and what is near.
+        // A short half keeps its ends level.
+        const short = xz - xa < 3 * SP;
+        const open = (y, x0, x1) => {
+          if (cross) {
+            // Level with a note that hangs on a beam between the staves, clear of its neighbours' heads.
+            const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => e.heads && home({ e }) === s && e.x + HEAD_W > xa && e.x < xz);
+            return up ? Math.min(y, ...near.map((e) => s.y + e.top - 6)) : Math.max(y, ...near.map((e) => s.y + e.bottom + 6));
+          }
+          const ink = short ? 40 : sky(x0, x1);
+          return up ? Math.min(y, -6, ink - 6) : Math.max(y, 86, ink + 6);
+        };
+        const level = A || Z ? null : open(up ? -6 : 86, xa, xz);
+        let ya = A ? A.y : level ?? open(Z.y, xa, Math.min(xz, xa + 2 * SP));
+        let yz = Z ? Z.y : level ?? open(A.y, Math.max(xa, xz - 2 * SP), xz);
         const d = up ? -1 : 1;
         const span = xz - xa;
         let h = Math.min(56, 12 + span * 0.085);
         if (!cross) {
+          // Half a slur may cross the staff lines to reach its note.
+          const marks = a && z ? s.sky : s.sky.ink;
           // Lift the arc until it clears everything between its ends.
           for (let k = 0; k < 40; k += 1) {
             let hit = 0;
+            let late = false;
             const c = Math.min(span * 0.3, 60) / Math.max(1, span);
             for (let i = 1; i < 16; i += 1) {
               const t = i / 16;
@@ -851,13 +875,19 @@ export class SystemDrawer {
               const x = xa + span * (3 * m * m * t * c + 3 * m * t * t * (1 - c) + t * t * t);
               if (x - xa < 9 || xz - x < 9) continue; // eslint-disable-line no-continue
               const y = ya * m * m * m + 3 * m * m * t * (ya + d * h) + 3 * m * t * t * (yz + d * h) + yz * t * t * t;
-              const ink = sky(x - 5, x + 5);
-              if (Number.isFinite(ink)) hit = Math.max(hit, d * (ink - y) + 6);
+              const ink = (up ? marks.topIn : marks.bottomIn).call(marks, x - 5, x + 5);
+              const over = Number.isFinite(ink) ? d * (ink - y) + 6 : 0;
+              if (over > hit) { hit = over; late = t > 0.5; }
             }
             // The staff's own lines are not an obstacle for an inside slur.
-            if (hit <= 0 || (up ? Math.min(ya, yz) > 0 : Math.max(ya, yz) < 80)) break;
+            if (hit <= 0 || (a && z && (up ? Math.min(ya, yz) > 0 : Math.max(ya, yz) < 80))) break;
             if (h < Math.min(110, 24 + span * 0.28)) h += Math.min(8, hit + 1);
-            else { ya += d * Math.min(6, hit); yz += d * Math.min(6, hit); }
+            else {
+              // An obstacle near the open end moves that end alone.
+              const alone = half && !short && Boolean(a) === late;
+              if (!alone || z) ya += d * Math.min(6, hit);
+              if (!alone || a) yz += d * Math.min(6, hit);
+            }
           }
         }
         const svg = this.arc(xa, ya, xz, yz, up, h, 'slur', 5, q.dashed);

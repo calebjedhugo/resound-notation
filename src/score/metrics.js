@@ -77,6 +77,7 @@ export class Skyline {
   }
 
   add(x0, x1, y0, y1) {
+    if (this.ink) this.ink.add(x0, x1, y0, y1);
     const [lo, hi] = this.range(x0, x1);
     for (let i = lo; i <= hi; i += 1) {
       if (y0 < this.top[i]) this.top[i] = y0;
