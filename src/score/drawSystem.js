@@ -36,6 +36,18 @@ const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const LYRIC = 34;
+const RULE_GAP = 0.8 * SP; // between a word and its dashes
+const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
+const RULE_RISE = 9; // a rule lies this far above the baseline of its word
+const HOOK = 12;
+/** Words that ask for a gradual change, and "a tempo", which ends one. */
+export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
+const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
+/** A text mark's words, one string. */
+export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
+export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
+/** "cresc." and the like stand on the line of the dynamics. */
+export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
@@ -169,7 +181,7 @@ export class SystemDrawer {
   draw(systemWidth) {
     this.layoutX(systemWidth);
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [],
+      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [], ledgers: [],
     }));
     this.later = [];
     this.crossBeams = [];
@@ -462,6 +474,7 @@ export class SystemDrawer {
     }
     for (const [key, [a, b]] of ledger) {
       const [si, p] = key.split('|');
+      if (si === '-') s.ledgers.push({ x0: a - 7 * sc, x1: b + 7 * sc, y: yOf(Number(p)) });
       const mark = line(a - 7 * sc, yOf(Number(p)), b + 7 * sc, yOf(Number(p)), THIN);
       if (si === '-') parts.push(mark); else this.onStaff(Number(si), mark, a, b, yOf(Number(p)), yOf(Number(p)));
     }
@@ -1380,10 +1393,52 @@ export class SystemDrawer {
     }
   }
 
+  /** How far a mark on the dynamics line reaches above and below its middle. */
+  levelInk(it) {
+    if (it.hairpin) return [-12, 12];
+    if (it.rule) return [5 - RULE_RISE, 11 - RULE_RISE];
+    return it.word ? [15 - it.word.h, 15] : this.dynamicInk(it.size).map((v) => v + 8);
+  }
+
+  /** "cresc." and its like, side by side with the dynamics, or outside them where they have no room. */
+  levelWords(s, points) {
+    s.level = new Map();
+    for (const m of this.markers(s, (el) => el.text !== undefined || el.expression !== undefined)) {
+      if (!levelWord(m.el) || s.attached.has(m)) continue; // eslint-disable-line no-continue
+      const word = this.textItem(this.wordRuns(m.el));
+      const above = wordsAbove(m.el);
+      const at = Math.max(this.x0, Math.min(this.xAt(m.at), this.endX - word.w));
+      let x0 = at;
+      const row = points.filter((p) => p.above === above).sort((a, b) => a.x0 - b.x0);
+      for (const p of row) if (p.x0 < x0 + word.w + 8 && p.x1 > x0 - 8) x0 = p.x1 + (p.word ? RULE_GAP : 12);
+      const apart = x0 > at + 5 * SP || x0 + word.w > this.endX;
+      if (apart) x0 = at;
+      const it = { x0, x1: x0 + word.w, word, above, apart };
+      points.push(it);
+      s.level.set(m, it);
+    }
+  }
+
+  /** The dashes after such a word: on its line, up to the next mark there. */
+  levelRules(s, points) {
+    const out = [];
+    for (const l of (this.spanners.lines.get(s.staff) || []).filter((q) => q.level)) {
+      const r = this.ruleSpan(l);
+      const own = s.level.get(l.word);
+      if (own) r.x = own.x1 + RULE_GAP;
+      const row = points.filter((p) => p.above === l.above && p !== own && Boolean(p.apart) === Boolean(own && own.apart) && p.x1 > r.x - 8).sort((a, b) => a.x0 - b.x0);
+      let { x } = r;
+      const piece = (x1) => { if (x1 - x >= SP) out.push({ x0: x, x1, rule: l, above: l.above, apart: own && own.apart, own }); };
+      for (const p of row) if (p.x0 < r.x1 + 8) { piece(p.x0 - 8); x = Math.max(x, p.x1 + 8); }
+      piece(r.x1);
+    }
+    return out;
+  }
+
   /** The height, for its middle, at which a dynamic or hairpin clears the ink on its side by `gap`. */
   dynamicLevel(s, it, gap) {
-    const [top, bottom] = it.hairpin ? [-12, 12] : this.dynamicInk(it.size).map((v) => v + 8);
-    const x1 = it.x1 + (it.hairpin ? 0 : F_LEAN);
+    const [top, bottom] = this.levelInk(it);
+    const x1 = it.x1 + (it.size ? F_LEAN : 0);
     return it.above ? Math.min(0, s.sky.topIn(it.x0, x1)) - gap - bottom : Math.max(80, s.sky.bottomIn(it.x0, x1)) + gap - top;
   }
 
@@ -1432,7 +1487,8 @@ export class SystemDrawer {
       const low = this.staves[this.crossBeams.find((c) => c.upper === s.staff.index).lower];
       (low.guests = low.guests || []).push(it);
     }
-    const points = [...items];
+    this.levelWords(s, items);
+    const points = items.filter((it) => !it.apart);
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
       if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
       // A hairpin that ends a hair past the barline ends at the barline.
@@ -1449,6 +1505,9 @@ export class SystemDrawer {
       if (x1 - x0 < 16) x1 = x0 + 16;
       items.push({ x0, x1, hairpin: h, opens, closes, above: h.above });
     }
+    // A word inside a hairpin goes outside it, and its dashes with it.
+    for (const it of items) if (it.word) it.apart = it.apart || items.some((h) => h.hairpin && h.above === it.above && h.x0 < it.x0 && h.x1 - 14 >= it.x0);
+    items.push(...this.levelRules(s, items));
     // Marks that lie over each other cannot share a line: the later one goes outside.
     items.sort((a, b) => a.x0 - b.x0);
     const rows = [true, false].map((above) => {
@@ -1456,13 +1515,20 @@ export class SystemDrawer {
       let end = -Infinity;
       for (const it of items) {
         if (it.above !== above || it.mid !== undefined) continue; // eslint-disable-line no-continue
-        if (it.x0 > end - 14) { row.line.push(it); end = Math.max(end, it.x1); } else row.over.push(it);
+        if (!it.apart && it.x0 > end - 14) { row.line.push(it); end = Math.max(end, it.x1); } else row.over.push(it);
       }
       return row;
     });
     for (const { line: row } of rows) if (row.length) this.dynamicLine(s, row);
     items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
-    for (const it of rows.flatMap((r) => r.over)) { it.mid = this.dynamicLevel(s, it, 7); this.drawDynamic(s, it); }
+    for (const it of rows.flatMap((r) => r.over)) {
+      if (it.done) continue; // eslint-disable-line no-continue
+      // A word outside the line keeps its dashes.
+      const group = it.word ? [it, ...rows.flatMap((r) => r.over).filter((o) => o.rule && o.own === it)] : [it];
+      const levels = group.map((o) => this.dynamicLevel(s, o, o.rule ? RULE_CLEAR : 7));
+      const mid = it.above ? Math.min(...levels) : Math.max(...levels);
+      group.forEach((o) => { o.mid = mid; o.done = true; this.drawDynamic(s, o); });
+    }
   }
 
   drawDynamic(s, it) {
@@ -1474,6 +1540,12 @@ export class SystemDrawer {
       return;
     }
     const y = mid + 8;
+    if (it.rule) { this.drawRule(s, { ...this.ruleSpan(it.rule), x: it.x0, x1: it.x1 }, y); return; }
+    if (it.word) {
+      s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${it.word.svg}</g>`);
+      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7);
+      return;
+    }
     if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
       let x = it.x0 - box(`dyn-${it.size.letters[0]}`).x0;
@@ -1488,7 +1560,39 @@ export class SystemDrawer {
     return [{ text: String(el.text), italic: el.style !== 'normal' && el.style !== 'bold', bold: el.style === 'bold' }];
   }
 
+  wordRuns(el) {
+    return el.text !== undefined ? this.runsOf(el) : [{ text: String(el.expression ?? el.tempoChange), italic: true }];
+  }
+
+  /** Text as the song breaks it: the last line stands on the baseline. */
   textItem(runs) {
+    const lines = [[]];
+    for (const r of runs) {
+      if (r.glyph) { lines[lines.length - 1].push(r); continue; } // eslint-disable-line no-continue
+      r.text.split(/\r?\n/).forEach((text, i) => { if (i) lines.push([]); lines[lines.length - 1].push({ ...r, text }); });
+    }
+    const full = lines.filter((l) => l.some((r) => r.glyph || r.text.trim()));
+    if (full.length < 2) return this.textLine(full[0] || runs);
+    const enclosure = runs.some((r) => r.enclosure);
+    const rows = full.map((l) => this.textLine(l.map((r) => ({ ...r, enclosure: undefined }))));
+    const w = Math.max(...rows.map((r) => r.w));
+    let up = 0;
+    const svg = [];
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      svg.unshift(up ? `<g transform="translate(0 ${r1(-up)})">${rows[i].svg}</g>` : rows[i].svg);
+      if (i) up += rows[i].h - 7 + 0.55 * SP;
+    }
+    const top = up + rows[0].h - 7;
+    return { w, ...this.boxed(svg, w, top, enclosure) };
+  }
+
+  /** A rectangle round a text, if it has one. `side` is how far it stands out. */
+  boxed(parts, w, top, enclosure) {
+    if (!enclosure) return { h: top + 7, side: 0, svg: parts.join('') };
+    return { h: top + 15, side: 8, svg: `${parts.join('')}<rect x="-7" y="${r1(-top - 6)}" width="${r1(w + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>` };
+  }
+
+  textLine(runs) {
     let x = 0;
     const parts = [];
     let top = 0;
@@ -1513,8 +1617,7 @@ export class SystemDrawer {
       parts.push(`<text x="${r1(x)}" y="0" font-size="${r1(size)}"${r.italic ? ' font-style="italic"' : ''}${r.bold ? ' font-weight="bold"' : ''} xml:space="preserve">${esc(text)}</text>`);
       x += textWidth(text, size, r);
     }
-    if (enclosure) { parts.push(`<rect x="-7" y="${r1(-top - 6)}" width="${r1(x + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>`); top += 8; }
-    return { w: x, h: top + 7, svg: parts.join('') };
+    return { w: x, ...this.boxed(parts, x, top, enclosure) };
   }
 
   tempoItem(t) {
@@ -1531,66 +1634,108 @@ export class SystemDrawer {
     return this.textItem(runs);
   }
 
+  /** Where a line of dashes or a bracket runs in this system. */
+  ruleSpan(l) {
+    const opens = l.from >= this.start - EPS;
+    const closes = l.to <= this.end + EPS;
+    return {
+      l, above: l.above, opens, closes, x: opens ? this.xAt(l.from) : this.x0 + this.preludeW - 8, x1: closes ? this.xAt(l.to, true) : this.x1 - 6,
+    };
+  }
+
+  /** "accel. - - - a tempo" is one line of text: word, rule and next word level. */
+  textRows(marks, rules) {
+    const rows = marks.map((t) => [t]);
+    for (const r of rules) {
+      const word = marks.find((t) => t.m === r.l.word);
+      let next = marks.find((t) => t.m === r.l.next);
+      if (word) r.x = word.x1 + RULE_GAP;
+      if (next) {
+        // The next word gives way a little; if that is not enough it takes a line of its own.
+        const by = Math.max(0, (word ? word.x1 + SP / 2 : r.x) - next.x);
+        if (by > 2 * SP || next.x1 + by > this.endX) next = undefined;
+        else { next.x += by; next.x1 += by; r.x1 = Math.min(r.x1, next.x - RULE_GAP); }
+      }
+      const joined = rows.filter((row) => row.includes(word) || row.includes(next));
+      joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
+      rows.push([...joined.flat(), ...(r.x1 - r.x >= SP || r.l.begin || r.l.end ? [r] : [])]);
+      r.x1 = Math.max(r.x1, r.x + 12);
+    }
+    // Words that a line passes over stand inside it.
+    const ruled = (row) => row.some((t) => !t.item);
+    return rows.filter((row) => row.length).sort((p, q) => ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
+  }
+
+  /** The hooks of a rule, as [x, down]. */
+  hooks({ l, x, x1, opens, closes }) {
+    return [opens && [x, l.begin], closes && [x1, l.end]].filter((h) => h && (h[1] === 'up' || h[1] === 'down')).map((h) => [h[0], h[1] === 'down']);
+  }
+
+  /** One baseline for a row, clear of all ink above or below the staff. */
+  placeRow(s, row, floor = -15, pad = 7) {
+    const { above } = row[0];
+    const wants = [];
+    const ink = (x0, x1) => {
+      const ys = s.ledgers.filter((q) => q.x1 > x0 && q.x0 < x1).map((q) => q.y);
+      return above ? Math.min(s.sky.topIn(x0, x1), ...ys.map((y) => y - 2)) : Math.max(s.sky.bottomIn(x0, x1), ...ys.map((y) => y + 2));
+    };
+    for (const t of row) {
+      if (t.item) wants.push(above ? ink(t.x - t.item.side, t.x1 + t.item.side) - pad - 7 : Math.max(88, ink(t.x - t.item.side, t.x1 + t.item.side) + pad) + t.item.h - 7);
+      else {
+        const far = (x0, x1, reach) => (above ? Math.min(0, ink(x0, x1)) - reach : Math.max(80, ink(x0, x1)) + reach) + RULE_RISE;
+        wants.push(far(t.x, t.x1, RULE_CLEAR), ...this.hooks(t).filter((h) => h[1] === above).map((h) => far(h[0] - 4, h[0] + 4, RULE_CLEAR + HOOK)));
+      }
+    }
+    if (above) wants.push(floor);
+    return above ? Math.min(...wants) : Math.max(...wants);
+  }
+
+  drawRule(s, t, base) {
+    const y = base - RULE_RISE;
+    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0)) || ''));
+    s.out.push(line(t.x, y, t.x1, y, 2.4, t.l.dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hooks.join(''));
+    s.sky.add(t.x, t.x1, y - 3, y + 3);
+  }
+
+  drawRow(s, row, name, floor, pad) {
+    const base = this.placeRow(s, row, floor, pad);
+    for (const t of row) {
+      if (t.item) {
+        s.out.push(`<g class="${name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
+        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + 7 - t.item.h, base + 7 + (t.item.side ? 2 : 0));
+      } else this.drawRule(s, t, base);
+    }
+  }
+
   drawTexts(s) {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !el.system)) {
-      if (s.attached.has(m)) continue; // eslint-disable-line no-continue
-      const { el } = m;
-      const runs = el.text !== undefined ? this.runsOf(el) : [{ text: String(el.expression || el.tempoChange), italic: true }];
-      const above = el.placement ? el.placement !== 'below' : el.expression === undefined;
-      items.push({ m, item: this.textItem(runs), above });
+      if (s.attached.has(m) || s.level.has(m)) continue; // eslint-disable-line no-continue
+      items.push({ m, item: this.textItem(this.wordRuns(m.el)), above: wordsAbove(m.el) });
     }
     // The part's own copy of a mark already printed for the whole system.
     if (s === this.staves[0]) {
-      const flat = (el) => this.runsOf(el).map((r) => r.text || r.glyph).join('').trim();
+      const flat = (el) => this.wordRuns(el).map((r) => r.text || r.glyph).join('').trim();
       const shared = new Set(this.staves.flatMap((t) => this.markers(t, (el) => el.text !== undefined && el.system)).map((m) => `${flat(m.el)}@${m.at.toFixed(2)}`));
       for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].m.el.text !== undefined && shared.has(`${flat(items[i].m.el)}@${items[i].m.at.toFixed(2)}`)) items.splice(i, 1);
     }
     const marks = items.map(({ m, item, above }) => {
       let x = this.xAt(m.at);
       if (x + item.w > this.endX) x = Math.max(this.x0, this.endX - item.w);
-      return { x, x1: x + item.w, item, above };
-    }).sort((p, q) => p.x - q.x);
-    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => l.from < this.end - EPS && l.to > this.start + EPS).map((l) => ({
-      l,
-      above: l.above,
-      x: l.from >= this.start - EPS ? this.xAt(l.from) : this.x0 + this.preludeW - 8,
-      x1: l.to <= this.end + EPS ? this.xAt(l.to, true) : this.x1 - 6,
-      opens: l.from >= this.start - EPS,
-      closes: l.to <= this.end + EPS,
-    }));
-    // "accel. - - - a tempo" is one line of text: word, rule and next word level.
-    const rows = marks.map((t) => [t]);
-    for (const r of rules) {
-      const same = marks.filter((t) => t.above === r.above);
-      const word = r.opens && [...same].reverse().find((t) => t.x <= r.x + 12 && t.x1 > r.x - 50);
-      const next = same.find((t) => t !== word && t.x > r.x + 20 && Math.abs(t.x - r.x1) < 60 && !(word && t.x < word.x1 + 6));
-      if (word) r.x = Math.max(r.x, word.x1 + 8);
-      if (next && next.x - 8 > r.x) r.x1 = Math.min(r.x1, next.x - 8);
-      r.x1 = Math.max(r.x1, r.x + 12);
-      const joined = rows.filter((row) => row.includes(word) || row.includes(next));
-      joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
-      rows.push([...joined.flat(), r]);
+      return { x, x1: x + item.w, item, above, m };
+    });
+    // A text that would run into a beam between two staves goes below the lower one.
+    const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
+    const meets = (t) => !t.above && beams.find((c) => c.ink.some((k) => k.x1 > t.x - 4 && k.x0 < t.x1 + 4));
+    for (const t of marks.filter(meets)) {
+      marks.splice(marks.indexOf(t), 1);
+      const low = this.staves[meets(t).lower];
+      (low.guestTexts = low.guestTexts || []).push(t);
     }
-    rows.sort((p, q) => Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
-    for (const row of rows) {
-      const { above } = row[0];
-      const h = Math.max(...row.map((t) => (t.item ? t.item.h : 12)));
-      const edge = above ? Math.min(-8, ...row.map((t) => s.sky.topIn(t.x, t.x1) - 7)) : Math.max(88, ...row.map((t) => s.sky.bottomIn(t.x, t.x1) + 7));
-      const base = above ? edge - 7 : edge + h - 7;
-      for (const t of row) {
-        if (t.item) {
-          s.out.push(`<g class="text" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
-          s.sky.add(t.x, t.x1, base + 7 - t.item.h, base + 7);
-        } else {
-          const y = base - 9;
-          const { end, dash } = t.l;
-          const hook = t.closes && (end === 'down' || end === 'up') ? line(t.x1, y, t.x1, y + (end === 'down' ? 12 : -12), 2.4) : '';
-          s.out.push(line(t.x, y, t.x1, y, 2.4, dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hook);
-          s.sky.add(t.x, t.x1, y - 3, y + 3);
-        }
-      }
-    }
+    marks.push(...(s.guestTexts || []));
+    marks.sort((p, q) => p.x - q.x);
+    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    for (const row of this.textRows(marks, rules)) this.drawRow(s, row, 'text');
   }
 
   drawPedals(s) {
@@ -1674,6 +1819,7 @@ export class SystemDrawer {
     const rank = ({ el }) => (el.rehearsal !== undefined ? 2 : el.tempo !== undefined || (el.text !== undefined && this.runsOf(el).some((r) => r.bold)) ? 1 : 0);
     marks.sort((a, b) => rank(a) - rank(b) || a.at - b.at);
     const seen = new Set();
+    const items = [];
     for (const m of marks) {
       const { el } = m;
       let item;
@@ -1687,8 +1833,17 @@ export class SystemDrawer {
       const bar = this.model.bars[m.bar];
       let x = Math.abs(m.at - bar.start) < EPS && m.bar !== this.first ? this.bars[m.bar - this.first].x0 + 4 : this.xAt(m.at);
       if (x + item.w > this.endX && item.w < this.endX - this.x0) x = this.endX - item.w;
-      const [, y1] = this.outside(top, x, x + item.w, true, item.h, 9, 16);
-      top.out.push(`<g class="system-text" transform="translate(${r1(x)} ${r1(y1 - 7)})">${item.svg}</g>`);
+      items.push({ x, x1: x + item.w, item, above: true, m });
+    }
+    const rules = this.model.staves.flatMap((st) => this.spanners.lines.get(st) || []).filter((l) => l.system && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    const rows = this.textRows(items, rules).filter((row) => row.length > 1 || !row[0].item);
+    rows.filter((row) => !row.some((t) => t.item)).forEach((row) => this.drawRow(top, row, 'system-text', -23, 9));
+    const done = new Set();
+    for (const t of items) {
+      if (done.has(t)) continue; // eslint-disable-line no-continue
+      const row = rows.find((q) => q.includes(t)) || [t];
+      row.forEach((q) => done.add(q));
+      this.drawRow(top, row, 'system-text', -23, 9);
     }
   }
 

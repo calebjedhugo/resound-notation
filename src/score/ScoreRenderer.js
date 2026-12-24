@@ -7,7 +7,9 @@ import { buildModel } from './model.js';
 import {
   measureBar, breakSystems, commonValue, clefWidth, keyWidth, timeWidth,
 } from './spacing.js';
-import { SystemDrawer } from './drawSystem.js';
+import {
+  SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
+} from './drawSystem.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
 const EPS = 1e-4;
@@ -104,6 +106,21 @@ export class ScoreRenderer {
       const beam = beams.find((b) => between(b, h.staff, h.above) && b.notes.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
       if (beam) h.staff = outside(beam, h.above);
     }
+    const move = (m, staff) => {
+      const old = m.staff.bars[m.bar].markers;
+      old.splice(old.indexOf(m), 1);
+      m.staff = staff;
+      staff.bars[m.bar].markers.push(m);
+    };
+    // A line of dashes takes its words along.
+    for (const l of this.lines) {
+      const from = l.word ? Math.min(l.word.at, l.from) : l.from;
+      const beam = !l.system && beams.find((b) => between(b, l.staff, l.above) && b.to >= from - EPS && b.from < l.to - EPS);
+      if (!beam) continue; // eslint-disable-line no-continue
+      const staff = outside(beam, l.above);
+      for (const m of [l.word, l.next]) if (m && m.staff === l.staff) move(m, staff);
+      l.staff = staff;
+    }
     const dynamics = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && m.el.placement !== 'above'));
     /** Does this dynamic start, end or continue the line below the lower staff? */
     const joins = (m, b) => {
@@ -122,10 +139,40 @@ export class ScoreRenderer {
       const above = dynamic ? el.placement === 'above' : el.placement !== 'below';
       const beam = beams.find((b) => between(b, m.staff, above) && m.at >= b.from - EPS && m.at <= b.to + EPS);
       if (!beam || (dynamic && !above && !joins(m, beam))) continue; // eslint-disable-line no-continue
-      const old = m.staff.bars[m.bar].markers;
-      old.splice(old.indexOf(m), 1);
-      m.staff = outside(beam, above);
-      m.staff.bars[m.bar].markers.push(m);
+      move(m, outside(beam, above));
+    }
+  }
+
+  /**
+   * Which word a line of dashes continues, and which word follows it: the
+   * three are one line of text. A word like "accel." comes before any other
+   * text near the start of the line. A bracket that opens with a hook stands
+   * for itself. What touches a mark of the whole system is printed with it.
+   */
+  joinLines() {
+    const { staves, bars } = this.model;
+    const change = (m) => CHANGE.test(wordsOf(m.el));
+    const used = new Set();
+    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el))));
+    const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
+    for (const l of joined) {
+      const top = l.staff.index === 0;
+      const pool = all.flatMap((list, i) => list.filter((m) => (m.el.system ? top && l.above : i === l.staff.index) && wordsAbove(m.el) === l.above));
+      pool.sort((a, b) => a.at - b.at || Boolean(a.el.system) - Boolean(b.el.system));
+      const bar = bars.findIndex((b) => l.from < b.start + b.beats - EPS);
+      const since = bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
+      const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && !used.has(m)).reverse();
+      const inside = pool.find((m) => m.at > l.from && m.at < l.from + ((l.to - l.from) * 2) / 3 && change(m));
+      l.word = before.find(change) || inside || before[0];
+      if (l.word) used.add(l.word);
+      const after = pool.filter((m) => m !== l.word && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1);
+      l.next = after.find(change) || after[0];
+    }
+    for (const l of joined.reverse()) {
+      const words = [l.word, l.next].filter(Boolean);
+      l.system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
+      if (l.system) for (const m of words) m.el = { ...m.el, system: true };
+      l.level = Boolean(l.word) && !l.system && levelWord(l.word.el);
     }
   }
 
@@ -182,12 +229,13 @@ export class ScoreRenderer {
           if (el.start) open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above' });
         } else if (el.line) {
           if (el.line === 'stop' && open.has(key)) { this.lines.push({ ...open.get(key), to: m.at, end: el.end }); open.delete(key); }
-          if (el.line === 'start') open.set(key, { staff, from: m.at, dash: el.dash, above: el.placement !== 'below' });
+          if (el.line === 'start') open.set(key, { staff, from: m.at, dash: el.dash, begin: el.end, above: el.placement !== 'below' });
         }
       }
       for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push({ ...h, to: Math.min(end, h.from + 4) });
     }
     this.hairpins = this.hairpins.filter((h) => h.to > h.from + EPS);
+    this.joinLines();
     this.leaveCrossBeams();
     // Slurs may cross the staves of one braced instrument.
     const scopeOf = (staff) => {
