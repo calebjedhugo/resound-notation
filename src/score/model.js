@@ -306,6 +306,7 @@ export function buildModel(input) {
   }
 
   // Voices visible together in a bar push stems apart; alone, stems are free.
+  const said = voices.some((v) => v.events.some((ev) => stated(ev.entry)));
   for (const staff of staves) {
     for (const sb of staff.bars) {
       const active = [...new Set(sb.entries.filter((e) => !e.hidden).map((e) => e.voice.slot))].sort();
@@ -316,6 +317,7 @@ export function buildModel(input) {
         e.alone = sounding.size <= 1;
         e.rank = active.indexOf(e.voice.slot);
       }
+      if (sb.polyphonic && said) followStatedStems(sb);
       sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden)) && sb.markers.length === 0;
     }
   }
@@ -328,6 +330,57 @@ export function buildModel(input) {
   return {
     song, staves, voices, bars, groups: song.staffGroups || [],
   };
+}
+
+/** The stem direction the song gives a note, if any. */
+const stated = (e) => (!e.rest && (e.el.stem === 'up' || e.el.stem === 'down') ? e.el.stem : null);
+const opposite = (side) => (side === 'up' ? 'down' : 'up');
+
+/**
+ * Two voices in one bar of a song that states its stems: the stem says which
+ * voice a note is, not the order of the voices. A note without a stem of its
+ * own goes by pitch against the notes it sounds with, then takes the side they
+ * leave free, then follows its own voice. Rests keep the voice order.
+ */
+function followStatedStems(sb) {
+  const notes = sb.entries.filter((e) => !e.hidden && !e.rest);
+  const span = (e, staff) => {
+    const at = e.notes.filter((n) => n.staff === staff).map((n) => n.pos);
+    return at.length ? [Math.min(...at), Math.max(...at)] : null;
+  };
+  /** 1 when all of a is above all of b, -1 when below, else 0. */
+  const above = (a, b) => {
+    const [p, q] = [span(a, a.staff), span(b, a.staff)];
+    if (!p || !q) return 0;
+    return p[0] > q[1] ? 1 : p[1] < q[0] ? -1 : 0;
+  };
+  const LATE = 1e-3; // tuplets leave tiny gaps between voices
+  const against = (e) => notes.filter((o) => o.voice !== e.voice && o.at < e.at + e.dur - LATE && o.at + o.dur > e.at + LATE);
+  const byPitch = (e) => {
+    const sides = new Set(against(e).map((o) => above(e, o)));
+    return sides.size !== 1 || sides.has(0) ? null : sides.has(1) ? 'up' : 'down';
+  };
+  const roles = notes.map((e) => {
+    if (stated(e) || byPitch(e)) return stated(e) || byPitch(e);
+    const others = against(e);
+    const taken = new Set(others.map(stated).filter(Boolean));
+    if (taken.size === 1) return opposite([...taken][0]);
+    const own = notes.filter((o) => o.voice === e.voice && stated(o));
+    const near = own.filter((o) => o.at < e.at).pop() || own[0];
+    return near && !others.length ? stated(near) : e.forced;
+  });
+  // Stems that all point one way tell no voices apart: pitch, then voice order.
+  const split = notes.map((e, i) => !stated(e) || against(e).some((o) => roles[notes.indexOf(o)] !== roles[i]));
+  notes.forEach((e, i) => {
+    e.forced = split[i] ? roles[i] : byPitch(e) || e.forced;
+    e.stemSide = !split[i];
+    // A third voice has no side of its own: its marks go as in a single voice.
+    if (e.rank > 1 && stated(e)) { e.alone = true; e.stemSide = true; }
+  });
+  // Where the voices cross, each tie still curves away from the other head.
+  for (const e of notes) {
+    e.crossed = notes.some((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < LATE && o.forced !== e.forced && above(e, o) === (e.forced === 'up' ? -1 : 1));
+  }
 }
 
 /** Beam groups: the song's own `beam` marks, or the meter's default. */

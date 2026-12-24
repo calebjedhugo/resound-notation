@@ -125,6 +125,8 @@ function readNotations(noteEl, target, ctx, report, where) {
           break;
         case 'fermata':
           flag(target.entry, 'articulation', 'fermata');
+          // Finale says "inverted" for a single voice too, and prints it above.
+          if (type !== 'inverted') target.entry.fermataSide = 'above';
           if (n.text.trim() && n.text.trim() !== 'normal') target.entry.fermata = n.text.trim();
           break;
         case 'arpeggiate': target.entry.arpeggio = n.attrs.direction || true; break;

@@ -145,7 +145,8 @@ function layoutStack(entries) {
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
     e.dx = 0;
   });
-  // Two voices on one beat: share a unison head, else step the later one aside.
+  // Two voices on one beat: share a unison head, else step the stem-down one aside.
+  sounding.sort((a, b) => Number(a.stemDown) - Number(b.stemDown));
   for (let i = 1; i < sounding.length; i += 1) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
@@ -213,7 +214,7 @@ function layoutStack(entries) {
     const run = (list, from) => {
       let x = from;
       list.forEach((g) => {
-        g.stemDown = e.forced === 'down' && !e.alone;
+        g.stemDown = g.src.stem === 'up' || g.src.stem === 'down' ? g.src.stem === 'down' : e.forced === 'down' && !e.alone;
         g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
         const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: false }; return h.accidental; });
         const alone = list.length === 1 && g.value.flags > 0;

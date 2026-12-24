@@ -715,8 +715,14 @@ export class SystemDrawer {
       const target = note.staff === s.staff ? s : this.staves[note.staff.index];
       const y = yOf(note.pos);
       const chord = src.heads.filter((h) => h.note.staff === note.staff).map((h) => h.note.pos);
+      // Where the stems split no voices, a tie into another stem or into a split voice
+      // keeps its note's stem side, on both lines if it is broken.
+      const lead = t.from.stemSide ? t.from : src;
+      const far = lead === t.from ? t.to : t.from;
+      const turns = lead.stemSide && far && (far.stemDown !== lead.stemDown || (far.forced && !far.stemSide));
       let up;
-      if (src.forced && !src.alone) up = src.forced === 'up';
+      if (turns) up = !lead.stemDown;
+      else if (src.forced && !src.alone) up = (src.forced === 'up') !== Boolean(src.crossed);
       else if (chord.length > 1) {
         const mid = (Math.max(...chord) + Math.min(...chord)) / 2;
         up = note.pos > mid || (note.pos === mid && src.stemDown);
@@ -890,7 +896,7 @@ export class SystemDrawer {
       const beam = notes.length ? notes[0].beam : null;
       const wholeBeam = beam && vis.every((e) => e.beam === beam) && beam.entries.length === vis.length;
       const lead = notes[0] || vis[0];
-      let above = lead.forced && !lead.alone ? lead.forced === 'up' : notes.length ? notes.filter((e) => !e.stemDown).length * 2 >= notes.length : true;
+      let above = lead.forced && !lead.alone && !lead.stemSide ? lead.forced === 'up' : notes.length ? notes.filter((e) => !e.stemDown).length * 2 >= notes.length : true;
       if (beam && beam.cross) above = true;
       const bracket = !wholeBeam && t.el.bracket !== false;
       const x0 = vis[0].x - 2;
@@ -932,6 +938,7 @@ export class SystemDrawer {
     const entries = this.staffEntries(s);
     const all = [...entries];
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
+    const held = new Set();
     for (const e of all) {
       const cx = e.x + (e.rest ? 12 : (HEAD_W * e.scale) / 2);
       const below = e.forced === 'down' && !e.alone;
@@ -957,7 +964,12 @@ export class SystemDrawer {
         const [y0] = this.outside(s, cx - w / 2, cx + w / 2, true, (b.y1 - b.y0) * 0.7, 4);
         s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
       }
-      if (e.articulations.includes('fermata')) put(`fermata${FERMATAS[e.el.fermata] || ''}${below ? 'Below' : 'Above'}`, !below);
+      if (e.articulations.includes('fermata')) {
+        const under = e.el.fermataSide ? e.el.fermataSide === 'below' : below;
+        const spot = `${under}|${Math.round(e.at * 1000)}`;
+        if (!held.has(spot)) put(`fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, !under);
+        held.add(spot); // two voices may share one fermata
+      }
       const right = e.x + (e.dots ? 40 : 30);
       if (e.articulations.includes('breath')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('breathMarkComma', x, -4)); s.sky.add(x, x + 13, -26, 0); }
       if (e.articulations.includes('caesura')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('caesura', x - 12, 20)); s.sky.add(x - 12, x + 20, -24, 20); }
