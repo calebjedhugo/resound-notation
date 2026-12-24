@@ -5,7 +5,7 @@
  */
 import { buildModel } from './model.js';
 import {
-  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
+  measureBar, sizeEmptyBars, breakSystems, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
@@ -51,8 +51,7 @@ export class ScoreRenderer {
     gatherRests(this.model, this.options.multiMeasureRests);
     this.pairGlisses();
     this.needed = undefined;
-    this.common = commonValue(this.model);
-    this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i, this.common)), this.common);
+    this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
     const depth = this.model.groups.filter((g) => g.type !== 'none').length ? 1 : 0;
     const nested = this.model.groups.some((g) => this.model.groups.some((h) => h !== g && g.type !== 'none' && h.type !== 'none' && g.voiceIds.length < h.voiceIds.length && g.voiceIds.every((v) => h.voiceIds.includes(v))));
@@ -449,8 +448,9 @@ export class ScoreRenderer {
    */
   layout(cssWidth) {
     const k = this.options.scale * BASE_SCALE;
-    // A bar wider than the window makes the whole score a little smaller; past
-    // that, only the line that holds it shrinks (see layoutAt).
+    // A bar wider than the window, its columns as close as they can stand, makes
+    // the whole score a little smaller; past that, only the line that holds it
+    // shrinks (see layoutAt).
     if (this.needed === undefined) {
       this.needed = Math.max(...this.sizes.map((s, i) => {
         const next = this.sizes[i + 1];

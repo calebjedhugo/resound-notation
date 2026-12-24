@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd, signBox,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -100,6 +100,8 @@ const KEY_SHIFT = {
   treble: 0, french: -2, bass: -2, baritone: -4, alto: -1, tenor: 1, soprano: 2, mezzo: -3, percussion: 0,
 };
 
+const SHORT_LINE = 1.5; // how far a last line too short to reach the margin is stretched
+
 export class SystemDrawer {
   constructor(score, range, options) {
     Object.assign(this, { score, options });
@@ -123,8 +125,7 @@ export class SystemDrawer {
 
   layoutX(systemWidth) {
     const { model } = this;
-    const bars = [];
-    for (let i = this.first; i <= this.last; i += 1) bars.push(this.score.sizes[i]);
+    const sizes = this.score.sizes.slice(this.first, this.last + 1);
     const staves = this.shown().map((s) => s.staff);
     this.clefW = this.score.clefColumn(this.first, staves);
     this.keyW = this.score.keyColumn(this.first, staves);
@@ -133,15 +134,13 @@ export class SystemDrawer {
     const x0 = this.nameW;
     this.x0 = x0;
     const courtesy = this.courtesyWidth();
-    const fix = bars.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
+    const fix = sizes.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
     const music = x0 + this.preludeW - (this.score.bareClef(this.first, staves) ? SIG_PAD : 0);
     const room = systemWidth - music - courtesy - fix;
-    let f = solveStretch(bars, room);
-    if (this.isLast) {
-      // A short last line keeps a natural density instead of stretching.
-      const cap = this.isFirst ? 1.35 : 1.25;
-      if (f > cap) f = cap;
-    }
+    const { bars, f: full } = fitLine(sizes, room);
+    // With given line breaks every line is filled, as the engraver meant it.
+    const f = this.isLast && !this.options.lineBreaks && full > LOOSEST ? SHORT_LINE : full;
+    this.ledgerReach = ledgerReach(f);
     let x = music;
     this.bars = bars.map((size, k) => {
       const bi = this.first + k;
@@ -151,7 +150,7 @@ export class SystemDrawer {
       x += size.lead;
       b.colX = size.cols.map((c, i) => {
         const at = x;
-        x += Math.max(size.min[i], size.ideal[i] * f);
+        x += gapWidth(size, i, f);
         return at;
       });
       b.contentEnd = x;
@@ -481,7 +480,7 @@ export class SystemDrawer {
     if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
     const bx = box(g);
     s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
-    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * 11, y + (g === 'rest-whole' ? 10 : -10)));
+    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * DOT_PITCH, y + (g === 'rest-whole' ? 10 : -10)));
     e.top = y + bx.y0;
     e.bottom = y + bx.y1;
   }
@@ -523,15 +522,9 @@ export class SystemDrawer {
       const hx = x + h.dx;
       if (!h.invisible) {
         if (h.accidental) {
-          const a = h.accidental;
-          piece.push(this.glyph(a.glyph, x + a.dx, a.y, sc, ' class="accidental"'));
-          const ab = box(a.glyph);
-          (target ? this.staves[target.index] : s).sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc, { accidentalOf: e });
-          if (a.parens) {
-            const p = box('accidentalParensLeft');
-            piece.push(this.glyph('accidentalParensLeft', x + a.dx - p.x1 * sc, a.y, sc), this.glyph('accidentalParensRight', x + a.dx + ab.x1 * sc, a.y, sc));
-            (target ? this.staves[target.index] : s).sky.add(x + a.dx - (p.x1 - p.x0) * sc, x + a.dx + (ab.x1 + box('accidentalParensRight').x1) * sc, a.y + p.y0 * sc, a.y + p.y1 * sc, { accidentalOf: e });
-          }
+          piece.push(this.accidental(h.accidental, x));
+          const b = signBox(h.accidental);
+          (target ? this.staves[target.index] : s).sky.add(x + b.x0, x + b.x1, b.y0, b.y1, { accidentalOf: e });
         }
         const g = box(h.glyph);
         piece.push(this.glyph(h.glyph, hx - g.x0 * sc, h.y, sc, ' class="note-head"'));
@@ -551,14 +544,15 @@ export class SystemDrawer {
     }
     for (const [key, [a, b]] of ledger) {
       const [si, p] = key.split('|');
-      if (si === '-') s.ledgers.push({ x0: a - 7 * sc, x1: b + 7 * sc, y: yOf(Number(p)) });
-      const mark = line(a - 7 * sc, yOf(Number(p)), b + 7 * sc, yOf(Number(p)), THIN);
+      const over = this.ledgerReach * sc;
+      if (si === '-') s.ledgers.push({ x0: a - over, x1: b + over, y: yOf(Number(p)) });
+      const mark = line(a - over, yOf(Number(p)), b + over, yOf(Number(p)), THIN);
       if (si === '-') parts.push(mark); else this.onStaff(Number(si), mark, a, b, yOf(Number(p)), yOf(Number(p)));
     }
     if (e.dots) {
       e.dotYs.forEach((y) => {
         for (let i = 0; i < e.dots; i += 1) {
-          const dot = this.glyph('dot', x + e.dotX + i * 11 * sc, y, sc, ' class="augmentation-dot"');
+          const dot = this.glyph('dot', x + e.dotX + i * DOT_PITCH * sc, y, sc, ' class="augmentation-dot"');
           if (e.crossStaff) this.onStaff(e.notes[0].staff.index, dot, x, x, y, y); else parts.push(dot);
         }
       });
@@ -569,10 +563,18 @@ export class SystemDrawer {
     e.bottom = Math.max(...ys) + 10;
   }
 
+  /** An accidental and its parentheses; `x` is the left edge of its column. */
+  accidental(a, x) {
+    const sign = this.glyph(a.glyph, x + a.dx, a.y, a.scale, ' class="accidental"');
+    if (!a.parens) return sign;
+    const { x0, x1 } = signBox(a);
+    return sign + this.glyph('accidentalParensLeft', x + x0, a.y, a.scale) + this.glyph('accidentalParensRight', x + x1 - width('accidentalParensRight') * a.scale, a.y, a.scale);
+  }
+
   /** Parentheses round a head; `x` is the left edge of its column. */
   headParens(p, x) {
     const y = (p.y0 + p.y1) / 2;
-    return this.glyph('accidentalParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('accidentalParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
+    return this.glyph('noteheadParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('noteheadParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
   }
 
   ledger(map, target, p, x, w) {
@@ -681,11 +683,7 @@ export class SystemDrawer {
         const gx = g.absX;
         const led = new Map();
         for (const h of g.heads) {
-          if (h.accidental) parts.push(this.glyph(h.accidental.glyph, gx + h.accidental.dx, h.y, GRACE));
-          if (h.accidental && h.accidental.parens) {
-            const ax = gx + h.accidental.dx;
-            parts.push(this.glyph('accidentalParensLeft', ax - box('accidentalParensLeft').x1 * GRACE, h.y, GRACE), this.glyph('accidentalParensRight', ax + box(h.accidental.glyph).x1 * GRACE, h.y, GRACE));
-          }
+          if (h.accidental) parts.push(this.accidental(h.accidental, gx));
           parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
           if (h.parens) { parts.push(this.headParens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
@@ -1156,7 +1154,7 @@ export class SystemDrawer {
       let x = middle + (beside ? 17 : 7);
       if (stem !== null && stem > x - 8) x = stem + 16;
       if (stem !== null && e.value.flags && !e.beam) x = Math.max(x, stem + 26 * e.scale);
-      if (inner) x = Math.max(...near.map((h) => e.x + h.dx + h.w + 16), e.dots ? e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 24 : 0);
+      if (inner) x = Math.max(...near.map((h) => e.x + h.dx + h.w + 16), e.dots ? e.x + e.dotX + (e.dots - 1) * DOT_PITCH * e.scale + 24 : 0);
       return x;
     }
     let x = inner ? Math.min(...near.map((h) => e.x + h.dx - 14)) : middle - (beside ? 17 : 6);
@@ -1459,7 +1457,7 @@ export class SystemDrawer {
   /** Does a slur whose end has moved meet the dots of its first note, or the accidentals of its last? */
   meetsOwn(shape, e, isStart, off) {
     const ink = isStart
-      ? (e.dots ? e.dotYs.map((y) => [e.x + e.dotX, e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 8, y - 4, y + 4]) : [])
+      ? (e.dots ? e.dotYs.map((y) => [e.x + e.dotX, e.x + e.dotX + dotsWidth(e), y - 4, y + 4]) : [])
       : e.heads.filter((h) => h.accidental).flatMap((h) => signInk(h.accidental.glyph, e.x + h.accidental.dx, h.y, e.scale));
     return this.slurPoints(...shape).some(([x, y]) => ink.some(([x0, x1, y0, y1]) => x > x0 - 5 && x < x1 + 5 && y - off > y0 - 5 && y - off < y1 + 5));
   }
@@ -1913,9 +1911,9 @@ export class SystemDrawer {
     const x = g ? g.absX : e.x;
     const y = yOf(n.pos);
     const level = heads.filter((h) => h.note.staff === n.staff && Math.abs(h.y - y) < SP);
-    if (right) return x + Math.max(...level.map((h) => h.dx + h.w), !g && e.dots ? e.dotX + e.dots * 11 : 0);
+    if (right) return x + Math.max(...level.map((h) => h.dx + h.w), !g && e.dots ? dotsEnd(e) : 0);
     const signs = heads.filter((h) => h.accidental && h.note.staff === n.staff && Math.abs(h.y - y) < 1.6 * SP);
-    return x + Math.min(...level.map((h) => h.dx), ...signs.map((h) => h.accidental.dx - (h.accidental.parens ? 7 : 0)));
+    return x + Math.min(...level.map((h) => h.dx), ...signs.map((h) => signBox(h.accidental).x0));
   }
 
   drawGliss(s, q) {
@@ -2843,7 +2841,7 @@ const FERMATAS = {
 };
 // Symbols that turn up inside text, by SMuFL name.
 const TEXT_GLYPHS = {
-  accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'accidentalParensLeft', noteheadParenthesisRight: 'accidentalParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
+  accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'noteheadParensLeft', noteheadParenthesisRight: 'noteheadParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
 };
 const box_has = (name) => Boolean(GLYPHS[name]); // eslint-disable-line camelcase
 

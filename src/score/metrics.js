@@ -17,6 +17,15 @@ const SHAPES = {
   arrowheadBlackUp: { d: 'M0 86H312L156 242Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
   arrowheadBlackDown: { d: 'M0 242H312L156 86Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
 };
+/** A glyph in another width and height: every pair in its outline is an x and a y. */
+const resized = ({ d, bbox }, kx, ky) => ({
+  d: d.replace(/([-\d.]+) ([-\d.]+)/g, (_, x, y) => `${Math.round(x * kx * 10) / 10} ${Math.round(y * ky * 10) / 10}`),
+  bbox: {
+    xMin: bbox.xMin * kx, yMin: bbox.yMin * ky, xMax: bbox.xMax * kx, yMax: bbox.yMax * ky,
+  },
+});
+/** Parentheses as Finale prints them round an accidental: 0.35 by 1.7 spaces. */
+const signParen = (g) => resized(g, 0.62, 0.86);
 
 export const GLYPHS = {
   noteheadBlack: NOTEHEAD_BLACK_GLYPH,
@@ -38,6 +47,10 @@ export const GLYPHS = {
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
   ...SHAPES,
+  accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),
+  accidentalParensRight: signParen(SCORE_GLYPHS.accidentalParensRight),
+  noteheadParensLeft: SCORE_GLYPHS.accidentalParensLeft,
+  noteheadParensRight: SCORE_GLYPHS.accidentalParensRight,
 };
 
 /** Ink box of a glyph drawn at the origin, in px, y down. */

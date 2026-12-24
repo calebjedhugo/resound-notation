@@ -14,7 +14,7 @@ const draw = (song, width = 700) => {
 const inOne = (notes) => ({ timeSignature: [4, 4], voices: [{ id: 'v', clef: 'treble', keySignature: 'C', notes }] });
 
 // Width of each glyph used here, in px at 20 px to a space.
-const WIDE = { noteheadBlack: 23.6, noteheadHalf: 23.6, sharp: 19.9, accidentalParensLeft: 11.3, accidentalParensRight: 11.3 };
+const WIDE = { noteheadBlack: 23.6, noteheadHalf: 23.6, sharp: 19.9, noteheadParensLeft: 11.3, noteheadParensRight: 11.3 };
 const name = (use) => use.getAttribute('href').replace('#rs-', '');
 const heads = (box) => [...box.querySelectorAll('.note-head')].map((u) => name(u).replace('notehead', ''));
 /** { x0, x1, y, scale } of a drawn glyph. */
