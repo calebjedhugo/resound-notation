@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, solveStretch, FLAG_NAMES,
+  HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -65,14 +65,15 @@ export class SystemDrawer {
     this.x0 = x0;
     const courtesy = this.courtesyWidth();
     const fix = bars.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
-    const room = systemWidth - x0 - this.preludeW - courtesy - fix;
+    const music = x0 + this.preludeW - (this.score.bareClef(this.first) ? SIG_PAD : 0);
+    const room = systemWidth - music - courtesy - fix;
     let f = solveStretch(bars, room);
     if (this.isLast) {
       // A short last line keeps a natural density instead of stretching.
       const cap = this.isFirst ? 1.35 : 1.25;
       if (f > cap) f = cap;
     }
-    let x = x0 + this.preludeW;
+    let x = music;
     this.bars = bars.map((size, k) => {
       const bi = this.first + k;
       const b = { bi, size, bar: model.bars[bi], x0: x };
@@ -100,7 +101,7 @@ export class SystemDrawer {
     const next = this.model.bars[this.last + 1];
     if (!next) return 0;
     const size = this.score.sizes[this.last + 1];
-    return (size.keyW ? size.keyW + 10 : 0) + (size.timeW ? size.timeW + 18 : 0);
+    return signatureWidth(size.keyW, size.timeW);
   }
 
   /** Work in one staff's own units: a cue-size staff is drawn full size, then scaled. */
@@ -194,23 +195,24 @@ export class SystemDrawer {
     if (d) s.out.push(`<path class="staff-lines" d="${d}" stroke="currentColor" stroke-width="${STAFF_LINE}" fill="none"/>`);
     // Prelude: clef, key, time.
     const sb0 = staff.bars[this.first];
-    let x = this.x0 + 12;
+    const gap = SIG_GAP / this.k;
+    let x = this.x0 + gap;
     this.drawClef(s, sb0.clef, x, 1);
     x = this.x0 + this.score.clefColumn(this.first) / this.k;
-    this.drawKey(s, sb0.key, null, sb0.clef, x);
-    x += this.score.keyColumn(this.first) / this.k;
-    if (this.score.showsTime(this.first)) this.drawTime(s, this.score.timeInForce(this.first), x + 4);
+    this.drawKey(s, sb0.key, null, sb0.clef, x + gap);
+    if (this.score.keyColumn(this.first)) x += this.score.keyColumn(this.first) / this.k + gap;
+    if (this.score.showsTime(this.first)) this.drawTime(s, this.score.timeInForce(this.first), x + gap);
     for (const b of this.bars) {
       const sb = staff.bars[b.bi];
       if (b.bi !== this.first) {
-        let hx = b.headX + (b.bar.repeatStart ? 0 : 8);
+        let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
         if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, hx);
-        if (b.size.keyW) hx += (b.size.keyW + 8) / this.k;
+        if (b.size.keyW) hx += b.size.keyW / this.k + gap;
         if (b.size.timeW) this.drawTime(s, b.bar, hx);
       }
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
-      if (next && next.clefBefore) this.drawClef(s, next.clefBefore, b.x1 - clefWidth(next.clefBefore) * 0.7 - 7 - (b.bar.repeatEnd ? 20 : 0), 0.7);
+      if (next && next.clefBefore) this.drawClef(s, next.clefBefore, b.x1 - clefWidth(next.clefBefore) * 0.7 - 7 - b.size.barlineW, 0.7);
       for (const c of sb.clefChanges) if (c.owner !== undefined) this.drawClef(s, c.clef, this.xAt(b.bar.start + c.owner / 4096) + c.dx, 0.7);
       this.drawBarContent(s, sb, b);
     }
@@ -219,11 +221,11 @@ export class SystemDrawer {
     // Courtesy key and time for a change that opens the next line.
     const next = this.model.bars[this.last + 1];
     if (next) {
-      let cx = this.x1 + 9;
+      let cx = this.x1 + gap;
       const size = this.score.sizes[this.last + 1];
       const sb = staff.bars[this.last + 1];
       if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, cx);
-      if (size.keyW) cx += (size.keyW + 6) / this.k;
+      if (size.keyW) cx += size.keyW / this.k + gap;
       if (size.timeW) this.drawTime(s, next, cx);
     }
   }

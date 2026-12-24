@@ -5,13 +5,23 @@
  * A column's x is the left edge of its noteheads. Bars are measured once per
  * song; a width change only re-runs breaking and stretching.
  */
-import { SP, box, width, textWidth } from './metrics.js';
+import {
+  SP, GLYPHS, box, width, textWidth,
+} from './metrics.js';
 import { clefParts } from './model.js';
 import { getKeySignature } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
+// Room around barlines and signatures, measured from Finale engravings.
+const LEAD = 28; // barline to a notehead or rest
+const LEAD_INK = 20; // barline to an accidental, grace note or arpeggio
+const TAIL = 14; // last note to the barline
+const MARK = 8; // barline to a ledger line, dynamic or fermata
+export const SIG_GAP = 20; // before every clef, key and time signature
+export const SIG_PAD = 12; // after the last of them, on top of the lead
+export const REPEAT_START = 30; // an opening repeat's lines and dots
 const headGlyph = (value) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
 }[value.head]);
@@ -116,6 +126,12 @@ function layoutStack(entries) {
     }
   }
   const headLeft = left;
+  // Marks that hang over the heads and must stay on their side of a barline.
+  let markR = 0;
+  for (const e of sounding) {
+    for (const h of e.heads) if (Math.abs(h.note.pos) >= 6) markR = Math.max(markR, e.dx + h.dx + h.w + 7 * e.scale);
+  }
+  if (entries.some((e) => !e.hidden && e.articulations.includes('fermata'))) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
   if (accidentals.length) left = placeAccidentals(accidentals, headLeft);
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
@@ -178,7 +194,9 @@ function layoutStack(entries) {
       textR = Math.max(textR, HEAD_W / 2 + w / 2 + 9);
     }
   }
-  return { left, right, textL, textR };
+  return {
+    left, right, textL, textR, headLeft, markR,
+  };
 }
 
 /** Written values with one flag, two, and so on. */
@@ -193,7 +211,25 @@ export function keyWidth(key, from) {
   const k = getKeySignature(key);
   const n = k.count || (from ? getKeySignature(from).count : 0);
   const unit = (k.count ? k.type : from ? 'natural' : 'none') === 'flat' ? 17.5 : 20;
-  return n ? n * unit + 12 : 0;
+  return n ? n * unit + SIG_PAD : 0;
+}
+
+/** Room for signatures in a row: each stands clear of whatever is before it. */
+export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (timeW ? SIG_GAP + timeW + SIG_PAD : 0);
+
+const dynamicWidth = (text) => {
+  const letters = [...text];
+  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return textWidth(text, 32, { bold: true });
+  return letters.reduce((a, c) => a + box(`dyn-${c}`).x1, -box(`dyn-${letters[0]}`).x0);
+};
+
+/** How far a bar's closing barline reaches back into the bar. */
+function barlineWidth(model, bi) {
+  const { barline, repeatEnd } = model.bars[bi];
+  const next = model.bars[bi + 1];
+  if (repeatEnd) return 35;
+  const kind = barline && barline !== 'single' ? barline : (next ? next.barlineLeft : !barline && 'final');
+  return { none: 0, double: 13, final: 21, heavyLight: 17, heavyHeavy: 25, heavy: 10 }[kind] ?? 3;
 }
 
 export function timeText(bar) {
@@ -280,18 +316,31 @@ export function measureBar(model, bi, common) {
     min.push(0);
   }
   // Clearances, folded onto the last gap of any longer stretch.
-  let lead = 8;
-  let tail = 0;
+  let lead = LEAD;
   const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
   const needs = [];
   for (const list of staffStacks) {
     list.forEach((s, k) => {
       const i = index.get(s.key);
-      if (k === 0 && i === 0) lead = Math.max(lead, -s.left * s.size + 8, -s.textL * s.size + 2);
+      if (k === 0 && i === 0) lead = Math.max(lead, LEAD - s.headLeft * s.size, LEAD_INK - s.left * s.size, -s.textL * s.size + 2);
       const next = list[k + 1];
       if (next) needs.push([i, index.get(next.key), (s.right - next.left) * s.size + 5, (s.textR - next.textL) * s.size]);
-      else needs.push([i, n, s.right * s.size + 6, s.textR * s.size]);
+      else needs.push([i, n, Math.max(s.right * s.size + TAIL, s.markR * s.size + MARK), s.textR * s.size]);
     });
+  }
+  // A dynamic is centred on its note and may be much wider than the head.
+  for (const staff of model.staves) {
+    const sb = staff.bars[bi];
+    const marks = [
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic]),
+      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((d) => [e.beat, d])),
+    ];
+    for (const [beat, text] of marks) {
+      const i = n ? index.get(Math.round(beat * 4096)) : 0;
+      const w = dynamicWidth(String(text));
+      if (i === 0) lead = Math.max(lead, ((w - HEAD_W) / 2) * staff.size + MARK);
+      if (n && i === n - 1) needs.push([i, n, ((HEAD_W + w) / 2) * staff.size + MARK, 0]);
+    }
   }
   needs.sort((a, b) => a[1] - b[1]);
   for (const [i, j, ink, text] of needs) {
@@ -301,21 +350,36 @@ export function measureBar(model, bi, common) {
   // A first column whose own ink starts later still needs room for the rest.
   for (const list of staffStacks) {
     const i = index.get(list[0].key);
-    if (i > 0) { const short = -list[0].left * list[0].size + 8 - lead - reach(0, i); if (short > 0) min[i - 1] += short; }
+    if (i > 0) { const short = -list[0].left * list[0].size + LEAD_INK - lead - reach(0, i); if (short > 0) min[i - 1] += short; }
   }
   for (let i = 0; i < n; i += 1) ideal[i] = Math.max(ideal[i], min[i]);
-  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); tail = 0; }
+  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
   // Changes printed at the head of the bar.
   const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from) : 0)));
   const timeW = timeWidth(bar);
-  const head = (keyW ? keyW + 8 : 0) + (timeW ? timeW + 18 : 0) + (bar.repeatStart ? 22 : 0);
+  const head = signatureWidth(keyW, timeW) + (bar.repeatStart ? REPEAT_START : 0);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
-  tail += nextClef + (bar.repeatEnd ? 20 : 0) + (bar.barline === 'final' ? 10 : 0);
+  const barlineW = barlineWidth(model, bi);
+  const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, nextClef, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
   };
+}
+
+/** A bar of rests is about half as wide as the music around it. */
+export function sizeEmptyBars(model, sizes, common) {
+  const near = (i, step) => { let k = i + step; while (sizes[k] && sizes[k].empty) k += step; return sizes[k]; };
+  sizes.forEach((s, i) => {
+    if (!s.empty) return;
+    const around = [near(i, -1), near(i, 1)].filter(Boolean).map((b) => b.idealSum + b.lead);
+    const half = around.length ? around.reduce((a, b) => a + b, 0) / around.length / 2 : 0;
+    // Never less than one long note would take, nor swollen beside a cadenza.
+    s.ideal[0] = Math.max(idealWidth(model.bars[i].beats, common), Math.min(12 * SP, half) - s.lead);
+    s.idealSum = s.ideal[0];
+  });
+  return sizes;
 }
 
 /** Width of a run of columns when every spring is scaled by `f`. */
@@ -340,7 +404,7 @@ export function solveStretch(bars, target) {
 export function breakSystems(sizes, available) {
   const n = sizes.length;
   const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? 0 : sizes[i].head);
-  const courtesy = (i) => (sizes[i] ? (sizes[i].keyW ? sizes[i].keyW + 10 : 0) + (sizes[i].timeW ? sizes[i].timeW + 18 : 0) : 0);
+  const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
   cost[0] = 0;
