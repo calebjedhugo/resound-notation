@@ -1074,17 +1074,17 @@ export class SystemDrawer {
     const points = [...items];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
       if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
-      // A hairpin that ends a hair past the barline ends at the barline.
-      if (h.from < this.start - EPS && h.to < this.start + 0.25) continue; // eslint-disable-line no-continue
       const opens = h.from >= this.start - EPS;
-      const closes = h.to < this.end + 0.25;
+      const closes = h.to <= this.end + EPS;
       let x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
-      let x1 = closes ? this.xAt(Math.min(h.to, this.end), true) + (h.to > this.end - EPS ? -8 : 0) : this.x1 - 6;
+      let x1 = closes ? this.xAt(h.to, true) + (h.to > this.end - EPS ? -8 : 0) : this.x1 - 6;
       for (const p of points) {
         if (p.above !== h.above) continue; // eslint-disable-line no-continue
         if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);
         if (p.x0 < x1 + 8 && p.x1 > x1 - 24 && p.x0 > x0 + 10) x1 = Math.min(x1, p.x0 - 7);
       }
+      const before = [...items].reverse().find((i) => i.hairpin && i.above === h.above);
+      if (before) x0 = Math.max(x0, before.x1 + 3);
       if (x1 - x0 < 16) x1 = x0 + 16;
       items.push({
         x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), h.to) - h.from) / (h.to - h.from),
@@ -1104,8 +1104,13 @@ export class SystemDrawer {
       for (const it of l.items) {
         if (it.hairpin) {
           const wide = (at) => { const f = it.frac(at); return 11 * (it.hairpin.type === 'crescendo' ? f : 1 - f); };
-          const a = wide(Math.max(this.start, it.hairpin.from));
-          const z = wide(Math.min(this.end, it.hairpin.to));
+          // Broken over two lines, each piece still shows which way it opens.
+          const grows = it.hairpin.type === 'crescendo';
+          const broken = (w, wideSide) => (wideSide ? Math.max(w, 5) : Math.min(w, 6));
+          const from = wide(Math.max(this.start, it.hairpin.from));
+          const to = wide(Math.min(this.end, it.hairpin.to));
+          const a = it.opens ? from : broken(from, !grows);
+          const z = it.closes ? to : broken(to, grows);
           s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
           s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
         } else {

@@ -128,19 +128,27 @@ export class ScoreRenderer {
         }
       }
       const open = new Map();
+      const strayStops = new Map();
+      // A hairpin whose stop is missing ends at the next one or the next dynamic.
+      const unstopped = (h, to) => {
+        // Its stop came first: drawn from right to left, so it opens the other way.
+        if (h.stray >= h.from - 4) return { ...h, type: h.type === 'crescendo' ? 'diminuendo' : 'crescendo', from: h.stray, to: h.from };
+        return { ...h, to: Math.min(to, nextDynamic(h, h.from + 0.25)) };
+      };
       for (const m of staff.bars.flatMap((b) => b.markers)) {
         const { el } = m;
         const key = `${el.hairpin ? 'h' : 'l'}|${m.voice.id}|${el.id || ''}`;
         if (el.hairpin) {
           const last = open.get(key);
-          if ((el.stop || el.start) && last) { this.hairpins.push({ ...last, to: m.at }); open.delete(key); }
-          if (el.start) open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above' });
+          if ((el.stop || el.start) && last) { this.hairpins.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
+          if (el.stop && !last) strayStops.set(key, m.at);
+          if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', stray: strayStops.get(key) }); strayStops.delete(key); }
         } else if (el.line) {
           if (el.line === 'stop' && open.has(key)) { this.lines.push({ ...open.get(key), to: m.at, end: el.end }); open.delete(key); }
           if (el.line === 'start') open.set(key, { staff, from: m.at, dash: el.dash, above: el.placement !== 'below' });
         }
       }
-      for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push({ ...h, to: Math.min(end, h.from + 4) });
+      for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push(unstopped(h, Math.min(end, h.from + 4)));
     }
     this.hairpins = this.hairpins.filter((h) => h.to > h.from + EPS);
     // A hairpin under notes beamed down to the next staff goes below that staff.
@@ -148,6 +156,13 @@ export class ScoreRenderer {
       if (h.above) continue; // eslint-disable-line no-continue
       const crossing = h.staff.voices.flatMap((v) => v.beams).find((b) => b.cross && b.entries.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
       if (crossing) h.staff = model.staves[Math.max(...crossing.entries.flatMap((e) => e.notes.map((n) => n.staff.index)))];
+    }
+    this.hairpins = withoutOverlaps(this.hairpins);
+    // One that ends a hair past a barline, or just past it on a dynamic, ends at the barline.
+    for (const h of this.hairpins) {
+      const bar = [...model.bars].reverse().find((b) => b.start < h.to - EPS);
+      const past = h.to - bar.start;
+      if (h.from < bar.start - EPS && (past < 0.1 || (past < 0.25 && nextDynamic(h, bar.start - EPS) < h.to))) h.to = bar.start;
     }
     // Slurs may cross the staves of one braced instrument.
     const scopeOf = (staff) => {
@@ -334,6 +349,31 @@ export class ScoreRenderer {
     this.frame = null;
     if (this.container) this.container.innerHTML = '';
   }
+}
+
+/** The first dynamic after a beat, on the hairpin's side of its staff. */
+function nextDynamic({ staff, above }, after) {
+  const marks = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && (m.el.placement === 'above') === above);
+  const onNotes = above ? [] : staff.bars.flatMap((b) => b.entries).filter((e) => e.el.dynamics);
+  return Math.min(...[...marks, ...onNotes].map((m) => m.at).filter((at) => at > after));
+}
+
+/**
+ * One hairpin at a time on each side of a staff: one inside another goes, and
+ * one that runs into the next ends there, or at the dynamic before it.
+ */
+function withoutOverlaps(hairpins) {
+  const kept = [];
+  const last = new Map();
+  for (const h of [...hairpins].sort((a, b) => a.from - b.from || b.to - a.to)) {
+    const key = `${h.staff.index}|${h.above}`;
+    const before = last.get(key);
+    if (before && h.to <= before.to + EPS) continue; // eslint-disable-line no-continue
+    if (before && h.from < before.to - EPS) before.to = Math.min(h.from, nextDynamic(before, before.from + 0.25));
+    last.set(key, h);
+    kept.push(h);
+  }
+  return kept.filter((h) => h.to > h.from + EPS);
 }
 
 /** Fold runs of empty bars into one bar that shows their count. */

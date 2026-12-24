@@ -45,6 +45,8 @@ const NOTE_KNOWN = new Set([
 ]);
 const MEASURE_SKIPPED = new Set(['print', 'sound', 'bookmark', 'link', 'grouping']);
 const EPS = 1e-6;
+// Finale writes an <offset> as a signed 22-bit number of divisions; a longer one wraps round.
+const OFFSET_RANGE = 2 ** 22;
 
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 const num = (v, d = 0) => (v === undefined || v === '' ? d : Number(v));
@@ -347,7 +349,13 @@ function readPart(partEl, partId, report, grid) {
     let furthest = 0;
     let last = null; // the entry a <chord/> joins
     let graces = [];
+    let sinceNote = []; // directions written after `last`
     for (const el of mEl.children) {
+      if (el.name === 'note' || el.name === 'backup' || el.name === 'forward') {
+        // Written between two notes of one chord, a mark belongs to its onset.
+        if (last && child(el, 'chord')) for (const x of sinceNote) x.beat -= last.dur;
+        sinceNote = [];
+      }
       if (el.name === 'attributes') {
         if (child(el, 'divisions')) divisions = num(childText(el, 'divisions'), 1);
         if (child(el, 'staves')) staffCount = Math.max(staffCount, num(childText(el, 'staves'), 1));
@@ -395,9 +403,13 @@ function readPart(partEl, partId, report, grid) {
       } else if (el.name === 'forward') {
         pos += num(childText(el, 'duration')) / divisions; last = null;
       } else if (el.name === 'direction') {
-        const at = pos + num(childText(el, 'offset')) / divisions;
+        const beat = pos + num(childText(el, 'offset')) / divisions;
         const staff = num(childText(el, 'staff'), 1);
-        for (const d of readDirection(el, report, where)) m.markers.push({ beat: Math.max(0, at), staff, element: d });
+        for (const element of readDirection(el, report, where)) {
+          const mark = { beat, staff, element, wrap: OFFSET_RANGE / divisions };
+          m.markers.push(mark);
+          sinceNote.push(mark);
+        }
       } else if (el.name === 'barline') {
         const left = el.attrs.location === 'left';
         const style = childText(el, 'bar-style');
@@ -532,6 +544,38 @@ function withTrueBeats(element, e) {
 
 const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
 
+/**
+ * Hand every mark to the bar it falls in. An offset may pass the bar end, and
+ * counts the bar at its full length even where the bar holds less.
+ */
+function settleMarkers(partMeasures, measures, fullBeats) {
+  const settled = partMeasures.map(() => []);
+  const final = partMeasures.length - 1;
+  partMeasures.forEach((m, from) => {
+    for (const mark of m.markers) {
+      let { beat } = mark;
+      let mi = from;
+      const { beats } = measures[mi];
+      // A position before the bar that fits the bar better one range up is an overflow.
+      if (beat < -EPS && Math.abs(beat + mark.wrap - beats) < -beat) beat += mark.wrap;
+      while (beat < -EPS && mi > 0) { mi -= 1; beat += measures[mi].beats; }
+      // The beats missing from a pickup are its first ones.
+      if (mi === 0 && beat > beats + EPS && beat < fullBeats[0] + EPS) beat -= fullBeats[0] - beats;
+      while (beat > fullBeats[mi] + EPS && mi < final) {
+        beat -= fullBeats[mi];
+        mi += 1;
+        // Finale counts from the barline here, not from the first note, so the
+        // room before that note (more with a new meter) is not time.
+        const { time, timeHidden } = measures[mi];
+        const lead = time && !timeHidden ? 0.6 : 0.25;
+        beat = Math.max(0, beat - lead * Math.max(0, 1 - beat / measures[mi].beats));
+      }
+      settled[mi].push({ ...mark, beat: Math.min(Math.max(0, beat), measures[mi].beats) });
+    }
+  });
+  partMeasures.forEach((m, mi) => { m.markers = settled[mi]; });
+}
+
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
 function withMarkers(items, markers) {
   const pending = [...markers].sort((a, b) => a.beat - b.beat);
@@ -612,6 +656,7 @@ export function importMusicXml(xml) {
 
   // The measure grid: a full bar, or its content where the bar is short or long.
   let time = null;
+  const fullBeats = [];
   const measures = grid.map((g) => {
     if (g.time) time = g.time;
     const { contentBeats, timeShown, noBarline, ...rest } = g;
@@ -619,8 +664,10 @@ export function importMusicXml(xml) {
     if (rest.time && !timeShown) rest.timeHidden = true;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
+    fullBeats.push(Math.max(beats, nominal));
     return { beats, ...rest };
   });
+  for (const part of parts) settleMarkers(part.measures, measures, fullBeats);
 
   const voices = [];
   const voiceIdsByPart = new Map();
