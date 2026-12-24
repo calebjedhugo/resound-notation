@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, graceTieSide, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -1050,12 +1050,18 @@ export class SystemDrawer {
     }
   }
 
+  /** A grace note as `drawTies` sees a note. */
+  tiedGrace(e, g) {
+    return { ...e, sys: g.sys, x: g.absX, heads: g.heads, stemX: g.stemX, stemDown: g.stemDown, value: g.value, el: g.src, beam: g.beam, dots: 0, articulations: [], scale: GRACE };
+  }
+
   drawTies(s) {
     for (const t of this.spanners.ties.get(s.staff) || []) {
       const a = t.from.at >= this.start - EPS && t.from.at < this.end - EPS;
       const z = t.to && t.to.at >= this.start - EPS && t.to.at < this.end - EPS;
       if (!a && !z) continue; // eslint-disable-line no-continue
-      const src = a ? t.from : t.to;
+      const origin = t.g ? this.tiedGrace(t.from, t.g) : t.from;
+      const src = a ? origin : t.to;
       const note = a ? t.note : t.toNote;
       if (src.sys !== this || !src.heads) continue; // eslint-disable-line no-continue
       const target = note.staff === s.staff ? s : this.staves[note.staff.index];
@@ -1066,8 +1072,10 @@ export class SystemDrawer {
       const lead = t.from.stemSide ? t.from : src;
       const far = lead === t.from ? t.to : t.from;
       const turns = lead.stemSide && far && (far.stemDown !== lead.stemDown || (far.forced && !far.stemSide));
+      const small = t.g && graceTieSide(t.from, t.g, t.note);
       let up;
-      if (turns) up = !lead.stemDown;
+      if (small) up = small.up;
+      else if (turns) up = !lead.stemDown;
       else if (src.forced && !src.alone) up = (src.forced === 'up') !== Boolean(src.crossed);
       else if (chord.length > 1) up = this.chordTieUp(chord, note.pos);
       else up = src.stemDown;
@@ -1078,18 +1086,18 @@ export class SystemDrawer {
       const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
       const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
       // Beside a harmonic's diamond too.
-      const inner = within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
-      const ya = y + d * (inner ? 5 : 15.6) * src.scale;
-      let xa = a ? this.tieEnd(t.from, t.note, up, inner, true) : 0;
+      const inner = small ? small.inner : within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
+      const ya = y + d * (inner ? 5 : 15.6) * (small ? 1 : src.scale);
+      let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
       let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
-      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa);
+      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa, t.g);
       // From the line before: from just after the signatures, nearer to them when its note is close.
       if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
       // Where the notes stand close it comes nearer to them, but is always there to see.
       const lack = Math.max(0, TIE_MIN - (xz - xa));
       if (a) xa -= Math.min(10, z ? lack / 2 : lack);
       if (z) xz += Math.min(10, a ? lack / 2 : lack);
-      for (const [e, there] of [[t.from, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
+      for (const [e, there] of [[origin, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
       const h = this.tieHeight(target.staff, ya, d, (xz - xa) / SP);
       const arm = (xz - xa) * 0.2;
       const curve = (from, to, k) => `C${r1(from)} ${r1(ya + d * k)} ${r1(to)} ${r1(ya + d * k)}`;
@@ -1145,17 +1153,18 @@ export class SystemDrawer {
   }
 
   /** A tie that only rings on reaches toward what its staff shows next, or to the barline. */
-  ringEnd(e, staff, xa) {
+  ringEnd(e, staff, xa, g) {
     const b = this.bars.find((q) => e.at < q.bar.start + q.bar.beats - EPS);
     const after = staff.bars[b.bi + 1];
+    const past = g && !g.after ? e.at : e.at + e.dur;
     let end = Infinity;
     for (const o of this.staves.flatMap((q) => q.staff.bars[b.bi].entries)) {
-      if (o.hidden || o.at < e.at + e.dur - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
+      if (o.hidden || o.at < past - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
       const ink = (o.heads || []).flatMap((h) => [h.dx, h.accidental ? h.accidental.dx : 0]);
-      end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((g) => g.absX ?? Infinity));
+      end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((q) => q.absX).filter((x) => x > xa));
     }
     if (end < Infinity) return end - Math.max(5, Math.min(0.8 * SP, end - xa - 2 * SP));
-    return b.x1 - 3 - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
+    return b.x1 - Math.max(3, b.size.barlineW / this.k) - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
   }
 
   /** Height of a tie's control points: more for a long one, and its top never on a staff line. */

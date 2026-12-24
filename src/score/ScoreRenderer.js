@@ -5,7 +5,7 @@
  */
 import { buildModel } from './model.js';
 import {
-  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
+  measureBar, sizeEmptyBars, breakSystems, commonValue, tiedOn, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
@@ -250,22 +250,38 @@ export class ScoreRenderer {
       const byStart = new Map();
       for (const e of entries) { const k = Math.round(e.at * 1024); if (!byStart.has(k)) byStart.set(k, []); byStart.get(k).push(e); }
       for (const e of entries) {
-        for (const n of e.notes) {
-          if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
-          if (n.tie !== 'start' && n.tie !== 'continue') continue; // eslint-disable-line no-continue
+        const following = () => {
           let next = (byStart.get(Math.round((e.at + e.dur) * 1024)) || []).filter((o) => !o.rest);
           // Hidden rests, as after a fermata, do not break a tie.
           if (!next.length) next = [entries.find((o) => o.voice === e.voice && o.at > e.at + EPS)].filter((o) => o && !o.rest);
-          next.sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
+          return next.sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
+        };
+        const partner = (n, next) => {
           for (const o of next) {
-            const m = o.notes.find((q) => (n.pitch ? q.pitch === n.pitch : q.pos === n.pos) && (q.tie === 'stop' || q.tie === 'continue')) || (o.voice === e.voice && o.notes.find((q) => q.pitch === n.pitch));
-            if (m) { this.ties.push({ from: e, note: n, to: o, toNote: m }); break; }
+            const stops = o.notes.filter((q) => q.tie === 'stop' || q.tie === 'continue');
+            const toNote = stops.find((q) => (n.pitch ? q.pitch === n.pitch : q.pos === n.pos))
+              || (o.voice === e.voice && o.notes.find((q) => q.pitch === n.pitch))
+              // Where an 8va starts or ends between them, the file may give the same written note an octave apart.
+              || (n.pitch && stops.find((q) => q.pos === n.pos && q.step === n.step && q.alter === n.alter));
+            if (toNote) return { to: o, toNote };
+          }
+          return null;
+        };
+        for (const n of e.notes) {
+          if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
+          const end = (n.tie === 'start' || n.tie === 'continue') && partner(n, following());
+          if (end) this.ties.push({ from: e, note: n, ...end });
+        }
+        for (const g of e.graces.filter((o) => !o.hidden)) {
+          for (const n of g.notes.filter(tiedOn)) {
+            const end = partner(n, g.after ? following() : [e]) || (n.src.letRing && { to: null });
+            if (end) this.ties.push({ from: e, g, note: n, ...end });
           }
         }
       }
       const openTrill = [];
       // The stop of a trill line may stand on the note after it. Only a tie carries the trill on to that note.
-      const lastTrilled = (from, stop) => (this.ties.some((t) => t.to === stop) ? stop
+      const lastTrilled = (from, stop) => (this.ties.some((t) => t.to === stop && !t.g) ? stop
         : entries.filter((e) => e.voice === from.voice && !e.rest && e.at > from.at && e.at < stop.at - 1e-4).pop() || from);
       for (const e of entries) {
         for (const t of [].concat(e.el.trillLine || [])) {

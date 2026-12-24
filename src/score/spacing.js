@@ -58,6 +58,7 @@ const GLISS_MIN = 30;
 // Room after a tied note, so that the tie is long enough to see: over the heads, or between them.
 const TIE_ROOM = 14;
 const TIE_ROOM_BESIDE = 30;
+const GRACE_TIE_GAP = 4; // steps between two heads that a grace note's tie can pass through
 
 /** The glyph (or drawn shape) for one notehead. */
 export function headFor(note, value) {
@@ -189,6 +190,35 @@ function graceRun(list, stemDown) {
   return x;
 }
 
+/** Does a note's tie lead away from it? */
+export const tiedOn = (n) => n.src.tie === 'start' || n.src.tie === 'continue' || Boolean(n.src.letRing);
+
+/**
+ * Side of a grace note's tie: away from its stem, or the other one where a mark
+ * stands at the grace's head, or a head on the way is too near to pass between.
+ * `inner` if that leaves neither: then it lies in the gap beside the heads.
+ */
+export function graceTieSide(e, g, note) {
+  const after = Boolean(g.after);
+  const run = e.graces.slice(e.graces.indexOf(g)).filter((o) => !o.hidden && Boolean(o.after) === after);
+  const others = [...run, ...(after ? [] : [e])].flatMap((o) => o.notes).filter((n) => n.staff === note.staff);
+  const marked = [].concat(g.src.articulation || []).some((a) => ['staccato', 'tenuto', 'portato'].includes(a));
+  const free = (up) => !(marked && up === g.stemDown) && !others.some((n) => {
+    const past = (n.pos - note.pos) * (up ? 1 : -1);
+    return past > 0 && past < GRACE_TIE_GAP;
+  });
+  const side = [g.stemDown, !g.stemDown].find(free);
+  return { up: side ?? g.stemDown, inner: side === undefined };
+}
+
+/** Room the ties of graces need before their note: beside a stem, or between heads. */
+function graceTieRoom(e, list) {
+  return Math.max(0, ...list.flatMap((g) => g.notes.filter(tiedOn).map((n) => {
+    const { up, inner } = graceTieSide(e, g, n);
+    return inner ? TIE_ROOM_BESIDE : up !== g.stemDown ? TIE_ROOM : 0;
+  })));
+}
+
 const graceStemDown = (e) => e.forced === 'down' && !e.alone;
 
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
@@ -273,7 +303,7 @@ function layoutStack(entries) {
   }
   for (const e of sounding) {
     if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
-    const tied = e.notes.filter((n) => n.tie === 'start' || n.tie === 'continue' || n.src.letRing);
+    const tied = e.notes.filter(tiedOn);
     // Beside its note goes a tie on the stem's side, within a chord, or to nothing.
     const beside = tied.some((n) => n.src.letRing) || e.heads.length > 1 || (Boolean(e.forced) && !e.alone);
     if (tied.length) right += beside ? TIE_ROOM_BESIDE : TIE_ROOM;
@@ -291,7 +321,7 @@ function layoutStack(entries) {
   for (const e of entries) {
     const before = e.hidden ? [] : e.graces.filter((g) => !g.after && !g.hidden);
     if (!before.length) continue; // eslint-disable-line no-continue
-    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e));
+    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e)) - graceTieRoom(e, before);
     before.forEach((g) => { g.x += from - (e.dx || 0); });
     left = from;
     graced = true;
