@@ -32,6 +32,10 @@ const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem hanging to such 
 const CROSS_GAP = 8 * SP; // the widest gap two staves open to keep a dynamic between them
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
+const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two staves (LABEL), so that each is nearer to its own
+const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
+const GAP_ALIKE = 1.5 * SP; // gaps in one family that differ by less become equal
+const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
 // The line that dynamics and hairpins of one staff share.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
 const DYN_CLEAR = SP; // between the line and other ink
@@ -2219,14 +2223,14 @@ export class SystemDrawer {
     if (it.hairpin) {
       const [a, z] = hairpinEnds(it);
       s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="${this.pen.wedge}"/>`);
-      s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
+      s.sky.add(it.x0, it.x1, mid - 12, mid + 12, LABEL);
       return;
     }
     const y = mid + 8;
     if (it.rule) { this.drawRule(s, { ...this.ruleSpan(it.rule), x: it.x0, x1: it.x1 }, y); return; }
     if (it.word) {
       s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${it.word.svg}</g>`);
-      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7);
+      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7, LABEL);
       return;
     }
     if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
@@ -2235,7 +2239,7 @@ export class SystemDrawer {
       s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
     }
     const [top, bottom] = this.dynamicInk(it.size);
-    s.sky.add(it.x0, it.x1, y + top, y + bottom);
+    s.sky.add(it.x0, it.x1, y + top, y + bottom, LABEL);
   }
 
   runsOf(el) {
@@ -2412,16 +2416,16 @@ export class SystemDrawer {
 
   drawRule(s, t, base) {
     const y = base - RULE_RISE;
-    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0)) || ''));
+    const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), 2.4) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0), LABEL) || ''));
     s.out.push(line(t.x, y, t.x1, y, 2.4, t.l.dash === 'solid' ? '' : ' stroke-dasharray="10 7"') + hooks.join(''));
-    s.sky.add(t.x, t.x1, y - 3, y + 3);
+    s.sky.add(t.x, t.x1, y - 3, y + 3, LABEL);
   }
 
   drawRow(s, row, name, floor, pad, base = this.placeRow(s, row, floor, pad)) {
     for (const t of row) {
       if (t.item) {
         s.out.push(`<g class="${name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
-        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + 7 - t.item.h, base + 7 + (t.item.side ? 2 : 0));
+        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + 7 - t.item.h, base + 7 + (t.item.side ? 2 : 0), LABEL);
       } else this.drawRule(s, t, base);
     }
   }
@@ -2519,7 +2523,7 @@ export class SystemDrawer {
     const y = Math.max(s.dynamicBase || 0, 88 + DYN_LINE, ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
     for (const g of signs) {
       s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
-      s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y);
+      s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y, LABEL);
     }
     for (const r of rules) this.drawRule(s, r, y + RULE_RISE);
     for (const row of words) this.drawRow(s, row, 'text', 0, 0, y);
@@ -2573,7 +2577,7 @@ export class SystemDrawer {
           if (lastHeld && lastHeld.x + HEAD_W > from + 14) s.out.push(line(from + 4, y, lastHeld.x + HEAD_W, y, 1.8));
         }
       });
-      s.sky.add(this.x0, this.x1, y - LYRIC * 0.7, y + 9);
+      s.sky.add(this.x0, this.x1, y - LYRIC * 0.7, y + 9, LABEL);
     }
   }
 
@@ -2676,34 +2680,75 @@ export class SystemDrawer {
 
   // ---- vertical ----------------------------------------------------------
 
+  /** What two neighbours are to each other: parts of one 'instrument', players of one 'family', or 'strangers'; else just 'players'. */
+  kinship(up, s) {
+    if (this.instrument(up).includes(s)) return 'instrument';
+    const holds = ({ a, z }, t) => a <= t.staff.index && t.staff.index <= z;
+    const groups = groupSpans(this.model.groups, this.model.staves).filter((g) => holds(g, up) || holds(g, s));
+    if (groups.some((g) => holds(g, up) && holds(g, s))) return 'family';
+    // A piano or a single bracketed staff is no family.
+    return groups.some(({ a, z }) => !this.instrument(this.staves[a]).includes(this.staves[z])) ? 'strangers' : 'players';
+  }
+
   /** The least distance from one staff to the next. */
   floorBetween(up, s) {
     return 80 * up.k + (this.instrument(up).includes(s) ? this.options.braceGap : this.options.staffGap);
   }
 
+  /** The distance that the ink of two neighbours asks for. */
+  inkBetween(up, s) {
+    let need = 0;
+    const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
+    const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
+    const n = Math.max(up.sky.bottom.length, s.sky.top.length);
+    for (let k = 0; k < n; k += 1) {
+      // Skylines are in each staff's own units. Ink a little to the side counts as well.
+      const x = k * 10 * Math.min(up.k, s.k);
+      const b = up.sky.bottomIn((x - side) / up.k, (x + side) / up.k) * up.k;
+      const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
+      if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + clear);
+    }
+    for (const c of crossed) need = Math.max(need, c.apart);
+    if (crossed.length) return need;
+    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k }));
+    const over = labels(up).filter((b) => b.y1 > 80 * up.k);
+    const under = labels(s).filter((b) => b.y0 < 0);
+    for (const a of over) for (const b of under) if (a.x0 - b.x1 < MARK_CLEAR && b.x0 - a.x1 < MARK_CLEAR) need = Math.max(need, a.y1 - b.y0 + MARK_CLEAR);
+    return need;
+  }
+
+  /**
+   * Nearly equal gaps between the players of a family, or inside its
+   * instruments, become the widest of them; families stand farther apart.
+   */
+  evenGaps(gaps) {
+    const alike = new Map();
+    let family = 0;
+    for (const g of gaps) {
+      if (g.kin === 'strangers' || g.kin === 'players') family += 1;
+      else alike.set(g.kin + family, [...(alike.get(g.kin + family) || []), g]);
+    }
+    for (const list of alike.values()) {
+      let widest = Infinity;
+      for (const g of list.sort((p, q) => q.white - p.white)) {
+        if (widest - g.white < GAP_ALIKE) g.white = widest;
+        else widest = g.white;
+      }
+    }
+    const inside = gaps.filter((g) => g.kin === 'family').map((g) => g.white).sort((p, q) => p - q);
+    const usual = inside.length ? inside[inside.length >> 1] : this.options.staffGap;
+    for (const g of gaps) if (g.kin === 'strangers') g.white = Math.max(g.white, usual + FAMILY_GAP);
+  }
+
   placeStaves() {
     this.overlay = [];
-    let y = 0;
     const shown = this.shown();
-    shown.forEach((s, i) => {
-      if (i) {
-        const up = shown[i - 1];
-        let need = 0;
-        const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
-        const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
-        const n = Math.max(up.sky.bottom.length, s.sky.top.length);
-        for (let k = 0; k < n; k += 1) {
-          // Skylines are in each staff's own units. Ink a little to the side counts as well.
-          const x = k * 10 * Math.min(up.k, s.k);
-          const b = up.sky.bottomIn((x - side) / up.k, (x + side) / up.k) * up.k;
-          const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
-          if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + clear);
-        }
-        for (const c of crossed) need = Math.max(need, c.apart);
-        y += Math.max(this.floorBetween(up, s), need);
-      }
-      s.y = y;
+    const gaps = shown.slice(1).map((s, i) => {
+      const up = shown[i];
+      return { kin: this.kinship(up, s), white: Math.max(this.floorBetween(up, s), this.inkBetween(up, s)) - 80 * up.k };
     });
+    this.evenGaps(gaps);
+    shown.forEach((s, i) => { s.y = i ? shown[i - 1].y + 80 * shown[i - 1].k + gaps[i - 1].white : 0; });
     let top = Infinity;
     let bottom = -Infinity;
     for (const s of shown) {

@@ -1,0 +1,105 @@
+/** The spaces between the staves of a system: wider beside a family, even inside it, marks nearer to their own staff. */
+import { ScoreRenderer } from '../ScoreRenderer.js';
+import { SP } from '../metrics.js';
+
+const WIDTHS = [375, 1000];
+const q = (pitch, extra) => ({ pitch, length: '1/4', ...extra });
+const plain = [1, 2, 3, 4].map(() => q('B4'));
+const low = (pitch) => [1, 2, 3, 4].map(() => q(pitch));
+const marked = (pitch) => [q(pitch, { dynamic: 'f' }), ...low(pitch).slice(1)];
+
+/** One staff for each list of notes; groups are [type, first staff, last staff]. */
+const song = (parts, groups, named = true) => ({
+  timeSignature: [4, 4],
+  voices: parts.map((notes, i) => ({ id: `v${i}`, ...(named ? { name: `Player ${i}`, abbreviation: `P. ${i}` } : {}), clef: 'treble', keySignature: 'C', notes: [...notes, ...notes, ...notes] })),
+  staffGroups: groups.map(([type, a, z]) => ({ type, voiceIds: Array.from({ length: z - a + 1 }, (_, i) => `v${a + i}`) })),
+});
+
+const systems = (music, width = 1000, options = {}) => new ScoreRenderer(options).setSong(music).layout(width).body.split('<g class="system"').slice(1)
+  .map((svg) => svg.split('<g class="staff"').slice(1).map((staff) => ({ svg: staff, y: Number(/transform="translate\(0 (-?[\d.]+)\)/.exec(staff)[1]) })));
+/** The white between neighbouring staves, in staff spaces, of every system. */
+const gaps = (...args) => systems(...args).map((staves) => staves.slice(1).map((s, i) => (s.y - staves[i].y) / SP - 4));
+
+describe('the space beside a family of players', () => {
+  test.each(WIDTHS)('is three spaces more than inside, at %i px', (width) => {
+    const music = song(Array(6).fill(plain), [['bracket', 0, 3], ['square', 0, 1], ['bracket', 4, 5]]);
+    for (const [a, b, c, between, d] of gaps(music, width)) {
+      expect([a, b, c, d]).toEqual([6, 6, 6, 6]); // a bracket inside another makes no family of its own
+      expect(between).toBeCloseTo(9);
+    }
+  });
+
+  test('also toward a soloist or a piano without a bracket', () => {
+    const music = song(Array(5).fill(plain), [['bracket', 1, 2], ['brace', 3, 4]], false);
+    expect(gaps(music)[0]).toEqual([9, 6, 9, 4.4].map((v) => expect.closeTo(v)));
+  });
+
+  test('a soloist and a piano alone are no families, bracketed or not', () => {
+    for (const groups of [[['brace', 1, 2]], [['bracket', 0, 0], ['brace', 1, 2]]]) {
+      const music = song([plain, plain, plain], groups, false);
+      music.voices[0].part = 'solo';
+      expect(gaps(music)[0]).toEqual([6, 4.4].map((v) => expect.closeTo(v)));
+    }
+  });
+
+  test('grows with the usual gap of the system', () => {
+    const music = song([marked('G3'), marked('G3'), marked('G3'), plain, plain], [['bracket', 0, 2], ['bracket', 3, 4]]);
+    for (const [a, b, between] of gaps(music)) {
+      expect(a).toBeGreaterThan(6);
+      expect(b).toBeCloseTo(a);
+      expect(between).toBeCloseTo(a + 3);
+    }
+  });
+
+  test('stays when the staves next to it are hidden', () => {
+    const rest = [{ length: '1/1', fullMeasure: true }];
+    const music = song([plain, plain, rest, rest, plain, plain], [['bracket', 0, 2], ['bracket', 3, 5]]);
+    music.voices.forEach((v) => { v.notes = [...v.notes, ...v.notes, ...v.notes]; });
+    const [first, ...later] = gaps(music, 1000, { hideEmptyStaves: true, lineBreaks: [0, 3, 6] });
+    expect(first).toHaveLength(5);
+    expect(later.length).toBeGreaterThan(0);
+    for (const g of later) expect(g).toEqual([6, 9, 6].map((v) => expect.closeTo(v)));
+  });
+});
+
+describe('the spaces inside a family', () => {
+  // The f under low notes opens the first gap by less than 1.5 spaces, the third by far more.
+  const music = (groups) => song([marked('A3'), plain, marked('C3'), plain], groups);
+
+  test.each(WIDTHS)('that are nearly equal become equal, at %i px', (width) => {
+    const loose = gaps(music([]), width);
+    const even = gaps(music([['bracket', 0, 3]]), width);
+    expect(even.length).toBe(loose.length);
+    even.forEach(([a, b, c], i) => {
+      const [wide, least, far] = loose[i];
+      expect(least).toBeCloseTo(6);
+      expect(wide - least).toBeGreaterThan(0.2);
+      expect(wide - least).toBeLessThan(1.5);
+      expect(far - wide).toBeGreaterThan(1.5);
+      expect([a, b, c]).toEqual([wide, wide, far].map((v) => expect.closeTo(v)));
+    });
+  });
+});
+
+describe('marks of neighbouring staves', () => {
+  const FONT = 0.66; // height of a capital, in em
+  /** From the baseline of a p, which hangs more than 0.4 of a space under it, down to the top of the words. */
+  const between = (music, width) => systems(music, width).map(([up, down]) => {
+    const p = Number(/class="dynamic"[^>]*><use href="#rs-dyn-p"[^>]* y="(-?[\d.]+)"/.exec(up.svg)[1]);
+    const [, base, size] = /class="text" transform="translate\(-?[\d.]+ (-?[\d.]+)\)".*?font-size="([\d.]+)"/.exec(down.svg).map(Number);
+    return (down.y + base - size * FONT - up.y - p) / SP;
+  });
+
+  test.each(WIDTHS)('a dynamic is nearer to its own staff than to the words of the next, at %i px', (width) => {
+    const music = song([[q('G4', { dynamic: 'p' }), ...plain.slice(1)], [{ text: 'slight accel.' }, ...low('C6')]], []);
+    for (const white of between(music, width)) expect(white).toBeGreaterThanOrEqual(2.4);
+  });
+
+  test('notes still come within one space', () => {
+    // The same dynamic over a high note without words: only the settled space is kept.
+    const [[up, down]] = systems(song([[q('E3', { dynamic: 'p' }), ...low('E3').slice(1)], low('E6')], []));
+    const p = Number(/class="dynamic"[^>]*><use href="#rs-dyn-p"[^>]* y="(-?[\d.]+)"/.exec(up.svg)[1]);
+    const head = Math.min(...[...down.svg.matchAll(/class="note-head"[^>]*/g), ...down.svg.matchAll(/<use[^>]*class="note-head"[^>]*/g)].map((m) => Number(/ y="(-?[\d.]+)"/.exec(m[0])?.[1] ?? Infinity)));
+    expect((down.y + head - 10 - up.y - p) / SP).toBeLessThan(1.9);
+  });
+});

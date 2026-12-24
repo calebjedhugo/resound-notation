@@ -37,7 +37,8 @@ export class ScoreRenderer {
    * @param {number[]} [options.lineBreaks] - start a line at exactly these bars
    *   (0-based) instead of reflowing; a line that does not fit is shrunk
    * @param {number} [options.staffGap=120] - least space between the staves of two
-   *   players, in units of 1/20 staff space; marks between them may open it farther
+   *   players, in units of 1/20 staff space; marks between them may open it farther,
+   *   and beside a bracketed family it is three staff spaces more
    * @param {number} [options.braceGap=88] - the same between the staves of one instrument
    * @param {number} [options.pixelRatio] - device pixels to a CSS px, the window's by
    *   default (1 without a window): no line gets thinner than the screen can show
