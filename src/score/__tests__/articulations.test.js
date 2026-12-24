@@ -174,3 +174,18 @@ describe('marcato', () => {
     expect(heads[1].y0 - Math.max(...high.map((m) => m.y1))).toBeLessThan(12);
   });
 });
+
+describe('the small slur of a grace note', () => {
+  test.each(WIDTHS)('ends at an accented note, under its stack, at %i px', (width) => {
+    for (const [pitch, grace] of [['G4', 'A4'], ['E4', 'F4'], ['C6', 'F5']]) {
+      const notes = [q('B4'), q(pitch, { articulation: ['accent', 'tenuto'], ...slur('stop'), grace: [{ pitch: grace, length: '1/8', ...slur('start') }] }), q('B4'), q('B4')];
+      const { marks, heads, slurs } = draw(song(voice(notes)), width);
+      const note = heads.reduce((a, b) => (Math.abs(middle(b) - slurs[0].xz) < Math.abs(middle(a) - slurs[0].xz) ? b : a));
+      const gap = Math.max(note.y0 - slurs[0].yz, slurs[0].yz - note.y1);
+      expect(gap).toBeGreaterThan(0);
+      expect(gap).toBeLessThan(20);
+      expect(marks).toHaveLength(2);
+      marks.forEach((m) => { expect(outside(m)).toBe(true); expect(crosses(slurs[0], m)).toBe(false); });
+    }
+  });
+});

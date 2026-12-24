@@ -34,6 +34,7 @@ const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than thi
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
+const TRILL = 'ornamentTrill';
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
@@ -1222,8 +1223,10 @@ export class SystemDrawer {
       const dotted = marcato && !harmonic && list.includes('staccato');
       const strong = list.some((a) => a === 'harmonic' || a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
       // With two spaces free inside the staff a slur starts at the note, under the stack; else outside it.
+      // The small slur of a grace note always ends at the note.
       const room = stemSide || (above ? e.top >= 2 * SP : e.bottom <= 2 * SP);
-      if (afterSlurs !== (strong && !harmonic && room && this.slurEnds(e, above))) continue; // eslint-disable-line no-continue
+      const slurs = strong && !harmonic ? this.slursAt(e, above) : [];
+      if (afterSlurs !== (slurs.length > 0 && (room || slurs.every((q) => this.graceSlur(q))))) continue; // eslint-disable-line no-continue
       // A chord on two staves carries its marks on the staff at that end.
       const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
@@ -1318,9 +1321,14 @@ export class SystemDrawer {
     }
   }
 
-  /** Whether a slur starts or ends on this note, on the given side. */
-  slurEnds(e, up) {
-    return this.spanners.slurs.some((q) => q.up === up && ((q.from.e === e && !q.from.g) || (q.to.e === e && !q.to.g)));
+  /** The slurs that start or end on this note, on the given side. */
+  slursAt(e, up) {
+    return this.spanners.slurs.filter((q) => q.up === up && ((q.from.e === e && !q.from.g) || (q.to.e === e && !q.to.g)));
+  }
+
+  /** From a grace note to its own note or the next one. */
+  graceSlur({ from, to }) {
+    return Boolean(from.g && !to.g && to.e.heads && to.e.at < from.e.at + from.e.dur + EPS);
   }
 
   /** Where a slur meets a note, on the given side. */
@@ -1510,7 +1518,7 @@ export class SystemDrawer {
         const A = a ? this.slurAnchor(q.from, up, true) : null;
         const Z = z ? this.slurAnchor(q.to, up, false) : null;
         // From a grace note to its own note or the next one: to the head, not to the stem's end.
-        const small = Boolean(A && Z && q.from.g && !q.to.g && q.to.e.heads && q.to.e.at < q.from.e.at + q.from.e.dur + EPS);
+        const small = Boolean(A && Z && this.graceSlur(q));
         if (small) this.graceAnchors(A, Z, q.from, q.to, up);
         const grace = Boolean(q.from.g && (half || small || q.to.g));
         const off = (end) => (wait ? home(end).y : 0);
@@ -1631,26 +1639,10 @@ export class SystemDrawer {
     for (const e of all) {
       const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : (HEAD_W * e.scale) / 2);
       const below = e.forced === 'down' && !e.alone;
-      const put = (name, above = !below, scale = 1) => {
-        const b = box(name);
-        const w = (b.x1 - b.x0) * scale;
-        const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, (b.y1 - b.y0) * scale);
-        s.out.push(this.glyph(name, cx - w / 2 - b.x0 * scale, y0 - b.y0 * scale, scale, ' class="ornament"'));
-        return { y: y0 - b.y0 * scale, x1: cx + w / 2 };
-      };
+      const put = (name, above = !below) => this.putOrnament(s, name, cx, above);
       for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
-      for (const o of e.ornaments) {
-        const at = put({ trill: 'ornamentTrill', turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o], true);
-        if (o === 'trill') e.trillAt = at;
-      }
-      const alter = e.el.ornamentAccidental;
-      if (alter && box_has(alter)) {
-        const name = alter;
-        const b = box(name);
-        const w = (b.x1 - b.x0) * 0.7;
-        const [y0] = this.outside(s, cx - w / 2, cx + w / 2, true, (b.y1 - b.y0) * 0.7, 4);
-        s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
-      }
+      for (const o of e.ornaments) if (o !== 'trill') put({ turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o], true);
+      if (!e.ornaments.includes('trill')) this.drawOrnamentAccidental(s, e, cx);
       if (e.articulations.includes('fermata')) {
         const under = e.el.fermataSide ? e.el.fermataSide === 'below' : below;
         const spot = `${under}|${Math.round(e.at * 1000)}`;
@@ -1658,25 +1650,59 @@ export class SystemDrawer {
         held.add(spot); // two voices may share one fermata
       }
     }
-    for (const t of this.spanners.trills.get(s.staff) || []) {
-      const z = t.to ? t.to.at + t.to.dur : t.from.at + t.from.dur;
-      if (t.from.at >= this.end - EPS || z <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const here = t.from.at >= this.start - EPS && t.from.x !== undefined;
-      const x0 = here ? (t.from.trillAt ? t.from.trillAt.x1 + 4 : t.from.x) : this.x0 + this.preludeW - 8;
-      const last = t.to || t.from;
-      const sign = z <= this.end + EPS && last.signs[0];
-      const step = GLYPHS.wiggleTrill.advance * FU;
-      const waves = Math.floor((Math.min(this.trillEnd(all, last, z), sign ? sign.absX - 10 : Infinity) - x0) / step);
-      if (waves < 1) continue; // eslint-disable-line no-continue
-      const x1 = x0 + waves * step;
-      let y = here && t.from.trillAt ? t.from.trillAt.y - 10 : null;
-      if (y === null || s.sky.topIn(x0 + 12, x1) < y + 8) y = this.outside(s, x0, x1, true, 14)[0] + 7;
-      s.sky.add(x0, x1, y - 7, y + 7);
-      s.out.push(this.wavy(x0, x1, y));
+    // Trills go over fermatas. The sign and its line stand level, clear of all that is under either.
+    const lines = this.spanners.trills.get(s.staff) || [];
+    for (const e of entries) if (e.ornaments.includes('trill')) {
+      const cx = e.harmonic ? e.harmonic.cx : e.x + (HEAD_W * e.scale) / 2;
+      const x0 = cx + (box(TRILL).x1 - box(TRILL).x0) / 2 + 4;
+      const line_ = lines.find((t) => t.from === e);
+      const x1 = line_ ? this.trillLine(all, line_, x0) : null;
+      const base = this.putOrnament(s, TRILL, cx, true, x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity);
+      this.drawOrnamentAccidental(s, e, cx);
+      if (x1) this.drawTrillLine(s, x0, x1, base - 10);
+    }
+    for (const t of lines) if (t.from.at < this.end - EPS && t.from.sys !== this) {
+      const x0 = this.x0 + this.preludeW - 8;
+      const x1 = this.trillLine(all, t, x0);
+      if (x1) this.drawTrillLine(s, x0, x1, this.outside(s, x0, x1, true, 14)[0] + 7);
     }
     this.drawBreaths(s);
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
     this.drawPairTremolos(s, entries);
+  }
+
+  /** An ornament or the like centred on cx; its baseline is no lower than `floor`. Returns the baseline. */
+  putOrnament(s, name, cx, above, floor = Infinity) {
+    const b = box(name);
+    const w = b.x1 - b.x0;
+    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, Math.max(6, -floor - b.y1));
+    s.out.push(this.glyph(name, cx - w / 2 - b.x0, y0 - b.y0, 1, ' class="ornament"'));
+    return y0 - b.y0;
+  }
+
+  drawOrnamentAccidental(s, e, cx) {
+    const name = e.el.ornamentAccidental;
+    if (!name || !box_has(name)) return;
+    const b = box(name);
+    const w = (b.x1 - b.x0) * 0.7;
+    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, true, (b.y1 - b.y0) * 0.7, 4);
+    s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
+  }
+
+  /** Where a trill's line that starts at x0 ends, in whole waves; null if it is not on this line or has no room. */
+  trillLine(entries, t, x0) {
+    const last = t.to || t.from;
+    const z = last.at + last.dur;
+    if (z <= this.start + EPS) return null;
+    const sign = z <= this.end + EPS && last.signs[0];
+    const step = GLYPHS.wiggleTrill.advance * FU;
+    const waves = Math.floor((Math.min(this.trillEnd(entries, last, z), sign ? sign.absX - 10 : Infinity) - x0) / step);
+    return waves < 1 ? null : x0 + waves * step;
+  }
+
+  drawTrillLine(s, x0, x1, y) {
+    s.sky.add(x0, x1, y - 7, y + 7);
+    s.out.push(this.wavy(x0, x1, y));
   }
 
   /** A trill's line ends just before the barline or the next ink on its staff: graces, accidental, head, sign or rest. */

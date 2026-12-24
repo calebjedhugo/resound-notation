@@ -148,3 +148,22 @@ test.each([
   const { body } = new ScoreRenderer({ title: true }).setSong({ ...song(voice([n('C5', '1/1')])), title: 'Song', arranger }).layout(1000);
   expect(body).toContain(`>${shown}</text>`);
 });
+
+describe.each(WIDTHS)('a trill over other marks at %i px', (width) => {
+  const level = ({ pick, waves }) => {
+    const [sign] = pick(/^ornamentTrill$/);
+    expect(waves[0].y0).toBeGreaterThan(sign.y0);
+    expect(waves[0].y1).toBeLessThan(sign.y1);
+    return sign;
+  };
+
+  test('sign and line stay level when only the line has something under it', () => {
+    level(read(song(voice([trill('A4', '1/2', { tie: 'start' }), n('A4', '1/2', { tie: 'stop', articulation: 'fermata', trillLine: 'stop' })])), width));
+    level(read(song(voice([trill('C5', '1/2'), n('A5', '1/2', { grace: ['E6', 'F6'].map((pitch) => ({ pitch, length: '1/16' })) })])), width));
+  });
+
+  test('stands over the fermata of its own note', () => {
+    const seen = read(song(voice([trill('B4', '1/1', { articulation: 'fermata' })])), width);
+    expect(level(seen).y1).toBeLessThan(seen.pick(/^fermata/)[0].y0);
+  });
+});
