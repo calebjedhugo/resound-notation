@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, solveStretch, FLAG_NAMES,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, solveStretch, FLAG_NAMES,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -147,6 +147,7 @@ export class SystemDrawer {
       staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(),
     }));
     this.later = [];
+    this.waves = [];
     this.crossBeams = [];
     this.bigTimes = [];
     this.spanners = this.score.spannersIn(this.start, this.end);
@@ -323,7 +324,7 @@ export class SystemDrawer {
       if (e.value.head === 'half' && !e.stemDown) e.stemX -= 0.6;
       if (!e.beam) this.drawStem(s, parts, e);
       this.drawGraces(s, parts, e, x);
-      if (e.el.arpeggio) this.drawArpeggio(s, parts, e, x);
+      for (const roll of e.rolls || []) this.drawArpeggio(s, parts, roll);
       out.push(`<g class="note" data-beat="${r1(e.at)}" data-dur="${r1(e.dur)}">${parts.join('')}</g>`);
       if (e.beam) s.beams.add(e.beam);
     }
@@ -542,10 +543,22 @@ export class SystemDrawer {
     }
   }
 
-  drawArpeggio(s, parts, e, x) {
-    const top = Math.min(...e.heads.map((h) => h.y)) - 10;
-    const bottom = Math.max(...e.heads.map((h) => h.y)) + 10;
-    parts.push(`<g class="arpeggio" transform="translate(${r1(x + e.arpX)} ${r1(bottom)}) rotate(-90)">${this.wavy(0, bottom - top, 0, 'wiggleArpeggiatoUp')}</g>`);
+  /** The wave left of a rolled chord, half a space past its outer notes. */
+  drawArpeggio(s, parts, roll) {
+    if (roll.sys === this) return;
+    roll.sys = this;
+    const wave = (x, top, bottom) => `<g class="arpeggio" transform="translate(${r1(x)} ${r1(bottom)}) rotate(-90)">${this.centredWave(bottom - top, 'wiggleArpeggiatoUp')}</g>`;
+    const [up, low] = [roll.high, roll.low].map((n) => this.staves[n.staff.index]);
+    const top = yOf(roll.high.pos) - 10;
+    const bottom = yOf(roll.low.pos) + 10;
+    const at = this.views.get(1).bars.find((b) => roll.at < b.bar.start + b.bar.beats - EPS);
+    const x = at.colX[at.size.cols.findIndex((c) => Math.abs(at.bar.start + c.beat - roll.at) < EPS)] + roll.x;
+    for (const t of up === low ? [up] : [up, low]) t.sky.add(x / t.k - 5, x / t.k + 5, t === up ? top : 0, t === low ? bottom : 80);
+    if (up === low && up === s) parts.push(wave(x / s.k, top, bottom));
+    else {
+      this.waves.push({ x, up: up.staff.index, low: low.staff.index });
+      this.later.push(() => this.overlay.push(wave(x, up.y + top * up.k, low.y + bottom * low.k)));
+    }
   }
 
   // ---- beams -----------------------------------------------------------
@@ -982,21 +995,62 @@ export class SystemDrawer {
     return `<g class="wavy">${out.join('')}</g>`;
   }
 
-  drawGliss(s, g) {
-    const a = g.from.at >= this.start - EPS && g.from.at < this.end - EPS;
-    const z = g.to.at >= this.start - EPS && g.to.at < this.end - EPS;
-    if (!a && !z) return;
-    const x0 = a ? g.from.x + HEAD_W + 6 + (g.from.dots ? 18 : 0) : this.x0 + this.preludeW - 10;
-    const accidental = z && g.to.heads ? Math.min(0, ...g.to.heads.map((h) => (h.accidental ? h.accidental.dx : 0))) : 0;
-    const x1 = z ? g.to.x + accidental - 6 : this.x1 - 6;
-    const ya = yOf(g.fromNote.pos);
-    const yz = yOf(g.toNote.pos);
-    const y0 = a ? ya : (ya + yz) / 2;
-    const y1 = z ? yz : (ya + yz) / 2;
+  /** Wiggles centred on a length, about y = 0; `inside` never lets them pass its ends. */
+  centredWave(length, name, inside = false) {
+    const b = box(name);
+    const step = GLYPHS[name].advance * FU;
+    const n = Math.max(1, inside ? Math.floor((length - b.x1 + b.x0) / step) + 1 : Math.round(length / step));
+    const from = (length - (n - 1) * step - b.x0 - b.x1) / 2;
+    return this.wavy(from, from + n * step, 0, name);
+  }
+
+  /** The ink beside one end of a glissando: its own head and whatever is level with it. */
+  glissEdge({ e, g, n }, right) {
+    const heads = (g || e).heads;
+    const x = g ? g.absX : e.x;
+    const y = yOf(n.pos);
+    const level = heads.filter((h) => h.note.staff === n.staff && Math.abs(h.y - y) < SP);
+    if (right) return x + Math.max(...level.map((h) => h.dx + h.w), !g && e.dots ? e.dotX + e.dots * 11 : 0);
+    const signs = heads.filter((h) => h.accidental && h.note.staff === n.staff && Math.abs(h.y - y) < 1.6 * SP);
+    return x + Math.min(...level.map((h) => h.dx), ...signs.map((h) => h.accidental.dx - (h.accidental.parens ? 7 : 0)));
+  }
+
+  drawGliss(s, q) {
+    const inside = ({ e }) => e.at >= this.start - EPS && e.at < this.end - EPS;
+    const drawn = ({ e, g }) => e.sys === this && Boolean((g || e).heads) && (g ? g.absX : e.x) !== undefined;
+    const [a, z] = [inside(q.from), inside(q.to)];
+    if ((!a && !z) || (a && !drawn(q.from)) || (z && !drawn(q.to))) return;
+    const [ya, yz] = [yOf(q.from.n.pos), yOf(q.to.n.pos)];
+    const x0 = a ? this.glissEdge(q.from, true) + GLISS_GAP : this.x0 + this.preludeW - 10;
+    let x1 = z ? this.glissEdge(q.to, false) - GLISS_GAP : this.x1 - 6;
+    // Both ends on one note: a fall away from it.
+    const fall = q.from.n === q.to.n;
+    if (fall) {
+      const next = q.from.e.voice.events.find(({ entry: o }) => !o.hidden && o.at > q.from.e.at + EPS);
+      const limit = next && next.entry.at < this.end - EPS ? this.xAt(next.entry.at) : this.x1;
+      x1 = x0 + (limit - x0 > 5 * SP ? 3 : 1.5) * SP;
+    }
     if (x1 - x0 < 8) return;
-    if (g.line !== 'wavy') { s.out.push(line(x0, y0, x1, y1, 2.4, ' class="glissando"')); return; }
-    const len = Math.hypot(x1 - x0, y1 - y0);
-    s.out.push(`<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wavy(0, len, 0, 'wiggleGlissando')}</g>`);
+    const stroke = (y0, y1) => {
+      if (q.line !== 'wavy') return line(x0, y0, x1, y1, 2.4, ' class="glissando"');
+      return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.centredWave(Math.hypot(x1 - x0, y1 - y0), 'wiggleGlissando', true)}</g>`;
+    };
+    const [from, to] = [q.from.n.staff.index, q.to.n.staff.index].map((i) => this.staves[i]);
+    if (from !== to || from !== s) {
+      this.later.push(() => {
+        const mid = (from.y + ya * from.k + to.y + yz * to.k) / 2;
+        this.overlay.push(stroke(a ? from.y + ya * from.k : mid, z ? to.y + yz * to.k : mid));
+      });
+      return;
+    }
+    const y0 = a ? ya : (ya + yz) / 2;
+    const y1 = fall ? ya + 2 * SP : z ? yz : (ya + yz) / 2;
+    s.out.push(stroke(y0, y1));
+    const steps = Math.ceil((x1 - x0) / 10);
+    for (let i = 0; i < steps; i += 1) {
+      const [p, r] = [i, i + 1].map((t) => y0 + ((y1 - y0) * t) / steps);
+      s.sky.add(x0 + ((x1 - x0) * i) / steps, x0 + ((x1 - x0) * (i + 1)) / steps, Math.min(p, r) - 3, Math.max(p, r) + 3);
+    }
   }
 
   drawPairTremolos(s, entries) {
@@ -1065,6 +1119,17 @@ export class SystemDrawer {
         items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el: { dynamic: d }, above: false });
       }
     }
+    // Beside, never on, a rolled chord's wave that runs through this gap.
+    const { index } = s.staff;
+    const waves = (above) => this.waves.filter((w) => (above ? w.up < index && index <= w.low : w.up <= index && index < w.low)).map((w) => w.x / s.k);
+    for (const it of items) {
+      for (const w of waves(it.above)) {
+        if (it.x0 > w + 10 || it.x1 < w - 10) continue; // eslint-disable-line no-continue
+        const by = (it.x0 + it.x1) / 2 > w ? w + 11 - it.x0 : w - 11 - it.x1;
+        it.x0 += by;
+        it.x1 += by;
+      }
+    }
     // Two dynamics close together sit side by side, never on top of each other.
     items.sort((a, b) => a.x0 - b.x0);
     items.forEach((it, i) => {
@@ -1085,6 +1150,7 @@ export class SystemDrawer {
         if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);
         if (p.x0 < x1 + 8 && p.x1 > x1 - 24 && p.x0 > x0 + 10) x1 = Math.min(x1, p.x0 - 7);
       }
+      for (const w of waves(h.above)) if (closes && x1 > w - 10 && x1 < w + 40 && x0 < w - 26) x1 = w - 10;
       if (x1 - x0 < 16) x1 = x0 + 16;
       items.push({
         x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), h.to) - h.from) / (h.to - h.from),

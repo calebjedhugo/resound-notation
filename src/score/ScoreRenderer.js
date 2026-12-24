@@ -43,6 +43,7 @@ export class ScoreRenderer {
     this.song = song;
     this.model = buildModel(song);
     if (this.options.multiMeasureRests) gatherRests(this.model);
+    this.pairGlisses();
     this.needed = undefined;
     this.common = commonValue(this.model);
     this.sizes = this.model.bars.map((_, i) => measureBar(this.model, i, this.common));
@@ -89,7 +90,6 @@ export class ScoreRenderer {
     this.ties = [];
     this.slurs = [];
     this.trills = [];
-    this.glisses = [];
     this.hairpins = [];
     this.lines = [];
     const end = model.bars.reduce((s, b) => s + b.beats, 0);
@@ -117,16 +117,6 @@ export class ScoreRenderer {
         }
       }
       openTrill.forEach((e) => this.trills.push({ staff, from: e, to: null }));
-      const openGliss = new Map();
-      for (const e of entries) {
-        for (const n of e.notes) {
-          for (const g of [].concat(n.src.gliss || []).sort((a) => (a.type === 'stop' ? -1 : 1))) {
-            const key = `${e.voice.id}|${g.id}`;
-            if (g.type === 'start') openGliss.set(key, { from: e, fromNote: n, line: g.line });
-            else if (openGliss.has(key)) { this.glisses.push({ ...openGliss.get(key), to: e, toNote: n }); openGliss.delete(key); }
-          }
-        }
-      }
       const open = new Map();
       for (const m of staff.bars.flatMap((b) => b.markers)) {
         const { el } = m;
@@ -178,10 +168,81 @@ export class ScoreRenderer {
       ties: byStaff(this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at),
       slurs: this.slurs.filter((q) => q.from.e.at < end - EPS && q.to.e.at >= start - EPS),
       trills: byStaff(this.trills, own, (q) => q.from.at, (q) => (q.to || q.from).at + (q.to || q.from).dur),
-      glisses: byStaff(this.glisses, (q) => q.from.staff, (q) => q.from.at, (q) => q.to.at),
+      glisses: byStaff(this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at),
       hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
       lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
     };
+  }
+
+  /** The part a voice belongs to; without `part`, its brace, else its staff. */
+  instrumentOf(voice) {
+    if (voice.part !== undefined) return `p:${voice.part}`;
+    const g = this.model.groups.find((q) => q.type === 'brace' && q.voiceIds.includes(voice.id));
+    return g ? `g:${g.voiceIds[0]}` : `s:${voice.staff.index}`;
+  }
+
+  /**
+   * Glissandi, and the rolled chords some programs write as a wavy glissando
+   * whose two ends share a beat. Runs before the bars are measured, because
+   * both need room. A start or stop left alone is dropped.
+   */
+  pairGlisses() {
+    const { model } = this;
+    model.glisses = [];
+    let starts = [];
+    let stops = [];
+    for (const voice of model.voices) {
+      const instrument = this.instrumentOf(voice);
+      for (const { entry: e } of voice.events) {
+        const take = (notes, g, at) => {
+          for (const n of notes) {
+            for (const mark of [].concat(n.src.gliss || [])) (mark.type === 'start' ? starts : stops).push({ e, g, n, at, mark, voice, instrument });
+          }
+        };
+        const before = e.graces.filter((g) => !g.after);
+        before.forEach((g, i) => take(g.notes, g, e.at - EPS * (before.length - i)));
+        if (!e.hidden) take(e.notes, undefined, e.at);
+        e.graces.filter((g) => g.after).forEach((g, i) => take(g.notes, g, e.at + EPS * (i + 1)));
+        if (e.el.arpeggio && !e.hidden && e.notes.length) this.addRoll({ e, n: e.notes[0] }, { e, n: e.notes[e.notes.length - 1] });
+      }
+    }
+    const together = (o, z) => Math.abs(o.at - z.at) < EPS / 2 && (o.n === z.n || (o.mark.line === 'wavy' && !o.g && !z.g));
+    // A glissando ends where its own voice next plays, whichever voice it joins.
+    const next = (o, z) => o.at < z.at - EPS / 2 && !o.voice.events.some(({ entry: q }) => q.at > o.e.at + EPS && q.at < z.e.at - EPS
+      && !q.hidden && q.notes.some((n) => n.tie !== 'stop' && n.tie !== 'continue'));
+    const sameVoice = (o, z) => o.voice === z.voice;
+    const sameStaff = (o, z) => o.voice.staff === z.voice.staff;
+    const pair = (tests) => {
+      stops = stops.filter((z) => {
+        const mine = starts.filter((o) => o.instrument === z.instrument && o.mark.id === z.mark.id);
+        const o = tests.map((t) => mine.filter((q) => t(q, z)).pop()).find(Boolean);
+        if (!o) return true;
+        starts = starts.filter((q) => q !== o);
+        if (together(o, z) && o.n !== z.n) this.addRoll(o, z);
+        else model.glisses.push({ from: o, to: z, line: o.mark.line });
+        return false;
+      });
+    };
+    starts.sort((a, b) => a.at - b.at);
+    stops.sort((a, b) => a.at - b.at);
+    pair([
+      (o, z) => sameVoice(o, z) && next(o, z),
+      (o, z) => sameVoice(o, z) && together(o, z),
+      (o, z) => sameStaff(o, z) && together(o, z),
+      together,
+    ]);
+    pair([(o, z) => sameStaff(o, z) && next(o, z), next]);
+  }
+
+  /** A rolled chord from one note to another, on one staff or across several. */
+  addRoll(a, b) {
+    const [low, high] = a.n.staff.index > b.n.staff.index || (a.n.staff === b.n.staff && a.n.pos < b.n.pos) ? [a.n, b.n] : [b.n, a.n];
+    const roll = { at: a.e.at, low, high };
+    const first = Math.min(high.staff.index, a.e.staff.index, b.e.staff.index);
+    const last = Math.max(low.staff.index, a.e.staff.index, b.e.staff.index);
+    for (const staff of this.model.staves.slice(first, last + 1)) {
+      for (const e of staff.bars[a.e.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
+    }
   }
 
   /**
@@ -191,16 +252,11 @@ export class ScoreRenderer {
    */
   pairSlurs() {
     const { model } = this;
-    const instrumentOf = (voice) => {
-      if (voice.part !== undefined) return `p:${voice.part}`;
-      const g = model.groups.find((q) => q.type === 'brace' && q.voiceIds.includes(voice.id));
-      return g ? `g:${g.voiceIds[0]}` : `s:${voice.staff.index}`;
-    };
     const pairs = [];
     let starts = [];
     let stops = [];
     for (const voice of model.voices) {
-      const instrument = instrumentOf(voice);
+      const instrument = this.instrumentOf(voice);
       const open = [];
       for (const { entry: e } of voice.events) {
         const take = (list, g) => {

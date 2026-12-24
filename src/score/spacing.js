@@ -16,6 +16,13 @@ const headGlyph = (value) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
 }[value.head]);
 
+// A rolled chord's wave: its centre, and the room it takes, left of all other ink.
+const ROLL_X = 14;
+const ROLL_ROOM = 18;
+// A glissando: clear of the note on either side, and never shorter than this.
+export const GLISS_GAP = 7;
+const GLISS_MIN = 30;
+
 /** The glyph (or drawn shape) for one notehead. */
 export function headFor(note, value) {
   const open = value.head !== 'black';
@@ -133,8 +140,14 @@ function layoutStack(entries) {
   if (dotted) right += 7 + dotted * 11;
   for (const e of sounding) {
     if (e.value.flags && !e.beam && e.value.stem && e.el.stem !== 'none') right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
-    if (e.el.arpeggio) { left -= 16; e.arpX = left + 4 - e.dx; }
     if (e.articulations.includes('breath') || e.articulations.includes('caesura')) right += 22;
+  }
+  // A wave across staves stands clear of the chord on each; see measureBar.
+  for (const roll of new Set(entries.flatMap((e) => e.rolls || []))) {
+    const { size } = entries[0].staff;
+    roll.left = Math.min(left * size, roll.left === undefined ? Infinity : roll.left);
+    roll.x = roll.left - ROLL_X;
+    left = (roll.left - ROLL_ROOM) / size;
   }
   // Grace notes sit in a run before (or after) the main note.
   for (const e of sounding) {
@@ -149,7 +162,7 @@ function layoutStack(entries) {
         const l = accs.length ? placeAccidentals(accs, 0) : 0;
         x += -l;
         g.x = x;
-        x += HEAD_W * GRACE + (g.heads.some((h) => h.dx) ? HEAD_W * GRACE : 0) + (list.length === 1 && g.value.flags ? 13 : 8);
+        x += HEAD_W * GRACE + (g.heads.some((h) => h.dx) ? HEAD_W * GRACE : 0) + (list.length === 1 && g.value.flags ? 13 : 8) + (g.gliss ? 2 * GLISS_GAP : 0);
       });
       return x;
     };
@@ -158,7 +171,7 @@ function layoutStack(entries) {
       before.forEach((g) => { g.x += left - w - 2 - e.dx; });
       left -= w + 2;
     }
-    if (after.length) { const w = run(after, right + 14); after.forEach((g) => { g.x -= e.dx; }); right = w; }
+    if (after.length) { const w = run(after, right + (e.glissAfter ? 2 * GLISS_GAP + GLISS_MIN : 14)); after.forEach((g) => { g.x -= e.dx; }); right = w; }
   }
   for (const e of entries) {
     if (e.rest && !e.hidden && !e.fullMeasure) {
@@ -237,6 +250,16 @@ export function measureBar(model, bi, common) {
   const bar = model.bars[bi];
   const columns = new Map();
   const staffStacks = [];
+  const glisses = model.glisses.filter((q) => q.from.e.bar === bi);
+  for (const { from, to } of glisses) {
+    if (from.g) from.g.gliss = true;
+    else if (to.g && to.g.after && to.e === from.e) from.e.glissAfter = true;
+  }
+  // Chords rolled together: find the leftmost ink on any staff first.
+  for (const staff of model.staves) {
+    const rolled = staff.bars[bi].entries.filter((e) => (e.rolls || []).some((r) => r.low.staff !== r.high.staff));
+    for (const at of new Set(rolled.map((e) => e.at))) layoutStack(rolled.filter((e) => e.at === at));
+  }
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
     const byBeat = new Map();
@@ -252,6 +275,7 @@ export function measureBar(model, bi, common) {
       const s = layoutStack(entries);
       s.key = k;
       s.size = staff.size;
+      s.staff = staff;
       const clef = sb.clefChanges.filter((c) => Math.round(c.beat * 4096) <= k && !c.owner);
       if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = 0.7; const w = clefWidth(c.clef) * 0.7; s.left -= w + 12; c.dx = s.left + 2; }
       list.push(s);
@@ -284,6 +308,19 @@ export function measureBar(model, bi, common) {
   let tail = 0;
   const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
   const needs = [];
+  for (const { from, to } of glisses) {
+    if (from.n !== to.n && Math.abs(from.e.at - to.e.at) < EPS) continue; // eslint-disable-line no-continue
+    const key = ({ e }) => Math.round(e.beat * 4096);
+    const stacks = staffStacks.flat();
+    const a = stacks.find((s) => s.staff === from.e.staff && s.key === key(from));
+    // A fall ends before whatever its staff plays next.
+    const z = from.n === to.n ? stacks.find((s) => s.staff === from.e.staff && s.key > key(from))
+      : from.e.bar === to.e.bar && stacks.find((s) => s.staff === to.e.staff && s.key === key(to));
+    const room = GLISS_GAP + GLISS_MIN;
+    if (a && z) needs.push([index.get(a.key), index.get(z.key), a.right * a.size - z.left * z.size + room + GLISS_GAP, 0]);
+    // Past the end of the bar the next one adds its own lead.
+    else if (a) needs.push([index.get(a.key), Math.min(n, index.get(a.key) + 1), a.right * a.size + room, 0]);
+  }
   for (const list of staffStacks) {
     list.forEach((s, k) => {
       const i = index.get(s.key);
