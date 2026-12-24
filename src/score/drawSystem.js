@@ -13,6 +13,7 @@ import {
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
 } from './brackets.js';
+import { EXTENDER } from './lyrics.js';
 import { clefParts, linesOf } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
@@ -48,7 +49,6 @@ const TRILL = 'ornamentTrill';
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
-const LYRIC = 34;
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
@@ -2557,36 +2557,51 @@ export class SystemDrawer {
   }
 
   drawLyrics(s) {
-    const sung = this.staffEntries(s).filter((e) => e.el.lyric !== undefined);
-    if (!sung.length) return;
-    const verses = Math.max(...sung.map((e) => [].concat(e.el.lyric).length));
-    const base = Math.max(88, s.sky.bottomIn(this.x0, this.endX)) + LYRIC * 0.8;
-    for (let v = 0; v < verses; v += 1) {
-      const y = base + v * LYRIC * 1.1;
-      const line_ = sung.filter((e) => [].concat(e.el.lyric)[v]);
-      line_.forEach((e, i) => {
-        const raw = [].concat(e.el.lyric)[v];
-        const hyphen = raw.endsWith('-');
-        const text = hyphen ? raw.slice(0, -1) : raw;
-        const w = textWidth(text, LYRIC);
-        const cx = e.x + HEAD_W / 2;
-        s.out.push(`<text class="lyric" x="${r1(cx)}" y="${r1(y)}" font-size="${LYRIC}" text-anchor="middle">${esc(text)}</text>`);
-        const next = line_[i + 1];
-        const end = next ? next.x + HEAD_W / 2 - textWidth([].concat(next.el.lyric)[v].replace(/-$/, ''), LYRIC) / 2 : this.x1 - 8;
-        const from = cx + w / 2;
-        if (hyphen) {
-          const n = Math.max(1, Math.floor((end - from) / 130));
-          for (let k = 0; k < n; k += 1) { const hx = from + ((end - from) * (k + 0.5)) / n; if (end - from > 8) s.out.push(line(hx - 4, y - 10, hx + 4, y - 10, 2.6)); }
-        } else {
-          // A held syllable: rule to the last note before the next one.
-          const held = this.staffEntries(s).filter((o) => o.voice === e.voice && o.at > e.at + EPS && (!next || o.at < next.at - EPS));
-          const until = held.findIndex((o) => o.rest);
-          const lastHeld = held[(until === -1 ? held.length : until) - 1];
-          if (lastHeld && lastHeld.x + HEAD_W > from + 14) s.out.push(line(from + 4, y, lastHeld.x + HEAD_W, y, 1.8));
+    const here = (e) => e.sys === this;
+    const rows = s.staff.syllables.filter((y) => here(y.e) || y.held.some(here));
+    if (!rows.length) return;
+    const size = this.model.lyricSize;
+    const barline = this.x1 - this.bars[this.bars.length - 1].size.barlineW / this.k;
+    const base = Math.max(88, s.sky.bottomIn(this.x0, this.endX)) + size * 0.8;
+    for (let v = 0; v <= Math.max(...rows.map((y) => y.verse)); v += 1) {
+      const y = base + v * size * 1.1;
+      const row = rows.filter((a) => a.verse === v);
+      row.forEach((syllable, i) => {
+        const { e, text, hyphen } = syllable;
+        const next = row[i + 1] && row[i + 1].e.x + row[i + 1].x;
+        const x = e.x + syllable.x;
+        const to = x + syllable.w;
+        if (here(e)) {
+          const [at, anchor] = syllable.held.length ? [x, 'start'] : [x + syllable.w / 2, 'middle'];
+          s.out.push(`<text class="lyric" x="${r1(at)}" y="${r1(y)}" font-size="${r1(size)}" text-anchor="${anchor}">${esc(text)}</text>`);
         }
+        if (hyphen) this.drawHyphens(s, to, next === undefined ? barline : next, y - size * 0.23);
+        else if (syllable.held.length) this.drawExtender(s, syllable, to, next === undefined ? barline : next, y);
       });
-      s.sky.add(this.x0, this.x1, y - LYRIC * 0.7, y + 9, LABEL);
+      s.sky.add(this.x0, this.x1, y - size * 0.7, y + size * 0.22, LABEL);
     }
+  }
+
+  drawHyphens(s, from, to, y) {
+    const half = this.model.lyricSize * 0.12;
+    if (to - from < 3 * half) return;
+    const n = Math.max(1, Math.floor((to - from) / 130));
+    for (let k = 0; k < n; k += 1) {
+      const x = from + ((to - from) * (k + 0.5)) / n;
+      s.out.push(line(x - half, y, x + half, y, half / 2));
+    }
+  }
+
+  /** The line after a held syllable, or what this system has of it. `from` is the end of the word, `limit` where the next one or the barline stands. */
+  drawExtender(s, { e, held }, from, limit, y) {
+    const mine = held.filter((o) => o.sys === this);
+    const last = mine[mine.length - 1];
+    const starts = e.sys === this;
+    const goesOn = held[held.length - 1].at > this.end - EPS;
+    const x0 = starts ? from + EXTENDER.gap : mine[0].x - EXTENDER.lead;
+    const x1 = Math.min(limit - EXTENDER.clear, goesOn ? Infinity : last.x + Math.max(HEAD_W * last.scale, ...last.heads.map((h) => h.dx + h.w)));
+    if (x1 - x0 < (starts && !goesOn ? EXTENDER.least : 1)) return;
+    s.out.push(line(x0, y - EXTENDER.rise, x1, y - EXTENDER.rise, Math.max(EXTENDER.weight, this.pen.staff), ' class="extender"'));
   }
 
   drawEndings(s) {

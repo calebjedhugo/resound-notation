@@ -659,6 +659,13 @@ function readLineWidths(defaults) {
   return widths;
 }
 
+/** Type size of the lyrics, in staff spaces. */
+function readLyricSize(defaults) {
+  const font = defaults && child(defaults, 'lyric-font');
+  const points = font ? num(font.attrs['font-size'], 0) : 0;
+  return Math.round((points / pointsPerSpace) * 100) / 100;
+}
+
 /**
  * Where a file that numbers every bar wants the numbers: above or below the system.
  * Each part says so for itself in its first bar, and how the whole system has them.
@@ -852,6 +859,7 @@ export function importMusicXml(xml) {
   const subtitle = misc && childrenOf(misc, 'miscellaneous-field').find((f) => f.attrs.name === 'subtitle');
   const title = (work && childText(work, 'work-title')) || childText(root, 'movement-title');
   const lineWidths = readLineWidths(defaults);
+  const lyricSize = readLyricSize(defaults);
   const measureNumbers = readMeasureNumbers(childrenOf(root, 'part'));
   const song = {
     ...(title ? { title } : {}),
@@ -861,6 +869,7 @@ export function importMusicXml(xml) {
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
     ...(largeTime ? { timeDisplay: 'large' } : {}),
     ...(Object.keys(lineWidths).length ? { lineWidths } : {}),
+    ...(lyricSize ? { lyricSize } : {}),
     ...(measureNumbers ? { measureNumbers } : {}),
     measures,
     voices,

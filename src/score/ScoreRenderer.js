@@ -4,6 +4,7 @@
  * returns SVG text; `render()` puts it in a container and follows its width.
  */
 import { buildModel } from './model.js';
+import { layoutLyrics } from './lyrics.js';
 import {
   measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
@@ -57,6 +58,7 @@ export class ScoreRenderer {
     this.song = song;
     this.model = buildModel(song);
     if (this.options.multiMeasureRests) gatherRests(this.model);
+    layoutLyrics(this.model);
     this.pairGlisses();
     this.needed = undefined;
     this.common = commonValue(this.model);

@@ -308,17 +308,8 @@ function layoutStack(entries) {
       right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? 7 + e.dots * 11 : 0));
     }
   }
-  let textL = 0;
-  let textR = 0;
-  for (const e of entries) {
-    if (e.el.lyric === undefined) continue; // eslint-disable-line no-continue
-    for (const t of [].concat(e.el.lyric)) {
-      if (!t) continue; // eslint-disable-line no-continue
-      const w = textWidth(t, 34);
-      textL = Math.min(textL, HEAD_W / 2 - w / 2);
-      textR = Math.max(textR, HEAD_W / 2 + w / 2 + 9);
-    }
-  }
+  const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
+  const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
     left, right, textL, textR, headLeft, markR, ledgerL, graced, fermata,
   };
