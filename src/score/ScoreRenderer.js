@@ -27,6 +27,8 @@ export class ScoreRenderer {
    *   print only the staves that play
    * @param {number} [options.minScale=0.75] - how far one too-wide bar may shrink the
    *   whole score; past that only its own line shrinks
+   * @param {number[]} [options.lineBreaks] - start a line at exactly these bars
+   *   (0-based) instead of reflowing; a line that does not fit is shrunk
    * @param {boolean} [options.measureNumbers=true]
    * @param {boolean} [options.title=true] - print title and composer
    */
@@ -244,7 +246,7 @@ export class ScoreRenderer {
     const width = Math.max(300, units);
     this.used = new Set();
     const usable = width - 4;
-    const systems = breakSystems(this.sizes, (i) => usable - this.preludeWidth(i) - this.nameWidth(i === 0));
+    const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i) => usable - this.preludeWidth(i) - this.nameWidth(i === 0));
     let y = 0;
     const right = width;
     const parts = [];
@@ -263,6 +265,12 @@ export class ScoreRenderer {
     return {
       k, width: right * k, height: height * k, viewBox: `0 0 ${Math.ceil(right)} ${height}`, body: `<defs>${defs}</defs>${parts.join('')}`, systems: placed,
     };
+  }
+
+  fixedSystems() {
+    const n = this.sizes.length;
+    const starts = [...new Set([0, ...this.options.lineBreaks])].filter((b) => b >= 0 && b < n).sort((a, b) => a - b);
+    return starts.map((b, i) => [b, (starts[i + 1] ?? n) - 1]);
   }
 
   drawTitle(parts, width) {

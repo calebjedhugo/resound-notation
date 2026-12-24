@@ -26,6 +26,14 @@ describe('ScoreRenderer reflow', () => {
     expect(l.body).not.toMatch(/NaN|undefined|Infinity/);
   });
 
+  test('lineBreaks fixes where lines start, at any width', () => {
+    for (const width of [400, 1200]) {
+      const l = new ScoreRenderer({ lineBreaks: [5, 25] }).setSong(long).layout(width);
+      expect(l.systems.map((s) => s.firstBar)).toEqual([0, 5, 25]);
+      expect(l.width).toBeLessThanOrEqual(width + 1);
+    }
+  });
+
   test('narrower windows take more systems', () => {
     const r = new ScoreRenderer().setSong(long);
     expect(r.layout(400).systems.length).toBeGreaterThan(r.layout(1200).systems.length);

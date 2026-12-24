@@ -62,7 +62,7 @@ score.render(song); // follows the container's width from here on
 score.destroy();
 ```
 
-`report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`. `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
+`report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`, `lineBreaks` (fixed line starts). `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
 
 Use `NotationRenderer` for interactive snippets, polymetric voices and hymns; `ScoreRenderer` for anything with several instruments, or with mid-piece clef and key changes.
 
