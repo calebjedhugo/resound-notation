@@ -1,0 +1,100 @@
+/** Glyph and text measurements, in px at 20 px to a staff space. */
+import {
+  NOTEHEAD_BLACK_GLYPH, NOTEHEAD_HALF_GLYPH, NOTEHEAD_WHOLE_GLYPH, NOTEHEAD_X_BLACK_GLYPH,
+  AUGMENTATION_DOT_GLYPH, ARTICULATION_GLYPHS, ACCIDENTAL_GLYPHS, DYNAMIC_LETTERS, TUPLET_DIGITS,
+  CLEF_GLYPHS, REST_GLYPHS, TIME_SIG_DIGITS, FLAG_GLYPHS, BRACE_GLYPH, BRACKET_TOP_GLYPH,
+  BRACKET_BOTTOM_GLYPH, OTTAVA_GLYPHS,
+} from '../assets/glyphs.js';
+import { SCORE_GLYPHS } from '../assets/scoreGlyphs.js';
+
+export const SP = 20;
+export const FU = 0.08; // px per font unit
+
+const prefixed = (prefix, table) => Object.fromEntries(Object.entries(table).map(([k, v]) => [prefix + k, v]));
+
+export const GLYPHS = {
+  noteheadBlack: NOTEHEAD_BLACK_GLYPH,
+  noteheadHalf: NOTEHEAD_HALF_GLYPH,
+  noteheadWhole: NOTEHEAD_WHOLE_GLYPH,
+  noteheadX: NOTEHEAD_X_BLACK_GLYPH,
+  dot: AUGMENTATION_DOT_GLYPH,
+  brace: BRACE_GLYPH,
+  bracketTop: BRACKET_TOP_GLYPH,
+  bracketBottom: BRACKET_BOTTOM_GLYPH,
+  ...ARTICULATION_GLYPHS,
+  ...ACCIDENTAL_GLYPHS,
+  ...CLEF_GLYPHS,
+  ...FLAG_GLYPHS,
+  ...prefixed('rest-', REST_GLYPHS),
+  ...prefixed('dyn-', DYNAMIC_LETTERS),
+  ...prefixed('tuplet-', TUPLET_DIGITS),
+  ...prefixed('time-', TIME_SIG_DIGITS),
+  ...prefixed('', OTTAVA_GLYPHS),
+  ...SCORE_GLYPHS,
+};
+
+/** Ink box of a glyph drawn at the origin, in px, y down. */
+export function box(name) {
+  const g = GLYPHS[name];
+  if (!g) throw new Error(`No glyph "${name}".`);
+  const b = g.bbox;
+  return {
+    x0: b.xMin * FU, x1: b.xMax * FU, y0: -b.yMax * FU, y1: -b.yMin * FU,
+  };
+}
+export const width = (name) => { const b = box(name); return b.x1 - b.x0; };
+
+// Times advance widths, in em. The renderer sets its text in a Times-like
+// face, and a DOM-free layout has to know text widths up front.
+const EM = {};
+const set = (chars, w) => { for (const c of chars) EM[c] = w; };
+set('bdghknopquvxy0123456789$', 0.5); set('acez', 0.444); set('fr-()[]', 0.333); set('ijlt/\\', 0.278);
+set('s?', 0.4); set('m', 0.778); set('w', 0.722); set('ADGHKNOQUVXY', 0.722); set('BCR', 0.667);
+set('ELTZ', 0.611); set('FPS', 0.556); set('I', 0.333); set('J', 0.389); set('M', 0.889); set('W', 0.944);
+set(' .,', 0.25); set(':;!', 0.29); set("'’‘", 0.25); set('"“”', 0.42); set('=+<>', 0.564); set('–', 0.5); set('—', 1);
+
+export function textWidth(text, size, style = {}) {
+  let w = 0;
+  for (const c of text) w += EM[c] !== undefined ? EM[c] : 0.5;
+  return w * size * (style.bold ? 1.06 : 1);
+}
+
+/** Heights a staff's ink reaches, sampled every half space along the system. */
+export class Skyline {
+  constructor(x0, x1) {
+    this.x0 = x0;
+    this.step = 10;
+    const n = Math.max(1, Math.ceil((x1 - x0) / this.step) + 1);
+    this.top = new Float64Array(n).fill(Infinity);
+    this.bottom = new Float64Array(n).fill(-Infinity);
+  }
+
+  range(a, b) {
+    const n = this.top.length;
+    const lo = Math.min(n - 1, Math.max(0, Math.floor((Math.min(a, b) - this.x0) / this.step)));
+    const hi = Math.min(n - 1, Math.max(0, Math.floor((Math.max(a, b) - this.x0) / this.step)));
+    return [lo, hi];
+  }
+
+  add(x0, x1, y0, y1) {
+    const [lo, hi] = this.range(x0, x1);
+    for (let i = lo; i <= hi; i += 1) {
+      if (y0 < this.top[i]) this.top[i] = y0;
+      if (y1 > this.bottom[i]) this.bottom[i] = y1;
+    }
+  }
+
+  topIn(x0, x1) {
+    const [lo, hi] = this.range(x0, x1);
+    let v = Infinity;
+    for (let i = lo; i <= hi; i += 1) if (this.top[i] < v) v = this.top[i];
+    return v;
+  }
+
+  bottomIn(x0, x1) {
+    const [lo, hi] = this.range(x0, x1);
+    let v = -Infinity;
+    for (let i = lo; i <= hi; i += 1) if (this.bottom[i] > v) v = this.bottom[i];
+    return v;
+  }
+}

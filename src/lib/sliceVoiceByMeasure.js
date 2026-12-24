@@ -6,7 +6,6 @@
  * long is this element" and "is this element a marker".
  */
 import { fractionToBeats, dotFactor } from './durationSymbols.js';
-import { getTupletNoteDuration } from './tuplets.js';
 
 /**
  * Sounding duration (beats) of one voice element: chords take the first
@@ -14,27 +13,28 @@ import { getTupletNoteDuration } from './tuplets.js';
  * Exported for the measure-grid helpers (lib/measureGrid.js).
  */
 export function elementBeats(element) {
+  return scaledBeats(element, 1);
+}
+
+/**
+ * `scale` is the product of the enclosing tuplets' normal/actual. A `beats`
+ * override is a true duration, so it is never scaled.
+ */
+function scaledBeats(element, scale) {
   if (!element) return 0;
   if (Array.isArray(element)) {
     const first = element.find((n) => n && n.length);
-    if (!first) return 0;
-    return fractionToBeats(first.length) * dotFactor(first.dotted);
+    return first ? scaledBeats(first, scale) : 0;
   }
+  if (element.beats !== undefined) return element.beats;
   if (element.tuplet && Array.isArray(element.notes)) {
     const [actual, normal] = element.tuplet;
     let total = 0;
-    for (const inner of element.notes) {
-      if (Array.isArray(inner)) {
-        const first = inner.find((n) => n && n.length);
-        if (first) total += getTupletNoteDuration(first.length, first.dotted, [actual, normal]);
-      } else if (inner && inner.length) {
-        total += getTupletNoteDuration(inner.length, inner.dotted, [actual, normal]);
-      }
-    }
+    for (const inner of element.notes) total += scaledBeats(inner, scale * (normal / actual));
     return total;
   }
   if (element.length && !isMarker(element)) {
-    return fractionToBeats(element.length) * dotFactor(element.dotted);
+    return fractionToBeats(element.length) * dotFactor(element.dotted) * scale;
   }
   return 0;
 }
@@ -62,6 +62,14 @@ export const MARKER_KEYS = Object.freeze([
   'rehearsal',
   'dynamic',
   'hairpin',
+  // Score extensions (SPEC-score-format.md)
+  'clef',
+  'keySignature',
+  'text',
+  'ottava',
+  'line',
+  'pedal',
+  'staffLines',
 ]);
 
 /**

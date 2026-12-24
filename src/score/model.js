@@ -1,0 +1,448 @@
+/**
+ * Song format -> score model: staves x bars, every entry with its bar, its
+ * beat inside the bar, its true duration, and its noteheads as staff
+ * positions. Pure data; layout and drawing read only this.
+ *
+ * Staff positions count half spaces up from the middle line, so 0 is the
+ * middle line and 4 the top line.
+ */
+import { fractionToBeats, dotFactor, dotCount } from '../lib/durationSymbols.js';
+import { isMarker } from '../lib/sliceVoiceByMeasure.js';
+import { getKeySignature } from '../lib/keySignatures.js';
+import { inferClef } from '../lib/clefInference.js';
+import { computeBeamGroups } from '../lib/beaming.js';
+
+const EPS = 1e-4;
+const STEPS = {
+  C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6,
+};
+// Diatonic index (octave * 7 + step) of each clef's middle line.
+const CLEF_MIDDLE = {
+  treble: 34, french: 36, soprano: 32, mezzo: 30, alto: 28, tenor: 26, baritone: 24, bass: 22, percussion: 34,
+};
+const OCTAVE_SUFFIX = {
+  '8va': 7, '8vb': -7, '15ma': 14, '15mb': -14,
+};
+const PITCH = /^([A-G])(##|bb|#|b)?\/?(-?\d+)$/;
+
+export function clefParts(clef) {
+  const [base, suffix] = (clef || 'treble').split('-');
+  if (CLEF_MIDDLE[base] === undefined) throw new Error(`Unknown clef "${clef}".`);
+  return { base, suffix, middle: CLEF_MIDDLE[base] + (OCTAVE_SUFFIX[suffix] || 0) };
+}
+
+export function parsePitchName(name) {
+  const m = PITCH.exec(name);
+  if (!m) throw new Error(`Invalid pitch "${name}".`);
+  return {
+    step: m[1], alter: m[2] || '', octave: Number(m[3]), index: Number(m[3]) * 7 + STEPS[m[1]],
+  };
+}
+
+const asList = (v) => (v === undefined || v === null ? [] : [].concat(v));
+
+/** Written shape of a length string: head kind, flags, whether it has a stem. */
+export function valueOf(length) {
+  const whole = fractionToBeats(length) / 4;
+  if (whole >= 2) return { head: whole >= 4 ? 'long' : 'breve', flags: 0, stem: false, whole };
+  if (whole >= 1) return { head: 'whole', flags: 0, stem: false, whole };
+  if (whole >= 0.5) return { head: 'half', flags: 0, stem: true, whole };
+  return {
+    head: 'black', flags: Math.max(0, Math.round(-Math.log2(whole)) - 2), stem: true, whole,
+  };
+}
+
+/** The bar grid: `song.measures` when given, else derived from the voices. */
+function buildBars(song, voices) {
+  if (song.measures) {
+    let at = 0;
+    return song.measures.map((m, i) => {
+      const bar = { ...m, index: i, start: at };
+      at += m.beats;
+      return bar;
+    });
+  }
+  const lead = voices.find((v) => v.timeSignature) || voices[0];
+  const total = Math.max(0, ...voices.map((v) => v.total));
+  const changes = lead ? lead.markers.filter((m) => m.el.timeSignature) : [];
+  const barlines = lead ? lead.markers.filter((m) => m.el.barline) : [];
+  const endings = lead ? lead.markers.filter((m) => m.el.ending) : [];
+  const bars = [];
+  let time = lead ? lead.timeSignature : null;
+  let at = 0;
+  let isNew = Boolean(time);
+  while (at < total - EPS || bars.length === 0) {
+    const change = changes.find((c) => Math.abs(c.at - at) < EPS && c.at > EPS); // eslint-disable-line no-loop-func
+    if (change) { time = change.el.timeSignature; isNew = true; }
+    let beats = time ? time[0] * (4 / time[1]) : total - at;
+    if (bars.length === 0 && song.pickupBeats) beats = song.pickupBeats;
+    if (!time) {
+      const next = barlines.find((b) => b.at > at + EPS); // eslint-disable-line no-loop-func
+      if (next) beats = next.at - at;
+    }
+    if (!(beats > EPS)) beats = 4;
+    const bar = {
+      index: bars.length, start: at, beats, ...(isNew ? { time } : {}), ...(bars.length === 0 && song.pickupBeats ? { implicit: true } : {}),
+    };
+    isNew = false;
+    bars.push(bar);
+    at += beats;
+  }
+  for (const b of barlines) {
+    const starts = bars.find((x) => Math.abs(x.start - b.at) < EPS);
+    const ends = bars.find((x) => Math.abs(x.start + x.beats - b.at) < EPS);
+    const kind = b.el.barline;
+    if ((kind === 'repeat-start' || kind === 'repeat-both') && starts) starts.repeatStart = true;
+    if ((kind === 'repeat-end' || kind === 'repeat-both') && ends) ends.repeatEnd = true;
+    if (!kind.startsWith('repeat') && ends) ends.barline = kind;
+  }
+  for (const e of endings) {
+    const { number, type } = e.el.ending;
+    const bar = type === 'start' ? bars.find((x) => Math.abs(x.start - e.at) < EPS)
+      : bars.find((x) => Math.abs(x.start + x.beats - e.at) < EPS);
+    if (bar) (bar.endings = bar.endings || []).push({ number: String(number), type });
+  }
+  if (bars.length && !bars[bars.length - 1].barline && !bars[bars.length - 1].repeatEnd) bars[bars.length - 1].barline = song.voices ? 'final' : 'single';
+  return bars;
+}
+
+/** Flatten one voice to timed events, unwrapping tuplets but keeping them. */
+function walkVoice(voice) {
+  const events = [];
+  const markers = [];
+  const tuplets = [];
+  let at = 0;
+  const visit = (list, scale, parents) => {
+    for (const el of list) {
+      if (!el) continue; // eslint-disable-line no-continue
+      if (!Array.isArray(el) && el.tuplet) {
+        const [a, n] = el.tuplet;
+        const group = { el, entries: [], depth: parents.length, parent: parents[parents.length - 1] };
+        tuplets.push(group);
+        visit(el.notes, scale * (n / a), [...parents, group]);
+      } else if (!Array.isArray(el) && isMarker(el)) {
+        markers.push({ el, at: at + (el.offset || 0), order: events.length });
+      } else {
+        const notes = Array.isArray(el) ? el.filter(Boolean) : [el];
+        const lead = notes.find((x) => x.length);
+        if (!lead) continue; // eslint-disable-line no-continue
+        const dur = lead.beats !== undefined ? lead.beats
+          : fractionToBeats(lead.length) * dotFactor(lead.dotted) * scale;
+        const ev = {
+          el, notes, lead, at, dur, tuplets: parents,
+        };
+        parents.forEach((p) => p.entries.push(ev));
+        events.push(ev);
+        at += dur;
+      }
+    }
+  };
+  visit(voice.notes || [], 1, []);
+  return { events, markers, tuplets, total: at };
+}
+
+function normalize(song) {
+  if (Array.isArray(song)) return { voices: [{ id: '0', notes: song }] };
+  if (!song.voices) {
+    const { notes, ...rest } = song;
+    return { ...rest, voices: [{ id: '0', notes }] };
+  }
+  return song;
+}
+
+/** Stem direction for heads at these staff positions, by the farthest one. */
+export function stemDownFor(positions) {
+  const hi = Math.max(...positions);
+  const lo = Math.min(...positions);
+  return hi + lo >= 0;
+}
+
+/**
+ * @param {Array|Object} input - a song in the shared format (any level)
+ * @returns {Object} the score model
+ */
+export function buildModel(input) {
+  const song = normalize(input);
+  const staves = [];
+  const byKey = new Map();
+  const voices = song.voices.map((v, vi) => {
+    const id = v.id !== undefined ? v.id : String(vi);
+    const key = v.staff !== undefined && v.staff !== null ? `s:${v.staff}` : `v:${vi}`;
+    let staff = byKey.get(key);
+    if (!staff) {
+      staff = {
+        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, bars: [],
+      };
+      byKey.set(key, staff);
+      staves.push(staff);
+    }
+    if (!staff.name && v.name) staff.name = v.name;
+    if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
+    const voice = {
+      id, staff, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
+    };
+    staff.voices.push(voice);
+    return voice;
+  });
+  for (const s of staves) if (!s.clef) s.clef = inferClef(s.voices[0].notes);
+
+  const bars = buildBars(song, voices);
+  const barAt = (at) => {
+    let lo = 0;
+    let hi = bars.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1; // eslint-disable-line no-bitwise
+      if (bars[mid].start <= at + EPS) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  for (const staff of staves) {
+    staff.bars = bars.map((bar) => ({
+      bar, staff, entries: [], markers: [], clefChanges: [],
+    }));
+  }
+
+  // Markers first: clefs, keys and octave lines decide staff positions.
+  for (const staff of staves) {
+    const clefs = [];
+    const keys = [];
+    const ottavas = [];
+    for (const voice of staff.voices) {
+      let openOttava = null;
+      for (const m of voice.markers) {
+        const { el } = m;
+        // A mark at the very end of the piece, or of a bar, stays in it.
+        let bi = barAt(m.at);
+        const closes = el.atEnd || el.stop || el.ottava === 'stop' || el.line === 'stop' || el.barline;
+        if (closes && bi > 0 && Math.abs(bars[bi].start - m.at) < EPS) bi -= 1;
+        const rec = {
+          el, beat: Math.min(m.at - bars[bi].start, bars[bi].beats), at: m.at, bar: bi, staff, voice,
+        };
+        if (el.clef) clefs.push({ at: m.at, clef: el.clef });
+        else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature });
+        else if (el.staffLines !== undefined) (staff.lineChanges = staff.lineChanges || []).push({ at: m.at, lines: el.staffLines });
+        else if (el.ottava) {
+          if (el.ottava === 'stop') { if (openOttava) { openOttava.end = m.at; openOttava = null; } }
+          else { openOttava = { type: el.ottava, start: m.at, end: Infinity, rec }; ottavas.push(openOttava); }
+          staff.bars[bi].markers.push(rec);
+        } else if (!el.timeSignature && !el.barline && !el.ending) staff.bars[bi].markers.push(rec);
+      }
+    }
+    const lookup = (list, field, first) => {
+      list.sort((a, b) => a.at - b.at);
+      return (at) => {
+        let v = first;
+        for (const c of list) { if (c.at <= at + EPS) v = c[field]; else break; }
+        return v;
+      };
+    };
+    staff.clefAt = lookup(clefs, 'clef', staff.clef);
+    staff.keyAt = lookup(keys, 'key', staff.keySignature);
+    staff.ottavas = ottavas;
+    staff.ottavaAt = (at) => {
+      const o = ottavas.find((x) => x.start <= at + EPS && at < x.end - EPS);
+      return o ? OCTAVE_SUFFIX[o.type] || 0 : 0;
+    };
+    let prevClef = staff.clef;
+    let prevKey = staff.keySignature;
+    staff.bars.forEach((sb, i) => {
+      sb.clef = staff.clefAt(bars[i].start);
+      sb.key = staff.keyAt(bars[i].start);
+      if (sb.clef !== prevClef) sb.clefBefore = sb.clef;
+      if (sb.key !== prevKey) { sb.keyChange = { from: prevKey, to: sb.key }; bars[i].hasKeyChange = true; }
+      const end = bars[i].start + bars[i].beats;
+      for (const c of clefs) if (c.at > bars[i].start + EPS && c.at < end - EPS) sb.clefChanges.push({ beat: c.at - bars[i].start, clef: c.clef });
+      prevClef = staff.clefAt(end - 2 * EPS);
+      prevKey = sb.key;
+    });
+  }
+
+  // Entries.
+  for (const staff of staves) {
+    for (const voice of staff.voices) {
+      for (const ev of voice.events) {
+        const bi = barAt(ev.at);
+        const { lead } = ev;
+        const pitched = ev.notes.filter((n) => n.pitch || n.unpitched || n.position !== undefined);
+        const hidden = ev.notes.every((n) => n.hidden);
+        const entry = {
+          id: `${staff.index}.${voice.slot}.${ev.at.toFixed(4)}`,
+          ev, el: lead, staff, voice, bar: bi, beat: ev.at - bars[bi].start, at: ev.at, dur: ev.dur,
+          rest: pitched.length === 0, hidden, fullMeasure: Boolean(lead.fullMeasure), value: lead.fullMeasure ? valueOf('1/1') : valueOf(lead.length),
+          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: asList(lead.articulation), ornaments: asList(lead.ornament),
+        };
+        ev.entry = entry;
+        entry.notes = pitched.map((n) => {
+          const target = n.staffShift && staves[staff.index + n.staffShift] ? staves[staff.index + n.staffShift] : staff;
+          const note = { src: n, staff: target, head: n.notehead, tie: n.tie, hidden: Boolean(n.hidden) };
+          if (n.position !== undefined) note.pos = n.position - 5;
+          else {
+            const p = parsePitchName(n.pitch || n.unpitched);
+            const { middle } = clefParts(target.clefAt(ev.at));
+            note.pos = p.index - middle - (n.pitch ? target.ottavaAt(ev.at) : 0);
+            if (n.pitch) Object.assign(note, { step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch });
+          }
+          return note;
+        }).sort((a, b) => (b.staff.index - a.staff.index) || (a.pos - b.pos));
+        entry.crossStaff = entry.notes.some((n) => n.staff !== staff);
+        entry.graces = [...asList(lead.grace).map((g) => ({ g })), ...asList(lead.graceAfter).map((g) => ({ g, after: true }))].map(({ g, after }) => ({
+          type: g.type || 'appoggiatura',
+          after,
+          value: valueOf(g.length || '1/8'),
+          src: g,
+          notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
+            const p = parsePitchName(n.pitch || n.unpitched);
+            return {
+              src: n, staff, pos: p.index - clefParts(staff.clefAt(ev.at)).middle - staff.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+            };
+          }).sort((a, b) => a.pos - b.pos),
+        }));
+        if (lead.restAt) entry.restPos = parsePitchName(lead.restAt).index - clefParts(staff.clefAt(ev.at)).middle;
+        staff.bars[bi].entries.push(entry);
+      }
+    }
+  }
+
+  // Voices visible together in a bar push stems apart; alone, stems are free.
+  for (const staff of staves) {
+    for (const sb of staff.bars) {
+      const active = [...new Set(sb.entries.filter((e) => !e.hidden).map((e) => e.voice.slot))].sort();
+      sb.polyphonic = active.length > 1;
+      const sounding = new Set(sb.entries.filter((e) => !e.hidden && !e.rest).map((e) => e.voice.slot));
+      for (const e of sb.entries) {
+        if (sb.polyphonic) e.forced = active.indexOf(e.voice.slot) % 2 === 0 ? 'up' : 'down';
+        e.alone = sounding.size <= 1;
+        e.rank = active.indexOf(e.voice.slot);
+      }
+      sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden)) && sb.markers.length === 0;
+    }
+  }
+
+  for (const voice of voices) beamVoice(voice, bars);
+  for (const staff of staves) resolveAccidentals(staff);
+  assignStems(voices);
+  followCrossedNotes(staves);
+
+  return {
+    song, staves, voices, bars, groups: song.staffGroups || [],
+  };
+}
+
+/** Beam groups: the song's own `beam` marks, or the meter's default. */
+function beamVoice(voice, bars) {
+  const entries = voice.events.map((e) => e.entry);
+  voice.beams = [];
+  const add = (list) => {
+    if (list.length < 2) return;
+    const beam = { entries: list, voice };
+    list.forEach((e) => { e.beam = beam; });
+    voice.beams.push(beam);
+  };
+  if (entries.some((e) => e.el.beam)) {
+    let open = null;
+    for (const e of entries) {
+      const b = e.el.beam;
+      if (b === 'start') { if (open) add(open); open = [e]; }
+      else if (open && (b === 'continue' || b === 'end')) {
+        open.push(e);
+        if (b === 'end') { add(open); open = null; }
+      } else if (open && !e.rest) { add(open); open = null; }
+    }
+    if (open) add(open);
+    return;
+  }
+  let time = voice.timeSignature;
+  bars.forEach((bar, bi) => {
+    if (bar.time) time = bar.time;
+    if (!time) return;
+    const inBar = entries.filter((e) => e.bar === bi);
+    const plain = inBar.filter((e) => !e.tuplets.length);
+    const groups = computeBeamGroups(plain.map((e) => (e.value.stem ? e.ev.el : { ...e.ev.lead, length: '1/1' })), time, {});
+    if (plain.length === inBar.length) groups.forEach((g) => add(g.map((i) => plain[i])));
+    // Tuplets beam within themselves.
+    for (const t of new Set(inBar.flatMap((e) => e.tuplets.filter((x) => x.depth === e.tuplets.length - 1)))) {
+      let run = [];
+      for (const ev of t.entries) {
+        if (ev.entry.value.flags > 0 && !ev.entry.rest) run.push(ev.entry); else { add(run); run = []; }
+      }
+      add(run);
+    }
+  });
+}
+
+/** Which notes print an accidental: a change from what is in force in the bar. */
+function resolveAccidentals(staff) {
+  const NAMES = {
+    '': 'natural', '#': 'sharp', b: 'flat', '##': 'doubleSharp', bb: 'doubleFlat',
+  };
+  staff.bars.forEach((sb) => {
+    const key = getKeySignature(sb.key);
+    const inKey = (step) => (key.accidentals.includes(step) ? (key.type === 'sharp' ? '#' : 'b') : '');
+    const memory = new Map();
+    const seen = [];
+    for (const e of sb.entries) {
+      for (const g of e.graces) for (const n of g.notes) if (n.pitch) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
+      for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push([e.beat, e, n]);
+    }
+    seen.sort((a, b) => a[0] - b[0]);
+    for (const [, , n] of seen) {
+      const k = `${n.step}${n.octave}`;
+      const now = memory.has(k) ? memory.get(k) : inKey(n.step);
+      const tiedIn = (n.tie === 'stop' || n.tie === 'continue');
+      const asked = n.src.accidental;
+      if ((n.alter !== now && !(tiedIn && !memory.has(k))) || asked) {
+        n.accidental = NAMES[n.alter];
+        n.accidentalParens = asked === 'parenthesized';
+        memory.set(k, n.alter);
+      }
+    }
+  });
+}
+
+/** A dynamic below a note that sits on the next staff down belongs under that staff. */
+function followCrossedNotes(staves) {
+  for (const staff of staves) {
+    for (const sb of staff.bars) {
+      sb.markers = sb.markers.filter((m) => {
+        if (m.el.dynamic === undefined || m.el.placement === 'above') return true;
+        const e = sb.entries.find((x) => x.voice === m.voice && !x.hidden && Math.abs(x.at - m.at) < EPS);
+        if (!e || !e.notes.length || !e.notes.every((n) => n.staff.index > staff.index)) return true;
+        const target = e.notes[0].staff;
+        m.staff = target;
+        target.bars[m.bar].markers.push(m);
+        return false;
+      });
+    }
+  }
+}
+
+function assignStems(voices) {
+  for (const voice of voices) {
+    for (const { entry: e } of voice.events) {
+      if (e.rest || !e.value.stem || e.el.stem === 'none') continue; // eslint-disable-line no-continue
+      if (e.beam) continue; // eslint-disable-line no-continue
+      e.stemDown = e.el.stem === 'up' || e.el.stem === 'down' ? e.el.stem === 'down'
+        : e.forced && !e.alone ? e.forced === 'down' : stemDownFor(e.notes.map((n) => n.pos));
+    }
+    for (const b of voice.beams) {
+      const notes = b.entries.filter((e) => !e.rest);
+      const first = notes[0];
+      if (!first) continue; // eslint-disable-line no-continue
+      b.cross = notes.some((e) => e.crossStaff) && new Set(notes.flatMap((e) => e.notes.map((n) => n.staff.index))).size > 1;
+      const asked = notes.find((e) => e.el.stem === 'up' || e.el.stem === 'down');
+      const down = asked ? asked.el.stem === 'down'
+        : notes.some((e) => e.forced && !e.alone) ? first.forced === 'down'
+          : stemDownFor(notes.flatMap((e) => e.notes.map((n) => n.pos)));
+      b.stemDown = down;
+      notes.forEach((e) => {
+        // A beam between staves: upper-staff notes hang down, lower ones reach up.
+        e.stemDown = b.cross ? e.notes[0].staff.index === Math.min(...notes.map((x) => x.notes[0].staff.index)) : down;
+      });
+    }
+    // Stemless notes still need a side for ties and articulations.
+    for (const { entry: e } of voice.events) {
+      if (e.stemDown === undefined && !e.rest) e.stemDown = e.forced && !e.alone ? e.forced === 'down' : stemDownFor(e.notes.map((n) => n.pos));
+    }
+  }
+}

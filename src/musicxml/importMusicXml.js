@@ -1,0 +1,735 @@
+/**
+ * MusicXML (score-partwise) -> the shared Resound song format.
+ *
+ * Page geometry (positions, page and system breaks, fonts) is dropped on
+ * purpose: the renderer owns layout. Anything MUSICAL the format cannot say
+ * is counted in `report.gaps`, never dropped silently.
+ */
+import { dotFactor, fractionToBeats } from '../lib/durationSymbols.js';
+import {
+  parseXml, child, childrenOf, childText,
+} from './xml.js';
+
+const LENGTHS = {
+  long: '4/1', breve: '2/1', whole: '1/1', half: '1/2', quarter: '1/4', eighth: '1/8',
+  '16th': '1/16', '32nd': '1/32', '64th': '1/64', '128th': '1/128',
+  '256th': '1/256', '512th': '1/512', '1024th': '1/1024', '2048th': '1/2048',
+};
+const ALTERS = { '-2': 'bb', '-1': 'b', 0: '', 1: '#', 2: '##' };
+const KEYS = ['Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'];
+const ARTICULATIONS = {
+  accent: 'accent', 'strong-accent': 'marcato', staccato: 'staccato', staccatissimo: 'staccatissimo',
+  tenuto: 'tenuto', 'detached-legato': 'portato', 'breath-mark': 'breath', caesura: 'caesura',
+  spiccato: 'staccatissimo', stress: 'stress', unstress: 'unstress',
+};
+const TECHNICAL = {
+  'up-bow': 'upBow', 'down-bow': 'downBow', 'snap-pizzicato': 'snapPizzicato',
+  harmonic: 'harmonic', 'open-string': 'open', stopped: 'stopped',
+};
+const ORNAMENTS = {
+  'trill-mark': 'trill', mordent: 'mordent', 'inverted-mordent': 'invertedMordent',
+  turn: 'turn', 'inverted-turn': 'invertedTurn',
+};
+const BAR_STYLES = {
+  'light-light': 'double', 'light-heavy': 'final', 'heavy-light': 'heavyLight',
+  'heavy-heavy': 'heavyHeavy', heavy: 'heavy', dashed: 'dashed', dotted: 'dotted',
+  none: 'none', short: 'short', tick: 'tick', regular: 'single',
+};
+// Page geometry, playback hints and bookkeeping: safe to skip without a gap.
+const NOTE_KNOWN = new Set([
+  'grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'voice',
+  'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'staff', 'beam',
+  'notations', 'lyric', 'play', 'footnote', 'level',
+]);
+const MEASURE_SKIPPED = new Set(['print', 'sound', 'bookmark', 'link', 'grouping']);
+const EPS = 1e-6;
+
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+const num = (v, d = 0) => (v === undefined || v === '' ? d : Number(v));
+
+/** Beats (quarter notes) as a length fraction of a whole note, e.g. 5 -> '5/4'. */
+export function beatsToLength(beats) {
+  const den = 26880; // 2^8 * 3 * 5 * 7, over a whole note: keeps tuplets exact
+  const n = Math.round((beats / 4) * den);
+  const g = gcd(n, den) || 1;
+  return `${n / g}/${den / g}`;
+}
+
+class Report {
+  constructor() { this.gaps = new Map(); }
+
+  add(feature, where) {
+    const g = this.gaps.get(feature);
+    if (g) g.count += 1;
+    else this.gaps.set(feature, { feature, count: 1, first: where });
+  }
+
+  toJSON() { return [...this.gaps.values()].sort((a, b) => b.count - a.count); }
+}
+
+function clefName(el) {
+  const sign = childText(el, 'sign');
+  const line = num(childText(el, 'line'), 0);
+  const oct = num(childText(el, 'clef-octave-change'), 0);
+  if (sign === 'percussion' || sign === 'none') return 'percussion';
+  const base = {
+    G2: 'treble', F4: 'bass', C3: 'alto', C4: 'tenor', C1: 'soprano', C2: 'mezzo', F3: 'baritone', G1: 'french',
+  }[`${sign}${line || { G: 2, F: 4, C: 3 }[sign]}`];
+  if (!base) return null;
+  const suffix = { '-1': '8vb', 1: '8va', '-2': '15mb', 2: '15ma' }[oct];
+  return oct && suffix ? `${base}-${suffix}` : base;
+}
+
+function pitchOf(el, report, where) {
+  const alter = num(childText(el, 'alter'), 0);
+  if (ALTERS[alter] === undefined) report.add(`microtone (alter ${alter})`, where);
+  return `${childText(el, 'step')}${ALTERS[alter] || ''}${childText(el, 'octave')}`;
+}
+
+function flag(obj, key, value) {
+  if (obj[key] === undefined) obj[key] = value;
+  else if (Array.isArray(obj[key])) obj[key].push(value);
+  else obj[key] = [obj[key], value];
+}
+
+/** Notations that belong to one note or to the whole chord. */
+function readNotations(noteEl, target, ctx, report, where) {
+  const events = [];
+  for (const notations of childrenOf(noteEl, 'notations')) {
+    if (notations.attrs['print-object'] === 'no') continue;
+    for (const n of notations.children) {
+      const { type, number = '1' } = n.attrs;
+      switch (n.name) {
+        case 'tied':
+          break; // read with <tie>, per chord member
+        case 'slur':
+          if (type === 'continue') break;
+          flag(target.entry, 'slurs', {
+            id: `s${number}`,
+            type,
+            ...(n.attrs.orientation || n.attrs.placement
+              ? { side: n.attrs.orientation === 'under' || n.attrs.placement === 'below' ? 'below' : 'above' } : {}),
+            ...(n.attrs['line-type'] === 'dashed' || n.attrs['line-type'] === 'dotted' ? { dashed: true } : {}),
+          });
+          break;
+        case 'tuplet': events.push(n); break;
+        case 'glissando':
+        case 'slide':
+          flag(target.note, 'gliss', {
+            id: `g${number}`, type, line: n.attrs['line-type'] === 'wavy' ? 'wavy' : 'straight', ...(n.text.trim() ? { text: n.text.trim() } : {}),
+          });
+          break;
+        case 'fermata':
+          flag(target.entry, 'articulation', 'fermata');
+          if (n.text.trim() && n.text.trim() !== 'normal') target.entry.fermata = n.text.trim();
+          break;
+        case 'arpeggiate': target.entry.arpeggio = n.attrs.direction || true; break;
+        case 'articulations':
+          for (const a of n.children) {
+            if (ARTICULATIONS[a.name]) flag(target.entry, 'articulation', ARTICULATIONS[a.name]);
+            else report.add(`articulation ${a.name}`, where);
+          }
+          break;
+        case 'technical':
+          for (const a of n.children) {
+            if (TECHNICAL[a.name]) flag(target.entry, 'articulation', TECHNICAL[a.name]);
+            else if (a.name === 'fingering' || a.name === 'string') flag(target.note, a.name, a.text.trim());
+            else report.add(`technical ${a.name}${a.text.trim() ? ` "${a.text.trim()}"` : ''}`, where);
+          }
+          break;
+        case 'ornaments':
+          for (const a of n.children) {
+            if (ORNAMENTS[a.name]) flag(target.entry, 'ornament', ORNAMENTS[a.name]);
+            else if (a.name === 'tremolo') {
+              const strokes = num(a.text.trim(), 3);
+              if (a.attrs.type === 'start' || a.attrs.type === 'stop') target.entry.tremolo = { strokes, type: a.attrs.type };
+              else target.entry.tremolo = strokes;
+            } else if (a.name === 'wavy-line') {
+              if (a.attrs.type !== 'continue') flag(target.entry, 'trillLine', a.attrs.type);
+            } else if (a.name === 'accidental-mark') target.entry.ornamentAccidental = a.text.trim();
+            else report.add(`ornament ${a.name}`, where);
+          }
+          break;
+        case 'dynamics':
+          for (const d of n.children) flag(target.entry, 'dynamics', d.name === 'other-dynamics' ? d.text.trim() : d.name);
+          break;
+        default: report.add(`notation ${n.name}`, where);
+      }
+    }
+  }
+  return events;
+}
+
+function readLyrics(noteEl, entry) {
+  const lyrics = [];
+  for (const l of childrenOf(noteEl, 'lyric')) {
+    const verse = Math.max(1, parseInt(l.attrs.number || '1', 10) || 1) - 1;
+    const text = childrenOf(l, 'text').map((t) => t.text).join('\u203f');
+    const syl = childText(l, 'syllabic');
+    if (text) lyrics[verse] = syl === 'begin' || syl === 'middle' ? `${text}-` : text;
+  }
+  if (lyrics.length) entry.lyric = lyrics.length === 1 ? lyrics[0] : Array.from(lyrics, (x) => x || null);
+}
+
+/** [actual, normal], with a rounded ratio such as 2048:1365 put back to 3:2. */
+function ratio(el) {
+  const a = num(childText(el, 'actual-notes'), 1);
+  const b = num(childText(el, 'normal-notes'), 1);
+  if (a < 100) return [a, b];
+  for (let n = 1; n <= 16; n += 1) {
+    const m = Math.round((a / b) * n);
+    if (Math.abs(m / n - a / b) < 2e-3) return [m, n];
+  }
+  return [a, b];
+}
+const sameRatio = (a, b) => a[0] * b[1] === b[0] * a[1];
+
+/**
+ * Nest a voice's timed entries into tuplet wrappers. `<tuplet>` start/stop
+ * tags give the groups; entries whose time-modification has no tags are
+ * grouped by run and marked `show: false`, which is how Finale hides one.
+ */
+function nestTuplets(items, report) {
+  const root = { notes: [], full: [1, 1] };
+  const stack = [root];
+  const topOf = () => stack[stack.length - 1];
+  const closeImplied = () => { if (topOf().implied) stack.pop(); };
+  const open = (own, full, extra, key) => {
+    const g = { tuplet: own, notes: [], ...extra };
+    topOf().notes.push(g);
+    stack.push({ notes: g.notes, full, key, implied: key === undefined });
+  };
+  for (const it of items) {
+    if (it.marker) { topOf().notes.push(it.element); continue; }
+    const starts = it.tuplets.filter((t) => t.attrs.type === 'start')
+      .sort((a, b) => num(a.attrs.number, 1) - num(b.attrs.number, 1));
+    let stops = it.tuplets.filter((t) => t.attrs.type === 'stop');
+    // A group that starts and stops on one note while the next note shares
+    // its ratio is an exporter slip: the later stop is the real one.
+    const next = items.slice(items.indexOf(it) + 1).find((x) => !x.marker);
+    if (starts.length && stops.length && next && next.ratio[0] !== next.ratio[1]
+      && sameRatio(next.ratio, it.ratio) && !next.tuplets.some((t) => t.attrs.type === 'start')) stops = [];
+    if (starts.length || (topOf().implied && !sameRatio(topOf().full, it.ratio))) closeImplied();
+    starts.forEach((t, k) => {
+      const outer = topOf().full;
+      const a = child(t, 'tuplet-actual');
+      const b = child(t, 'tuplet-normal');
+      let own;
+      if (k === starts.length - 1) {
+        // The innermost group takes whatever ratio the outer ones leave.
+        const x = it.ratio[0] * outer[1];
+        const y = it.ratio[1] * outer[0];
+        const g = stack.length === 1 && starts.length === 1 ? 1 : gcd(x, y);
+        own = [x / g, y / g];
+      } else if (a && b) own = [num(childText(a, 'tuplet-number'), 1), num(childText(b, 'tuplet-number'), 1)];
+      else { own = [1, 1]; report.add('nested tuplet without its own ratio', it.where); }
+      open(own, [outer[0] * own[0], outer[1] * own[1]], {
+        ...(t.attrs.bracket ? { bracket: t.attrs.bracket === 'yes' } : {}),
+        ...(t.attrs['show-number'] && t.attrs['show-number'] !== 'actual' ? { number: t.attrs['show-number'] } : {}),
+        ...(t.attrs.placement ? { side: t.attrs.placement } : {}),
+      }, t.attrs.number || '1');
+    });
+    if (!sameRatio(topOf().full, it.ratio) && !it.graceOnly) {
+      const outer = topOf().full;
+      const x = it.ratio[0] * outer[1];
+      const y = it.ratio[1] * outer[0];
+      const g = gcd(x, y);
+      if (x !== y) open([x / g, y / g], it.ratio, { show: false });
+    }
+    topOf().notes.push(it.element);
+    for (let s = 0; s < stops.length; s += 1) {
+      closeImplied();
+      if (stack.length > 1) stack.pop();
+      else report.add('tuplet stop without a start', it.where);
+    }
+  }
+  while (stack.length > 1) {
+    if (!topOf().implied) report.add('tuplet left open at a barline', items[items.length - 1].where);
+    stack.pop();
+  }
+  return root.notes;
+}
+
+function readDirection(el, report, where) {
+  const out = [];
+  const placement = el.attrs.placement;
+  const system = el.attrs.system === 'only-top' || el.attrs.system === 'also-top' || el.attrs.directive === 'yes';
+  const base = { ...(placement ? { placement } : {}), ...(system ? { system: true } : {}) };
+  const sound = child(el, 'sound');
+  const playTempo = sound && sound.attrs.tempo ? { playTempo: Number(sound.attrs.tempo) } : {};
+  let runs = null;
+  const flushText = () => {
+    if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
+    runs = null;
+  };
+  for (const dt of childrenOf(el, 'direction-type')) {
+    for (const d of dt.children) {
+      const { type, number = '1' } = d.attrs;
+      if (d.name === 'symbol' && /^keyboardPedal(Ped|Up)$/.test(d.text.trim())) {
+        flushText();
+        out.push({ pedal: d.text.trim() === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
+        continue;
+      }
+      if (d.name === 'words' || d.name === 'symbol') {
+        const run = d.name === 'symbol' ? { glyph: d.text.trim() } : { text: d.text };
+        if (d.attrs['font-style'] === 'italic') run.italic = true;
+        if (d.attrs['font-weight'] === 'bold') run.bold = true;
+        if (d.attrs['font-size']) run.size = Number(d.attrs['font-size']);
+        if (d.attrs.enclosure && d.attrs.enclosure !== 'none') run.enclosure = d.attrs.enclosure;
+        (runs = runs || []).push(run);
+        continue;
+      }
+      flushText();
+      switch (d.name) {
+        case 'dynamics':
+          out.push({ dynamic: d.children.map((x) => (x.name === 'other-dynamics' ? x.text.trim() : x.name)).join(''), ...base });
+          break;
+        case 'wedge':
+          if (type === 'continue') break;
+          out.push(type === 'stop'
+            ? { hairpin: 'stop', stop: true, id: `w${number}`, ...base }
+            : { hairpin: type, start: true, id: `w${number}`, ...(d.attrs.niente === 'yes' ? { niente: true } : {}), ...base });
+          break;
+        case 'octave-shift':
+          if (type === 'continue') break;
+          out.push(type === 'stop' ? { ottava: 'stop', id: `o${number}` }
+            : { ottava: `${num(d.attrs.size, 8)}${type === 'down' ? 'va' : 'vb'}`, id: `o${number}` });
+          break;
+        case 'metronome': {
+          const units = childrenOf(d, 'beat-unit').map((u) => LENGTHS[u.text.trim()]);
+          const dots = childrenOf(d, 'beat-unit-dot').length;
+          const per = childText(d, 'per-minute');
+          if (units.length === 1 && per) out.push({ tempo: { beat: units[0], ...(dots ? { dotted: dots } : {}), bpm: per }, ...base, ...playTempo });
+          else if (units.length === 2) out.push({ tempo: { beat: units[0], equals: units[1] }, ...base });
+          else report.add('metronome mark with an unusual form', where);
+          break;
+        }
+        case 'rehearsal': out.push({ rehearsal: d.text.trim(), ...base, ...(d.attrs.enclosure ? { enclosure: d.attrs.enclosure } : {}) }); break;
+        case 'bracket':
+        case 'dashes':
+          if (type !== 'continue') {
+            out.push({
+              line: type,
+              id: `${d.name[0]}${number}`,
+              dash: d.name === 'dashes' ? 'dashed' : d.attrs['line-type'] || 'solid',
+              ...(d.attrs['line-end'] && d.attrs['line-end'] !== 'none' ? { end: d.attrs['line-end'] } : {}),
+              ...base,
+            });
+          }
+          break;
+        case 'pedal': out.push({ pedal: type, ...base }); break;
+        case 'segno': case 'coda': out.push({ navigation: d.name, ...base }); break;
+        default: report.add(`direction ${d.name}`, where);
+      }
+    }
+  }
+  flushText();
+  return out;
+}
+
+/** One part's measures: timed entries and directions per staff, in beats. */
+function readPart(partEl, partId, report, grid) {
+  let divisions = 1;
+  let staffCount = 1;
+  let transpose = null;
+  const measures = partEl.children.filter((c) => c.name === 'measure').map((mEl, mi) => {
+    const where = `${partId} m${mEl.attrs.number || mi + 1}`;
+    const m = {
+      voices: new Map(), markers: [], clefs: [], keys: [], where,
+    };
+    const g = grid[mi] || (grid[mi] = { number: mEl.attrs.number });
+    if (mEl.attrs.implicit === 'yes') g.implicit = true;
+    let pos = 0;
+    let furthest = 0;
+    let last = null; // the entry a <chord/> joins
+    let graces = [];
+    for (const el of mEl.children) {
+      if (el.name === 'attributes') {
+        if (child(el, 'divisions')) divisions = num(childText(el, 'divisions'), 1);
+        if (child(el, 'staves')) staffCount = Math.max(staffCount, num(childText(el, 'staves'), 1));
+        for (const a of el.children) {
+          const staff = a.attrs.number ? num(a.attrs.number) : null;
+          if (a.name === 'clef') {
+            const name = clefName(a);
+            if (name) m.clefs.push({ beat: pos, staff: staff || 1, clef: name });
+            else report.add(`clef ${childText(a, 'sign')}${childText(a, 'line') || ''}`, where);
+          } else if (a.name === 'key') {
+            const fifths = childText(a, 'fifths');
+            if (fifths === undefined) report.add('non-traditional key signature', where);
+            else m.keys.push({ beat: pos, staff, key: KEYS[num(fifths) + 7] || 'C', hidden: a.attrs['print-object'] === 'no' });
+          } else if (a.name === 'time') {
+            const beats = childrenOf(a, 'beats').map((b) => b.text.trim());
+            const types = childrenOf(a, 'beat-type').map((b) => num(b.text));
+            if (!beats.length) report.add('time signature without a count (senza misura)', where);
+            else if (types.some((t) => t !== types[0])) report.add('time signature with mixed denominators', where);
+            else {
+              const total = beats.join('+').split('+').reduce((s, b) => s + num(b), 0);
+              g.time = [total, types[0]];
+              if (beats.join('+').includes('+')) g.timeText = beats.join('+');
+              if (a.attrs['print-object'] === 'no') g.timeHidden = true;
+              else delete g.timeHidden;
+              if (a.attrs.symbol === 'common' || a.attrs.symbol === 'cut') g.timeSymbol = a.attrs.symbol;
+            }
+          } else if (a.name === 'transpose') {
+            transpose = {
+              diatonic: num(childText(a, 'diatonic')),
+              chromatic: num(childText(a, 'chromatic')) + 12 * num(childText(a, 'octave-change')),
+            };
+          } else if (a.name === 'staff-details') {
+            const lines = childText(a, 'staff-lines');
+            if (lines !== undefined) (m.staffLines = m.staffLines || []).push({ beat: pos, staff: staff || 1, lines: num(lines) });
+            const size = childText(a, 'staff-size');
+            if (size !== undefined && num(size) !== 100) (m.staffSizes = m.staffSizes || []).push({ staff: staff || 1, size: num(size) / 100 });
+          } else if (a.name === 'measure-style') {
+            // A multiple rest is a layout choice (see `multiMeasureRests`).
+            for (const s of a.children) if (s.name !== 'multiple-rest') report.add(`measure style ${s.name}`, where);
+          } else if (!['divisions', 'staves', 'instruments', 'part-symbol'].includes(a.name)) report.add(`attribute ${a.name}`, where);
+        }
+      } else if (el.name === 'backup') {
+        pos -= num(childText(el, 'duration')) / divisions; last = null;
+      } else if (el.name === 'forward') {
+        pos += num(childText(el, 'duration')) / divisions; last = null;
+      } else if (el.name === 'direction') {
+        const at = pos + num(childText(el, 'offset')) / divisions;
+        const staff = num(childText(el, 'staff'), 1);
+        for (const d of readDirection(el, report, where)) m.markers.push({ beat: Math.max(0, at), staff, element: d });
+      } else if (el.name === 'barline') {
+        const left = el.attrs.location === 'left';
+        const style = childText(el, 'bar-style');
+        const repeat = child(el, 'repeat');
+        if (repeat) {
+          if (repeat.attrs.direction === 'forward') g.repeatStart = true;
+          else { g.repeatEnd = true; if (repeat.attrs.times) g.times = num(repeat.attrs.times); }
+        } else if (style && !left) g.barline = BAR_STYLES[style] || 'single';
+        else if (style && left && BAR_STYLES[style] !== 'single') g.barlineLeft = BAR_STYLES[style];
+        const ending = child(el, 'ending');
+        if (ending) (g.endings = g.endings || []).push({ number: ending.attrs.number, type: ending.attrs.type, ...(ending.text.trim() ? { text: ending.text.trim() } : {}) });
+        for (const s of ['segno', 'coda']) if (child(el, s)) m.markers.push({ beat: pos, staff: 1, element: { navigation: s } });
+        if (child(el, 'fermata')) g.fermata = true;
+      } else if (el.name === 'harmony') {
+        report.add('chord symbol', where);
+      } else if (el.name === 'note') {
+        for (const c of el.children) if (!NOTE_KNOWN.has(c.name)) report.add(`note ${c.name}`, where);
+        const voice = childText(el, 'voice') || '1';
+        const staff = num(childText(el, 'staff'), 1);
+        const isGrace = Boolean(child(el, 'grace'));
+        const isChord = Boolean(child(el, 'chord'));
+        const dur = isGrace ? 0 : num(childText(el, 'duration')) / divisions;
+        const restEl = child(el, 'rest');
+        const typeName = childText(el, 'type');
+        const dots = childrenOf(el, 'dot').length;
+        const note = {};
+        if (child(el, 'pitch')) note.pitch = pitchOf(child(el, 'pitch'), report, where);
+        else if (child(el, 'unpitched')) {
+          const u = child(el, 'unpitched');
+          note.unpitched = `${childText(u, 'display-step') || 'B'}${childText(u, 'display-octave') || '4'}`;
+        } else if (restEl && childText(restEl, 'display-step')) note.restAt = `${childText(restEl, 'display-step')}${childText(restEl, 'display-octave')}`;
+        const wholeMeasure = restEl && (restEl.attrs.measure === 'yes' || !typeName);
+        note.length = wholeMeasure ? beatsToLength(dur) : LENGTHS[typeName];
+        if (!note.length) {
+          note.length = beatsToLength(dur || 0.5);
+          if (!isGrace) report.add('note without a written value', where);
+        }
+        if (dots && !wholeMeasure) note.dotted = dots === 1 ? true : dots;
+        if (wholeMeasure) note.fullMeasure = true;
+        const ties = childrenOf(el, 'tie').map((t) => t.attrs.type);
+        for (const n of childrenOf(el, 'notations')) for (const t of childrenOf(n, 'tied')) if (!ties.includes(t.attrs.type)) ties.push(t.attrs.type);
+        if (ties.includes('start') && ties.includes('stop')) note.tie = 'continue';
+        else if (ties.includes('start')) note.tie = 'start';
+        else if (ties.includes('stop')) note.tie = 'stop';
+        else if (ties.includes('let-ring')) note.letRing = true;
+        const head = childText(el, 'notehead');
+        if (head && head !== 'normal') note.notehead = head;
+        const acc = child(el, 'accidental');
+        if (acc) {
+          if (acc.attrs.parentheses === 'yes') note.accidental = 'parenthesized';
+          else if (acc.attrs.cautionary === 'yes' || acc.attrs.editorial === 'yes') note.accidental = 'courtesy';
+          else note.accidental = 'show';
+        }
+        if (el.attrs['print-object'] === 'no') note.hidden = true;
+        const join = isChord && last && last.isGrace === isGrace;
+        const entry = join ? last : {
+          beat: pos, dur, staff, voice, notes: [], props: {}, isGrace, ratio: [1, 1], tuplets: [], where, beams: [],
+        };
+        const tuplets = readNotations(el, { entry: entry.props, note }, m, report, where);
+        entry.notes.push(note);
+        if (!join) {
+          const tm = child(el, 'time-modification');
+          if (tm) entry.ratio = ratio(tm);
+          entry.tuplets = tuplets;
+          const stem = childText(el, 'stem');
+          if (stem === 'none') entry.props.stem = 'none';
+          else if (stem === 'up' || stem === 'down') entry.props.stem = stem;
+          if (child(el, 'cue')) entry.props.cue = true;
+          entry.beams = childrenOf(el, 'beam').map((b) => [num(b.attrs.number, 1), b.text.trim()]);
+          readLyrics(el, entry.props);
+          if (isGrace) {
+            entry.slash = child(el, 'grace').attrs.slash === 'yes';
+            graces.push(entry);
+          } else {
+            entry.graces = graces; graces = [];
+            const list = m.voices.get(voice) || [];
+            list.push(entry); m.voices.set(voice, list);
+          }
+          last = entry;
+          pos += dur;
+        } else if (staff !== entry.staff) note.staffShift = staff - entry.staff;
+      } else if (!MEASURE_SKIPPED.has(el.name)) report.add(`measure ${el.name}`, where);
+      if (pos > furthest) furthest = pos;
+    }
+    // Graces left at the end of the bar follow the voice's last note.
+    for (const v of new Set(graces.map((x) => x.voice))) {
+      const list = m.voices.get(v);
+      const mine = graces.filter((x) => x.voice === v);
+      if (list) list[list.length - 1].gracesAfter = mine;
+      else report.add('grace notes in a bar with no notes', where);
+    }
+    m.length = furthest;
+    g.contentBeats = Math.max(g.contentBeats || 0, furthest);
+    return m;
+  });
+  return { measures, staffCount, transpose };
+}
+
+function entryElement(e) {
+  const beam = e.beams.find(([n]) => n === 1);
+  const notes = e.notes.map((n, i) => (i === 0 ? { ...n, ...e.props } : n));
+  const first = notes[0];
+  if (beam && beam[1] !== 'end') first.beam = beam[1] === 'begin' ? 'start' : beam[1];
+  else if (beam) first.beam = 'end';
+  const breaks = e.beams.filter(([n, t]) => n > 1 && t === 'begin').map(([n]) => n);
+  if (breaks.length && beam && beam[1] === 'continue') first.beamBreak = Math.min(...breaks);
+  const graceList = (list) => list.map((g) => {
+    const members = g.notes.map((n) => ({ ...n }));
+    const lead = {
+      ...members[0], ...g.props, type: g.slash ? 'acciaccatura' : 'appoggiatura',
+    };
+    if (members.length > 1) lead.chord = members.slice(1);
+    return lead;
+  });
+  if (e.graces && e.graces.length) first.grace = graceList(e.graces);
+  if (e.gracesAfter) first.graceAfter = graceList(e.gracesAfter);
+  return notes.length === 1 ? first : notes;
+}
+
+/**
+ * The duration is what sounds; the written value is only how it looks. Where
+ * the two disagree (a mis-tagged tuplet, a free cadenza) `beats` says so.
+ */
+function withTrueBeats(element, e) {
+  const lead = Array.isArray(element) ? element[0] : element;
+  if (lead.fullMeasure) return element;
+  const written = fractionToBeats(lead.length) * dotFactor(lead.dotted) * (e.ratio[1] / e.ratio[0]);
+  if (Math.abs(written - e.dur) > 1e-3) lead.beats = Math.round(e.dur * 1e6) / 1e6;
+  return element;
+}
+
+const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
+
+/** Put a staff's directions, clefs and keys into its first voice's stream. */
+function withMarkers(items, markers) {
+  const pending = [...markers].sort((a, b) => a.beat - b.beat);
+  const out = [];
+  let k = 0;
+  for (const it of items) {
+    while (k < pending.length && pending[k].beat < it.beat + it.dur - EPS) {
+      const offset = pending[k].beat - it.beat;
+      out.push({ marker: true, element: { ...pending[k].element, ...(offset > EPS ? { offset } : {}) } });
+      k += 1;
+    }
+    out.push(it);
+  }
+  for (; k < pending.length; k += 1) out.push({ marker: true, element: { ...pending[k].element, atEnd: true } });
+  return out;
+}
+
+function readStaffGroups(list, voiceIdsByPart, namesByPart) {
+  const groups = [];
+  const openGroups = new Map();
+  for (const el of list.children) {
+    if (el.name === 'part-group') {
+      const { number = '1', type } = el.attrs;
+      if (type === 'start') {
+        openGroups.set(number, {
+          type: childText(el, 'group-symbol') || 'none',
+          barlines: (childText(el, 'group-barline') || 'yes') !== 'no',
+          voiceIds: [],
+          ...(childText(el, 'group-name') ? { name: childText(el, 'group-name') } : {}),
+        });
+      } else if (openGroups.has(number)) {
+        const g = openGroups.get(number);
+        openGroups.delete(number);
+        if (g.voiceIds.length && (g.type !== 'none' || g.barlines)) groups.push(g);
+      }
+    } else if (el.name === 'score-part') {
+      const ids = voiceIdsByPart.get(el.attrs.id) || [];
+      for (const g of openGroups.values()) g.voiceIds.push(...ids);
+      const info = namesByPart.get(el.attrs.id);
+      if (info && info.staffCount > 1) groups.push({ type: 'brace', barlines: true, voiceIds: ids, ...(info.name || info.braceName ? { name: info.name || info.braceName } : {}), ...(info.abbreviation ? { abbreviation: info.abbreviation } : {}) });
+    }
+  }
+  return groups;
+}
+
+/**
+ * @param {string} xml - an uncompressed score-partwise MusicXML document
+ * @returns {{ song: Object, report: { gaps: Array<{feature,count,first}> } }}
+ */
+export function importMusicXml(xml) {
+  const root = parseXml(xml);
+  if (root.name !== 'score-partwise') throw new Error(`Expected <score-partwise>, found <${root.name}>.`);
+  const report = new Report();
+  const grid = [];
+  const partList = child(root, 'part-list');
+  const info = new Map();
+  for (const sp of childrenOf(partList, 'score-part')) {
+    const name = child(sp, 'part-name');
+    const abbr = child(sp, 'part-abbreviation');
+    const clean = (t) => t.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+    // The -display element holds the name as printed, line breaks included.
+    const shown = (el, display) => {
+      if (!el || el.attrs['print-object'] === 'no') return '';
+      const d = display && childrenOf(display, 'display-text').map((t) => t.text).join('');
+      return clean(d || el.text);
+    };
+    info.set(sp.attrs.id, {
+      name: shown(name, child(sp, 'part-name-display')),
+      abbreviation: shown(abbr, child(sp, 'part-abbreviation-display')),
+      // The printed name of a two-staff instrument belongs to its brace.
+      braceName: name ? clean(name.text) : '',
+    });
+  }
+  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid) }));
+
+  // The measure grid: a full bar, or its content where the bar is short or long.
+  let time = null;
+  const measures = grid.map((g) => {
+    if (g.time) time = g.time;
+    const { contentBeats, ...rest } = g;
+    const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
+    const beats = contentBeats > EPS ? contentBeats : nominal;
+    return { beats, ...rest };
+  });
+
+  const voices = [];
+  const voiceIdsByPart = new Map();
+  for (const part of parts) {
+    const ids = [];
+    voiceIdsByPart.set(part.id, ids);
+    const meta = info.get(part.id) || {};
+    meta.staffCount = part.staffCount;
+    for (let staff = 1; staff <= part.staffCount; staff += 1) {
+      // Each MusicXML voice lives on the staff where it has most entries.
+      const homes = new Map();
+      for (const m of part.measures) {
+        for (const [v, list] of m.voices) {
+          const c = homes.get(v) || {};
+          for (const e of list) c[e.staff] = (c[e.staff] || 0) + 1;
+          homes.set(v, c);
+        }
+      }
+      const home = (v) => Number(Object.entries(homes.get(v)).sort((a, b) => b[1] - a[1])[0][0]);
+      const names = [...homes.keys()].filter((v) => home(v) === staff).sort((a, b) => Number(a) - Number(b));
+      if (!names.length) names.push(null);
+      const staffId = `${part.id}-${staff}`;
+      let opening = {};
+      const slotNotes = names.map(() => []);
+      part.measures.forEach((m, mi) => {
+        const { beats } = measures[mi];
+        // Finale writes tremolos out as a voice of invisible notes for playback.
+        for (const v of names) {
+          const list = m.voices.get(v);
+          if (list && list.every((e) => e.notes.every((n) => n.hidden)) && list.some((e) => e.notes.some((n) => n.pitch))) {
+            report.add('hidden playback-only notes left out', m.where);
+            m.voices.delete(v);
+          }
+        }
+        const busy = names.filter((v) => v !== null && m.voices.has(v));
+        names.forEach((v, slot) => {
+          const items = [];
+          let at = 0;
+          for (const e of (v !== null && m.voices.get(v)) || []) {
+            if (e.beat - at > EPS) items.push({ beat: at, dur: e.beat - at, ratio: [1, 1], tuplets: [], where: m.where, element: hiddenRest(e.beat - at) });
+            // A chord moves whole; a member may also sit on another staff again.
+            for (const n of e.notes) {
+              const shift = e.staff - staff + (n.staffShift || 0);
+              if (shift) n.staffShift = shift; else delete n.staffShift;
+            }
+            items.push({ ...e, element: withTrueBeats(entryElement(e), e) });
+            at = e.beat + e.dur;
+          }
+          if (beats - at > EPS) {
+            const whole = at === 0 && slot === 0 && busy.length === 0;
+            items.push({
+              beat: at,
+              dur: beats - at,
+              ratio: [1, 1],
+              tuplets: [],
+              where: m.where,
+              element: whole ? { length: beatsToLength(beats), fullMeasure: true } : hiddenRest(beats - at),
+            });
+          }
+          let stream = items;
+          if (slot === 0) {
+            const own = (x) => x.staff === staff || x.staff === null;
+            const clefs = m.clefs.filter(own);
+            const keys = m.keys.filter(own);
+            if (mi === 0) {
+              opening = {
+                clef: (clefs.find((c) => c.beat < EPS) || {}).clef,
+                keySignature: (keys.find((k) => k.beat < EPS) || {}).key,
+                lines: ((m.staffLines || []).find((l) => l.staff === staff && l.beat < EPS) || {}).lines,
+                size: ((m.staffSizes || []).find((l) => l.staff === staff) || {}).size,
+              };
+            }
+            const later = (x) => mi > 0 || x.beat > EPS;
+            stream = withMarkers(items, [
+              ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
+              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key } })),
+              ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
+              ...m.markers.filter((x) => x.staff === staff),
+            ]);
+          }
+          slotNotes[slot].push(...nestTuplets(stream, report));
+        });
+      });
+      names.forEach((v, slot) => {
+        const id = slot === 0 ? staffId : `${staffId}-${slot + 1}`;
+        ids.push(id);
+        voices.push({
+          id,
+          staff: staffId,
+          clef: opening.clef || 'treble',
+          keySignature: opening.keySignature || 'C',
+          ...(slot === 0 && part.staffCount === 1 && meta.name ? { name: meta.name } : {}),
+          ...(slot === 0 && part.staffCount === 1 && meta.abbreviation ? { abbreviation: meta.abbreviation } : {}),
+          ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),
+          ...(opening.size ? { size: opening.size } : {}),
+          ...(part.transpose ? { transpose: part.transpose } : {}),
+          notes: slotNotes[slot],
+        });
+      });
+    }
+  }
+
+  const work = child(root, 'work');
+  const ident = child(root, 'identification');
+  const creator = (type) => {
+    const c = ident && childrenOf(ident, 'creator').find((x) => x.attrs.type === type);
+    return c ? c.text.trim() : undefined;
+  };
+  const misc = ident && child(ident, 'miscellaneous');
+  const subtitle = misc && childrenOf(misc, 'miscellaneous-field').find((f) => f.attrs.name === 'subtitle');
+  const title = (work && childText(work, 'work-title')) || childText(root, 'movement-title');
+  const song = {
+    ...(title ? { title } : {}),
+    ...(subtitle && subtitle.text.trim() ? { subtitle: subtitle.text.trim() } : {}),
+    ...(creator('composer') ? { composer: creator('composer') } : {}),
+    ...(creator('arranger') ? { arranger: creator('arranger') } : {}),
+    ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
+    measures,
+    voices,
+    staffGroups: readStaffGroups(partList, voiceIdsByPart, info),
+  };
+  return { song, report: { gaps: report.toJSON() } };
+}
