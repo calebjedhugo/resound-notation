@@ -523,21 +523,30 @@ const beamMark = (e) => {
   return beam && (beam[1] === 'begin' ? 'start' : beam[1] === 'continue' ? 'continue' : 'end');
 };
 
-function entryElement(e) {
+/** The marks of a beamed note: its place in the group, where further beams break, the side of its hook. */
+function beamMarks(e) {
   const beam = beamMark(e);
+  if (!beam) return {};
+  const marks = { beam };
+  const isHook = ([, t]) => t.endsWith(' hook');
+  const breaks = e.beams.filter((b) => b[0] > 1 && (b[1] === 'begin' || isHook(b))).map(([n]) => n);
+  if (breaks.length && beam !== 'start') marks.beamBreak = Math.min(...breaks);
+  const hook = e.beams.find(isHook);
+  if (hook) [marks.beamHook] = hook[1].split(' ');
+  return marks;
+}
+
+function entryElement(e) {
   const notes = e.notes.map((n, i) => (i === 0 ? { ...n, ...e.props } : n));
   const first = notes[0];
-  if (beam) first.beam = beam;
-  const breaks = e.beams.filter(([n, t]) => n > 1 && t === 'begin').map(([n]) => n);
-  if (breaks.length && beam === 'continue') first.beamBreak = Math.min(...breaks);
+  Object.assign(first, beamMarks(e));
   const graceList = (list) => list.map((g) => {
     const members = g.notes.map((n) => ({ ...n }));
     const lead = {
       ...members[0], ...g.props, type: g.slash ? 'acciaccatura' : 'appoggiatura',
     };
     if (members.length > 1) lead.chord = members.slice(1);
-    if (beamMark(g)) lead.beam = beamMark(g);
-    return lead;
+    return Object.assign(lead, beamMarks(g));
   });
   if (e.graces && e.graces.length) first.grace = graceList(e.graces);
   if (e.gracesAfter) first.graceAfter = graceList(e.gracesAfter);

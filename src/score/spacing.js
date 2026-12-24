@@ -34,6 +34,7 @@ const SIGNS = {
 const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead
 const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
 const MARK = 8; // barline to a ledger line, dynamic or fermata
+const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
 export const REPEAT_START = 30; // an opening repeat's lines and dots
@@ -183,6 +184,12 @@ function headInk(entry, scale, flagged, dx = 0) {
 
 const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
 
+/** Whether a note's beam goes on in the next bar, which may stand in the next line. */
+const leavesBar = (e) => {
+  const next = e.beam && e.beam.entries[e.beam.entries.indexOf(e) + 1];
+  return Boolean(next) && next.bar > e.bar;
+};
+
 /** Lay a run of grace notes out from x = 0. The width ends where the next ink may start. */
 function graceRun(list, stemDown) {
   let x = 0;
@@ -260,6 +267,7 @@ function layoutStack(entries) {
       ledgerL = Math.min(ledgerL, e.dx + h.dx - 7 * e.scale);
     }
   }
+  for (const e of sounding) if (leavesBar(e)) markR = Math.max(markR, e.dx + HEAD_W * e.scale + BEAM_END);
   const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
   if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
   if (accidentals.length) left = Math.min(left, ...byStaff(accidentals, (it) => it.note).map((part) => placeAccidentals(part, lefts.get(part[0].note.staff))));
