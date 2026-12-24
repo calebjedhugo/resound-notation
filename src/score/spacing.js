@@ -31,8 +31,15 @@ const SIGNS = {
   breath: { glyph: 'breathMarkComma', next: 12, bar: 20 },
   caesura: { glyph: 'caesura', next: 12, bar: 12 },
 };
-const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead
+const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead, or the stub of a beam
 const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
+// The natural distance from a quarter to the next note, and its growth when the
+// length doubles, fitted to the bar widths of 33 Finale engravings.
+const QUARTER_ROOM = 3.5 * SP;
+const GROWTH = 1.618;
+// Lines are filled by stretching: how far beyond the natural distances they like to be.
+const AIR = 1.3;
+const LONG_NOTE = 0.6; // a bar with one long note, of the mean bar as long as it is
 const MARK = 8; // barline to a ledger line, dynamic or fermata
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
@@ -170,6 +177,16 @@ function headInk(entry, scale, flagged, dx = 0) {
 
 const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
 
+/** The inner beams break over a rest: a lone note at either end of the beam has a stub toward it, 1 to the right, -1 to the left. */
+function stubSide(e) {
+  if (!e.beam || e.value.flags < 2) return 0;
+  const notes = e.beam.entries.filter((o) => !o.rest);
+  const i = notes.indexOf(e);
+  const breaks = (a, b) => b.at > a.at + a.dur + EPS;
+  if (i === 0 && notes.length > 1 && breaks(e, notes[1])) return 1;
+  return i > 0 && i === notes.length - 1 && breaks(notes[i - 1], e) ? -1 : 0;
+}
+
 /** Lay a run of grace notes out from x = 0. The width ends where the next ink may start. */
 function graceRun(list, stemDown) {
   let x = 0;
@@ -271,6 +288,10 @@ function layoutStack(entries) {
   }
   for (const e of sounding) {
     if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
+    const stub = stubSide(e);
+    const stem = e.dx + (e.stemDown ? 0 : HEAD_W * e.scale);
+    if (stub > 0) right = Math.max(right, stem + FLAG_W * e.scale);
+    if (stub < 0) left = Math.min(left, stem - FLAG_W * e.scale);
     const tied = e.notes.filter((n) => n.tie === 'start' || n.tie === 'continue' || n.src.letRing);
     // Beside its note goes a tie on the stem's side, within a chord, or to nothing.
     const beside = tied.some((n) => n.src.letRing) || e.heads.length > 1 || (Boolean(e.forced) && !e.alone);
@@ -395,32 +416,14 @@ export const clefWidth = (clef) => {
   return width({ treble: 'gClef', french: 'gClef', bass: 'fClef', baritone: 'fClef', percussion: 'unpitchedPercussionClef1' }[base] || 'cClef');
 };
 
-/** How long a note of this length wants to be, given the piece's common value. */
-function idealWidth(dur, common) {
-  if (dur <= 0) return 0;
-  const lead = HEAD_W;
-  if (dur < common) return lead + 1.5 * SP * (dur / common);
-  return lead + SP * (1.5 + 1.15 * Math.log2(dur / common));
-}
+/** The room a note of this length wants before the next one: each doubling of the length widens it by the same factor. */
+const idealWidth = (dur) => QUARTER_ROOM * GROWTH ** Math.log2(dur);
 
-/** The short value most bars turn on: bars vote with their shortest note. */
-export function commonValue(model) {
-  const votes = new Map();
-  model.bars.forEach((b, i) => {
-    let m = Infinity;
-    for (const s of model.staves) for (const e of s.bars[i].entries) if (!e.hidden && !e.rest && e.dur > EPS) m = Math.min(m, e.dur);
-    if (m < Infinity) { const k = Math.min(1, Math.max(0.125, m)); votes.set(k, (votes.get(k) || 0) + 1); }
-  });
-  let best = 0.5;
-  let most = 0;
-  for (const [k, v] of votes) if (v > most) { best = k; most = v; }
-  return Math.min(0.5, best);
-}
-
-export function measureBar(model, bi, common) {
+export function measureBar(model, bi) {
   const bar = model.bars[bi];
   const columns = new Map();
   const staffStacks = [];
+  const silent = []; // beats of hidden rests
   const closing = [];
   const glisses = model.glisses.filter((q) => q.from.e.bar === bi);
   for (const { from } of glisses) if (from.g) from.g.gliss = true;
@@ -440,7 +443,10 @@ export function measureBar(model, bi, common) {
     }
     const list = [];
     for (const [k, entries] of byBeat) {
-      if (entries.every((e) => e.hidden)) continue; // eslint-disable-line no-continue
+      if (entries.every((e) => e.hidden)) {
+        if (entries.some((e) => e.rest)) silent.push(k);
+        continue; // eslint-disable-line no-continue
+      }
       const s = layoutStack(entries);
       s.key = k;
       s.size = staff.size;
@@ -471,6 +477,8 @@ export function measureBar(model, bi, common) {
     }
   }
   if (closing.length && !columns.size) columns.set(0, { beat: 0, virtual: true });
+  // A hidden rest takes its time like a printed one, in a bar with something to see.
+  if (columns.size) for (const k of silent) if (!columns.has(k)) columns.set(k, { beat: k / 4096 });
   const cols = [...columns.values()].sort((a, b) => a.beat - b.beat);
   const index = new Map(cols.map((c, i) => [Math.round(c.beat * 4096), i]));
   const n = cols.length;
@@ -507,23 +515,29 @@ export function measureBar(model, bi, common) {
   }
   staffStacks.push(...visitedStacks(staffStacks.flat(), model.staves.flatMap((s) => s.bars[bi].entries)));
   staffStacks.forEach((list) => list.sort((a, b) => a.key - b.key));
-  // Shortest value sounding at each column.
+  // Shortest value sounding at each column, and whether some note or rest,
+  // printed or not, fills the time to the next column exactly.
+  const gaps = cols.map((c, i) => (i + 1 < n ? cols[i + 1].beat : bar.beats) - c.beat);
   const shortest = new Array(n).fill(Infinity);
+  const filled = new Array(n).fill(false);
   for (const staff of model.staves) {
     for (const e of staff.bars[bi].entries) {
-      if (e.hidden || e.fullMeasure || e.dur < EPS) continue; // eslint-disable-line no-continue
-      for (let i = index.get(Math.round(e.beat * 4096)); i < n && cols[i].beat < e.beat + e.dur - EPS; i += 1) if (e.dur < shortest[i]) shortest[i] = e.dur;
+      if (e.fullMeasure || e.dur < EPS) continue; // eslint-disable-line no-continue
+      const first = index.get(Math.round(e.beat * 4096));
+      if (Math.abs(e.dur - gaps[first]) < 1e-3) filled[first] = true;
+      if (e.hidden) continue; // eslint-disable-line no-continue
+      for (let i = first; i < n && cols[i].beat < e.beat + e.dur - EPS; i += 1) if (e.dur < shortest[i]) shortest[i] = e.dur;
     }
   }
   const ideal = [];
   const min = [];
   for (let i = 0; i < n; i += 1) {
-    const gap = (i + 1 < n ? cols[i + 1].beat : bar.beats) - cols[i].beat;
-    const s = shortest[i] === Infinity ? gap : Math.max(gap, Math.min(shortest[i], 16));
-    ideal.push(idealWidth(s, common) * Math.min(1, gap / s));
+    // A gap that no value fills, as between a triplet and an eighth, takes its share of the shortest one.
+    const s = Math.max(EPS, gaps[i], filled[i] || shortest[i] === Infinity ? 0 : shortest[i]);
+    ideal.push(idealWidth(s) * (gaps[i] / s));
     min.push(0);
   }
-  // Clearances, folded onto the last gap of any longer stretch.
+  // Clearances between two columns, near or far.
   let lead = LEAD;
   const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
   for (const { from, to } of glisses) {
@@ -553,7 +567,7 @@ export function measureBar(model, bi, common) {
       if (i === n) return;
       const next = list[k + 1];
       const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + 5 / s.size);
-      if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size, next.graced]);
+      if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size]);
       if (!next || next.key === Infinity) needs.push([i, n, Math.max(s.right * s.size + TAIL, s.markR * s.size + MARK), s.textR * s.size]);
     });
   }
@@ -572,16 +586,16 @@ export function measureBar(model, bi, common) {
     }
   }
   needs.sort((a, b) => a[1] - b[1]);
-  for (const [i, j, ink, text, graced] of needs) {
-    const short = Math.max(ink, text) - reach(i, j);
-    if (short <= 0) continue; // eslint-disable-line no-continue
-    if (graced) {
-      // Room for grace notes opens every gap under them alike, not one hole.
+  for (const [i, j, ink, text] of needs) {
+    const room = Math.max(ink, text);
+    if (reach(i, j) >= room) continue; // eslint-disable-line no-continue
+    // Every gap on the way opens in proportion, not one hole before the next note.
+    if (j - i > 1) {
       const gaps = { min: min.slice(i, j), ideal: ideal.slice(i, j) };
-      const f = solveStretch([gaps], ink);
+      const f = solveStretch([gaps], room);
       gaps.ideal.forEach((w, k) => { min[i + k] = Math.max(gaps.min[k], w * f); });
     }
-    min[j - 1] += Math.max(0, Math.max(ink, text) - reach(i, j));
+    min[j - 1] += Math.max(0, room - reach(i, j));
   }
   // A first column whose own ink starts later still needs room for the rest.
   for (const list of staffStacks) {
@@ -589,7 +603,12 @@ export function measureBar(model, bi, common) {
     const i = index.get(list[0].key);
     if (i > 0) { const short = -list[0].left * list[0].size + LEAD_INK - lead - reach(0, i); if (short > 0) min[i - 1] += short; }
   }
-  for (let i = 0; i < n; i += 1) ideal[i] = Math.max(ideal[i], min[i]);
+  // Ink that needs more than the natural distances widens the bar as a whole, so that equal notes stay even.
+  const law = ideal.reduce((a, w) => a + w, 0);
+  if (law > 0) {
+    const grown = stretched([{ ideal, min }], 1) / law;
+    ideal.forEach((w, i) => { ideal[i] = w * grown; });
+  }
   if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
   // Changes printed at the head of the bar.
@@ -601,19 +620,19 @@ export function measureBar(model, bi, common) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min }], 1), minSum: min.reduce((a, b) => a + b, 0),
   };
 }
 
 /** A bar of rests is about half as wide as the music around it. */
-export function sizeEmptyBars(model, sizes, common) {
+export function sizeEmptyBars(model, sizes) {
   const near = (i, step) => { let k = i + step; while (sizes[k] && sizes[k].empty) k += step; return sizes[k]; };
   sizes.forEach((s, i) => {
     if (!s.empty) return;
     const around = [near(i, -1), near(i, 1)].filter(Boolean).map((b) => b.idealSum + b.lead);
     const half = around.length ? around.reduce((a, b) => a + b, 0) / around.length / 2 : 0;
     // Never less than one long note would take, nor swollen beside a cadenza.
-    s.ideal[0] = Math.max(idealWidth(model.bars[i].beats, common), Math.min(12 * SP, half) - s.lead);
+    s.ideal[0] = Math.max(idealWidth(model.bars[i].beats), Math.min(12 * SP, half) - s.lead);
     s.idealSum = s.ideal[0];
   });
   return sizes;
@@ -637,11 +656,37 @@ export function solveStretch(bars, target) {
   return (lo + hi) / 2;
 }
 
+/**
+ * Stretch the bars of one line to fill `room`. A bar with one long note gets at
+ * least a set share of the mean width of the bars as long as it is.
+ */
+export function fitLine(sizes, room) {
+  let bars = sizes;
+  let f = solveStretch(bars, room);
+  const single = (b) => b.cols.length === 1 && !b.cols[0].virtual;
+  if (!sizes.some(single)) return { bars, f };
+  // What a long note gains the others lose, so once is not enough on a tight line.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const widths = bars.map((b) => stretched([b], f)); // eslint-disable-line no-loop-func
+    const wider = bars.map((b, i) => { // eslint-disable-line no-loop-func
+      if (!single(b)) return b;
+      const alike = widths.filter((_, k) => k !== i && !bars[k].cols[0].virtual && Math.abs(bars[k].beats - b.beats) < EPS);
+      const least = (LONG_NOTE * alike.reduce((x, w) => x + w, 0)) / (alike.length || 1);
+      return least > widths[i] + 1 ? { ...b, ideal: [least / Math.max(f, 0.1)] } : b;
+    });
+    if (wider.every((b, i) => b === bars[i])) break;
+    bars = wider;
+    f = solveStretch(bars, room);
+  }
+  return { bars, f };
+}
+
 /** Break bars into systems: least total squared deviation from ideal. */
 export function breakSystems(sizes, available) {
   const n = sizes.length;
   const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? 0 : sizes[i].head);
   const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
+  const airy = sizes.map((b) => stretched([b], AIR));
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
   cost[0] = 0;
@@ -651,7 +696,7 @@ export function breakSystems(sizes, available) {
     let min = 0;
     let fix = 0;
     for (let j = i; j < n; j += 1) {
-      ideal += sizes[j].idealSum;
+      ideal += airy[j];
       min += sizes[j].minSum;
       fix += fixed(j, j === i);
       const room = available(i) - fix - courtesy(j + 1);

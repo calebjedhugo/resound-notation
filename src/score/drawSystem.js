@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -97,6 +97,8 @@ const KEY_SHIFT = {
   treble: 0, french: -2, bass: -2, baritone: -4, alto: -1, tenor: 1, soprano: 2, mezzo: -3, percussion: 0,
 };
 
+const LAST_LINE = 1.5; // the most a last line is stretched beyond its natural distances
+
 export class SystemDrawer {
   constructor(score, range, options) {
     Object.assign(this, { score, options });
@@ -118,22 +120,18 @@ export class SystemDrawer {
 
   layoutX(systemWidth) {
     const { model } = this;
-    const bars = [];
-    for (let i = this.first; i <= this.last; i += 1) bars.push(this.score.sizes[i]);
+    const sizes = this.score.sizes.slice(this.first, this.last + 1);
     this.preludeW = this.score.preludeWidth(this.first);
     this.nameW = this.score.nameWidth(this.isFirst);
     const x0 = this.nameW;
     this.x0 = x0;
     const courtesy = this.courtesyWidth();
-    const fix = bars.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
+    const fix = sizes.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
     const music = x0 + this.preludeW - (this.score.bareClef(this.first) ? SIG_PAD : 0);
     const room = systemWidth - music - courtesy - fix;
-    let f = solveStretch(bars, room);
-    if (this.isLast) {
-      // A short last line keeps a natural density instead of stretching.
-      const cap = this.isFirst ? 1.35 : 1.25;
-      if (f > cap) f = cap;
-    }
+    const { bars, f: full } = fitLine(sizes, room);
+    // A short last line keeps a natural density instead of stretching.
+    const f = this.isLast ? Math.min(full, LAST_LINE) : full;
     let x = music;
     this.bars = bars.map((size, k) => {
       const bi = this.first + k;
