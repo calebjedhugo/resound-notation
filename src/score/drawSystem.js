@@ -23,8 +23,10 @@ const BEAM = 10;
 const BEAM_GAP = 5;
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
 const CROSS_CLEAR = 0.5 * SP; // from a beam between two staves down to a dynamic
-const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem hanging to such a beam; the second if nothing else fits
-const CROSS_GAP = 8 * SP; // the widest gap two staves open to keep a dynamic between them
+const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem as far as such a beam; the second if nothing else fits
+const CROSS_GAP = 8 * SP; // two staves joined by such a beam stand this far apart, and no farther to keep a dynamic between them
+const CROSS_AWAY = 1.5 * SP; // from such a beam to the lines of either staff
+const CROSS_INK = 0.5 * SP; // from it to the ink of other voices
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
 // The line that dynamics and hairpins of one staff share.
@@ -725,9 +727,7 @@ export class SystemDrawer {
         this.crossBeams.push(c);
         if (c.split) return;
         c.hang = notes.filter((e) => e.notes[0].staff.index === upper);
-        const stand = notes.filter((e) => !c.hang.includes(e));
-        c.reach = Math.max(...c.hang.flatMap((e) => e.heads.map((h) => h.y))) - Math.min(...stand.flatMap((e) => e.heads.map((h) => h.y))) + 5.2 * SP + (levels - 1) * 15;
-        c.hang.forEach((e) => this.staves[upper].sky.add(e.stemX - 2, e.stemX + 2, e.top, e.bottom + 1.6 * SP));
+        c.hang.forEach((e) => this.staves[upper].sky.add(e.stemX - 2, e.stemX + 2, e.top, e.bottom + 1.6 * SP, { hangsFrom: c }));
         this.later.push(() => this.drawCrossBeam(c));
         return;
       }
@@ -838,10 +838,7 @@ export class SystemDrawer {
     if (!this.crossRoom) this.crossRoom = new Map();
     const key = `${c.upper}|${c.lower}`;
     const [up, low] = [this.staves[c.upper], this.staves[c.lower]];
-    const { room, stem } = this.crossRoom.get(c.beam) || {}; // the beam stays above `room`, in the lower staff's units
-    const wanted = Math.min(80 + 9 * SP, c.split ? 0 : c.reach);
-    const held = room === undefined ? 0 : this.crossLowest(c, 0) + stem + c.levels * 15 - room;
-    c.apart = Math.max(this.floorBetween(up, low), wanted, held, this.apart.get(key) || 0);
+    c.apart = Math.max(this.floorBetween(up, low), c.split ? 0 : this.crossApart(c, up, low), this.apart.get(key) || 0);
     this.apart.set(key, c.apart);
     c.ink = [];
     if (c.split) { this.drawSplit(c); return; }
@@ -850,8 +847,30 @@ export class SystemDrawer {
     for (let i = 1; i < xs.length; i += 1) c.ink.push({ x0: xs[i - 1], x1: xs[i], y0: Math.min(yAt(xs[i - 1]), yAt(xs[i])) - c.levels * 15 + 5, y1: Math.max(yAt(xs[i - 1]), yAt(xs[i])) });
   }
 
-  /** The lowest head whose stem hangs down to the beam. */
-  crossLowest({ hang }, y) { return y + Math.max(...hang.flatMap((e) => e.heads.map((h) => h.y))); }
+  /** Slope and height of a beam between two staves, and the distance the staves need for it. */
+  crossApart(c, up, low) {
+    const { notes, hang, levels } = c;
+    const [a, b] = [notes[0], notes[notes.length - 1]].map((e) => e.heads[0]);
+    c.slope = a.note.staff === b.note.staff ? Math.max(-10, Math.min(10, (b.y - a.y) * 0.3)) : 0;
+    c.tall = levels * 15 - 5 + Math.abs(c.slope);
+    const beside = (s) => s.sky.boxes.filter((k) => k.hangsFrom !== c && k.x1 > notes[0].stemX && k.x0 < notes[notes.length - 1].stemX);
+    const heads = (list) => list.flatMap((e) => e.heads.map((h) => h.y));
+    c.above = { ink: Math.max(80 + CROSS_AWAY, ...beside(up).map((k) => k.y1 + CROSS_INK)), head: Math.max(...heads(hang)) };
+    c.below = { ink: Math.min(-CROSS_AWAY, ...beside(low).map((k) => k.y0 - CROSS_INK)), head: Math.min(...heads(notes.filter((e) => !hang.includes(e)))) };
+    const [, stem] = CROSS_STEMS;
+    const held = this.crossRoom.get(c.beam); // a dynamic under the beam
+    return Math.max(
+      80 * up.k + CROSS_GAP,
+      this.crossTop(c, stem) + c.tall - this.crossBottom(c, stem),
+      held ? this.crossTop(c, held.stem) + c.tall - held.room : 0,
+    );
+  }
+
+  /** The highest place for the beam's upper edge, in the units of the upper staff, with stems of at least `stem`. */
+  crossTop({ above }, stem) { return Math.max(above.ink, above.head + stem); }
+
+  /** The lowest place for its lower edge, in those of the lower staff. */
+  crossBottom({ below }, stem) { return Math.min(below.ink, below.head - stem); }
 
   /** Whether the staves ended up farther apart than the beams between them assumed. */
   crossBeamsMoved() {
@@ -866,15 +885,17 @@ export class SystemDrawer {
 
   /** Slope, height and stems of a beam between staves whose top lines lie at `top` and `bottom`. */
   crossBeamShape(c, top, bottom) {
-    const { notes, hang, levels } = c;
+    const { notes, hang, slope, tall } = c;
     const yOfHead = (h) => (h.note.staff.index === c.upper ? top : h.note.staff.index === c.lower ? bottom : this.staves[h.note.staff.index].y) + h.y;
-    const highest = Math.min(...notes.filter((e) => !hang.includes(e)).flatMap((e) => e.heads.map(yOfHead)));
     const xs = notes.map((e) => e.stemX);
-    const a = notes[0].heads[0].y;
-    const slope = notes[0].heads[0].note.staff === notes[notes.length - 1].heads[0].note.staff
-      ? Math.max(-10, Math.min(10, (notes[notes.length - 1].heads[0].y - a) * 0.3)) : 0;
-    let mid = (this.crossLowest(c, top) + highest) / 2 + ((levels - 1) * 15) / 2;
-    if (this.crossRoom.has(c.beam)) mid = Math.min(mid, bottom + this.crossRoom.get(c.beam).room - Math.abs(slope) / 2);
+    // Midway between the staves, unless that leaves too little room on one side.
+    let low = (top + 80 + bottom + tall) / 2;
+    for (const stem of CROSS_STEMS) {
+      const [from, to] = [top + this.crossTop(c, stem) + tall, bottom + this.crossBottom(c, stem)];
+      low = from > to ? (from + to) / 2 : Math.max(from, Math.min(to, low));
+    }
+    if (this.crossRoom.has(c.beam)) low = Math.min(low, bottom + this.crossRoom.get(c.beam).room);
+    const mid = low - Math.abs(slope) / 2;
     const yAt = (x) => mid + slope * ((x - xs[0]) / (xs[xs.length - 1] - xs[0] || 1) - 0.5);
     const stems = notes.map((e, i) => {
       const abs = e.heads.map(yOfHead);
@@ -940,7 +961,7 @@ export class SystemDrawer {
       const low = this.staves[beams[0].lower];
       const floor = Math.min(0, low.sky.topIn(x0, x1)) - CROSS_FLOOR - (bottom - top); // the highest the mark's top may lie, from the lower staff
       const under = s.sky.bottomIn(x0, x1);
-      const need = (stem) => (over.length ? Math.max(...over.map((k) => this.crossLowest(k.c, 0) + stem + k.c.levels * 15)) + CROSS_CLEAR : Math.max(80, under) + 7);
+      const need = (stem) => (over.length ? Math.max(...over.map((k) => this.crossTop(k.c, stem) + k.c.tall)) + CROSS_CLEAR : Math.max(80, under) + 7);
       const stem = CROSS_STEMS.find((v) => need(v) - floor <= 80 + CROSS_GAP);
       if (!stem) continue; // eslint-disable-line no-continue
       it.x0 = x0;
@@ -954,7 +975,8 @@ export class SystemDrawer {
           this.crossRoom.set(c.beam, { room: Math.min(room, old.room), stem: Math.min(stem, old.stem) });
           c.retry = true;
         }
-        it.mid = Math.max(beamLow, under) + CROSS_CLEAR - top - 8;
+        // Where the beam will be: a place farther down would push the staves apart for nothing.
+        it.mid = Math.max(Math.min(beamLow, over[0].c.apart + room), under) + CROSS_CLEAR - top - 8;
       } else {
         // Beside the beam: toward the middle of the space, up to 1.75 spaces lower than it has to be.
         const high = Math.max(80, under) + 7;

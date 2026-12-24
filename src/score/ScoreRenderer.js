@@ -33,7 +33,7 @@ export class ScoreRenderer {
    *   (0-based) instead of reflowing; a line that does not fit is shrunk
    * @param {number} [options.staffGap=120] - least space between the staves of two
    *   players, in units of 1/20 staff space; marks between them may open it farther
-   * @param {number} [options.braceGap=88] - the same between the staves of one instrument
+   * @param {number} [options.braceGap=88] - the same between the staves of one instrument, at least 160 where a beam joins them
    * @param {boolean} [options.measureNumbers=true]
    * @param {boolean} [options.title=true] - print title and composer
    */
