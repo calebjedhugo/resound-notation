@@ -320,7 +320,7 @@ export class SystemDrawer {
       const parts = [];
       this.drawHeads(s, parts, e, x);
       e.stemX = e.stemDown ? x + STEM / 2 : x + HEAD_W * e.scale - STEM / 2 - 0.6;
-      if (e.value.head === 'half' && !e.stemDown) e.stemX -= 0.6;
+      if (e.heads.some((h) => h.shape === 'half') && !e.stemDown) e.stemX -= 0.6;
       if (!e.beam) this.drawStem(s, parts, e);
       this.drawGraces(s, parts, e, x);
       if (e.el.arpeggio) this.drawArpeggio(s, parts, e, x);
@@ -389,6 +389,12 @@ export class SystemDrawer {
         }
         const g = box(h.glyph);
         piece.push(this.glyph(h.glyph, hx - g.x0 * sc, h.y, sc, ' class="note-head"'));
+        if (h.parens) {
+          const p = h.parens;
+          const px = x - e.dx;
+          piece.push(this.headParens(p, px));
+          (target ? this.staves[target.index] : s).sky.add(px + p.x0, px + p.x1, p.y0, p.y1);
+        }
         const { pos } = h.note;
         const edge = e.staff.lines === 5 || e.staff.lines === 0 ? 6 : 99;
         for (let p = edge; p <= pos; p += 2) this.ledger(ledger, target, p, hx, h.w);
@@ -414,6 +420,12 @@ export class SystemDrawer {
     const ys = (own.length ? own : e.heads).map((h) => h.y);
     e.top = Math.min(...ys) - 10;
     e.bottom = Math.max(...ys) + 10;
+  }
+
+  /** Parentheses round a head; `x` is the left edge of its column. */
+  headParens(p, x) {
+    const y = (p.y0 + p.y1) / 2;
+    return this.glyph('accidentalParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('accidentalParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
   }
 
   ledger(map, target, p, x, w) {
@@ -510,6 +522,7 @@ export class SystemDrawer {
         for (const h of g.heads) {
           if (h.accidental) parts.push(this.glyph(h.accidental.glyph, gx + h.accidental.dx, h.y, GRACE));
           parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
+          if (h.parens) { parts.push(this.headParens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
           s.sky.add(gx + h.dx, gx + h.dx + h.w, h.y - 7, h.y + 7);
@@ -522,6 +535,7 @@ export class SystemDrawer {
         const tip = beamed ? a + (z - a) * (i / (list.length - 1)) : tips[i];
         g.stemX = sx;
         g.tip = tip;
+        if (g.src.stem === 'none') return;
         parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, 1.7));
         s.sky.add(sx - 1, sx + 1, Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
@@ -615,7 +629,7 @@ export class SystemDrawer {
     const svg = [];
     notes.forEach((e, i) => {
       const tip = yAt(xs[i]);
-      svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, STEM, ' class="note-stem"'));
+      if (e.el.stem !== 'none') svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, STEM, ' class="note-stem"'));
       e.stemTip = tip;
       if (typeof e.el.tremolo === 'number') svg.push(this.tremoloAt(e, tip, dir));
     });
@@ -677,7 +691,7 @@ export class SystemDrawer {
       const abs = e.heads.map((h) => yOfHead(e, h.y, h));
       // The main beam is the lower edge, so stems from above run through to it.
       const tip = yAt(xs[i]) - (hang.includes(e) ? 0 : (e.value.flags - 1) * 15);
-      this.overlay.push(line(xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), xs[i], tip, STEM));
+      if (e.el.stem !== 'none') this.overlay.push(line(xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), xs[i], tip, STEM));
     });
     this.overlay.push(this.beamStrokes(notes, xs, yAt, 1));
   }

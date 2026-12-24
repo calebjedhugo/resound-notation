@@ -460,6 +460,9 @@ function readPart(partEl, partId, report, grid) {
         else if (ties.includes('let-ring')) note.letRing = true;
         const head = childText(el, 'notehead');
         if (head && head !== 'normal') note.notehead = head;
+        const look = child(el, 'notehead') ? child(el, 'notehead').attrs : {};
+        if (look.filled) note.filled = look.filled === 'yes';
+        if (look.parentheses === 'yes') note.headParens = true;
         const acc = child(el, 'accidental');
         if (acc) {
           if (acc.attrs.parentheses === 'yes') note.accidental = 'parenthesized';
