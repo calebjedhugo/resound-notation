@@ -536,10 +536,10 @@ export class SystemDrawer {
       if (si === '-') parts.push(mark); else this.onStaff(Number(si), mark, a, b, yOf(Number(p)), yOf(Number(p)));
     }
     if (e.dots) {
-      e.dotYs.forEach((y) => {
+      e.dotsAt.forEach(({ staff, y }) => {
         for (let i = 0; i < e.dots; i += 1) {
           const dot = this.glyph('dot', x + e.dotX + i * 11 * sc, y, sc, ' class="augmentation-dot"');
-          if (e.crossStaff) this.onStaff(e.notes[0].staff.index, dot, x, x, y, y); else parts.push(dot);
+          if (staff !== e.staff) this.onStaff(staff.index, dot, x, x, y, y); else parts.push(dot);
         }
       });
     }
@@ -568,49 +568,50 @@ export class SystemDrawer {
     t.late.push(svg);
   }
 
-  /** Where a stem would end on its own, in staff coordinates. */
-  stemEnd(e) {
+  /** Where a stem would end on its own, in the coordinates of its heads. */
+  stemEnd(e, ys = e.heads.map((h) => h.y)) {
     const dir = e.stemDown ? 1 : -1;
-    const head = Math.max(...e.heads.map((h) => (dir * (h.y - 40)) / SP));
+    const head = Math.max(...ys.map((y) => (dir * (y - 40)) / SP));
     return 40 + dir * SP * stemReach(head, { flags: e.value.flags, scale: e.scale });
   }
 
   drawStem(s, parts, e) {
     if (!e.value.stem || e.el.stem === 'none' || !e.heads.length) return;
-    const ys = e.heads.map((h) => h.y);
-    const y0 = e.stemDown ? Math.min(...ys) + 2 : Math.max(...ys) - 2;
-    let y1 = this.stemEnd(e);
-    const strokes = typeof e.el.tremolo === 'number' ? e.el.tremolo : 0;
-    if (strokes) y1 += (e.stemDown ? 1 : -1) * Math.max(0, strokes - 1) * 6;
-    const svg = line(e.stemX, y0, e.stemX, y1, STEM, ' class="note-stem"');
-    e.stemTip = y1;
-    let flag = '';
-    if (e.value.flags) {
-      flag = this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - STEM / 2, y1, e.scale, ' class="flag"');
-    }
-    const trem = strokes ? this.tremolo(e, strokes, y1) : '';
-    if (e.crossStaff && e.heads.every((h) => h.note.staff !== e.staff)) {
-      this.onStaff(e.notes[0].staff.index, svg + flag + trem, e.stemX - 1, e.stemX + (flag ? 22 : 1), Math.min(y0, y1), Math.max(y0, y1));
+    const [upper, lower] = this.stavesOf([e]);
+    if (upper !== lower) { this.crossBeams.push({ split: true, notes: [e], upper, lower, levels: 0 }); return; }
+    const { svg, y0 } = this.stemInk(e);
+    const [top, bottom] = [Math.min(y0, e.stemTip), Math.max(y0, e.stemTip)];
+    if (e.crossStaff) {
+      this.onStaff(e.notes[0].staff.index, svg, e.stemX - 1, e.stemX + (e.value.flags ? 22 : 1), top, bottom);
       return;
     }
-    if (e.crossStaff) { // a chord spread over two staves
-      this.later.push(() => {
-        const abs = e.heads.map((h) => this.staves[h.note.staff.index].y + h.y);
-        const own = this.staves[e.staff.index].y;
-        const far = e.stemDown ? Math.max(...abs) + 3.5 * SP : Math.min(...abs) - 3.5 * SP;
-        this.overlay.push(line(e.stemX, e.stemDown ? Math.min(...abs) : Math.max(...abs), e.stemX, far, STEM));
-        e.stemTip = far - own;
-      });
-      return;
-    }
-    parts.push(svg, flag, trem);
-    if (trem) s.sky.add(...e.tremoloInk);
-    s.sky.add(e.stemX - 1, e.stemX + (flag ? 20 : 1), Math.min(y0, y1), Math.max(y0, y1));
+    parts.push(svg);
+    if (e.tremoloInk) s.sky.add(...e.tremoloInk);
+    s.sky.add(e.stemX - 1, e.stemX + (e.value.flags ? 20 : 1), top, bottom);
   }
 
-  tremolo(e, strokes, tip) {
+  /** The highest and the lowest staff these notes are printed on. */
+  stavesOf(notes) {
+    const on = notes.flatMap((e) => e.heads.map((h) => h.note.staff.index));
+    return [Math.min(...on), Math.max(...on)];
+  }
+
+  /** The stem of a note alone, with its flag and tremolo, for heads at `ys`. */
+  stemInk(e, ys = e.heads.map((h) => h.y)) {
+    const y0 = e.stemDown ? Math.min(...ys) + 2 : Math.max(...ys) - 2;
+    let tip = this.stemEnd(e, ys);
+    const strokes = typeof e.el.tremolo === 'number' ? e.el.tremolo : 0;
+    if (strokes) tip += (e.stemDown ? 1 : -1) * Math.max(0, strokes - 1) * 6;
+    e.stemTip = tip;
+    const svg = [line(e.stemX, y0, e.stemX, tip, STEM, ' class="note-stem"')];
+    if (e.value.flags) svg.push(this.glyph(`flag${FLAG_NAMES[Math.min(8, e.value.flags) - 1]}${e.stemDown ? 'Down' : 'Up'}`, e.stemX - STEM / 2, tip, e.scale, ' class="flag"'));
+    if (strokes) svg.push(this.tremolo(e, strokes, tip, ys));
+    return { svg: svg.join(''), y0 };
+  }
+
+  tremolo(e, strokes, tip, ys) {
     const n = Math.min(5, strokes);
-    const near = e.stemDown ? Math.max(...e.heads.map((h) => h.y)) : Math.min(...e.heads.map((h) => h.y));
+    const near = e.stemDown ? Math.max(...ys) : Math.min(...ys);
     const mid = e.value.flags || e.beam ? tip + (e.stemDown ? -1 : 1) * (e.value.flags * 15 + n * 7) : (near + tip) / 2 + (e.stemDown ? 4 : -4);
     return this.strokes(e, n, mid);
   }
@@ -717,19 +718,16 @@ export class SystemDrawer {
     beam.strokes = null;
     if (notes.length < 2) { notes.forEach((e) => { const p = []; this.drawStem(s, p, e); this.voiceOut(s, e.voice).push(...p); }); return; }
     if (beam.cross) {
-      const top = Math.min(...notes.map((e) => e.notes[0].staff.index));
-      const inUpper = notes.filter((e) => e.notes[0].staff.index === top);
-      const inLower = notes.filter((e) => e.notes[0].staff.index !== top);
-      if (inUpper.length && inLower.length) {
+      const [upper, lower] = this.stavesOf(notes);
+      if (upper !== lower) {
         const levels = Math.max(...notes.map((e) => e.value.flags));
-        this.crossBeams.push({
-          upper: top, lower: Math.max(...inLower.map((e) => e.notes[0].staff.index)),
-          reach: Math.max(...inUpper.flatMap((e) => e.heads.map((h) => h.y))) - Math.min(...inLower.flatMap((e) => e.heads.map((h) => h.y))) + 5.2 * SP + (levels - 1) * 15,
-        });
-        const c = this.crossBeams[this.crossBeams.length - 1];
-        Object.assign(c, { beam, notes, hang: inUpper, levels });
-        if (beam.split) return;
-        inUpper.forEach((e) => this.staves[top].sky.add(e.stemX - 2, e.stemX + 2, e.top, e.bottom + 1.6 * SP));
+        const c = { beam, split: beam.split, notes, upper, lower, levels };
+        this.crossBeams.push(c);
+        if (c.split) return;
+        c.hang = notes.filter((e) => e.notes[0].staff.index === upper);
+        const stand = notes.filter((e) => !c.hang.includes(e));
+        c.reach = Math.max(...c.hang.flatMap((e) => e.heads.map((h) => h.y))) - Math.min(...stand.flatMap((e) => e.heads.map((h) => h.y))) + 5.2 * SP + (levels - 1) * 15;
+        c.hang.forEach((e) => this.staves[upper].sky.add(e.stemX - 2, e.stemX + 2, e.top, e.bottom + 1.6 * SP));
         this.later.push(() => this.drawCrossBeam(c));
         return;
       }
@@ -841,12 +839,12 @@ export class SystemDrawer {
     const key = `${c.upper}|${c.lower}`;
     const [up, low] = [this.staves[c.upper], this.staves[c.lower]];
     const { room, stem } = this.crossRoom.get(c.beam) || {}; // the beam stays above `room`, in the lower staff's units
-    const wanted = Math.min(80 + 9 * SP, c.beam.split ? 0 : c.reach);
+    const wanted = Math.min(80 + 9 * SP, c.split ? 0 : c.reach);
     const held = room === undefined ? 0 : this.crossLowest(c, 0) + stem + c.levels * 15 - room;
     c.apart = Math.max(this.floorBetween(up, low), wanted, held, this.apart.get(key) || 0);
     this.apart.set(key, c.apart);
     c.ink = [];
-    if (c.beam.split) { this.drawSplitBeam(c); return; }
+    if (c.split) { this.drawSplit(c); return; }
     const { yAt, stems, xs } = this.crossBeamShape(c, 0, c.apart);
     stems.forEach(([x, y0, y1], i) => c.ink.push({ x0: x - 2, x1: x + 2, y0: Math.min(y0, y1), y1: Math.max(y0, y1), stands: !c.hang.includes(c.notes[i]) }));
     for (let i = 1; i < xs.length; i += 1) c.ink.push({ x0: xs[i - 1], x1: xs[i], y0: Math.min(yAt(xs[i - 1]), yAt(xs[i])) - c.levels * 15 + 5, y1: Math.max(yAt(xs[i - 1]), yAt(xs[i])) });
@@ -897,20 +895,27 @@ export class SystemDrawer {
     this.overlay.push(this.beamStrokes(c.notes, xs, yAt, 1));
   }
 
-  /** The beam of a chord on both staves lies outside them, like that of one staff. */
-  drawSplitBeam(c) {
+  /**
+   * A chord on both staves has one stem through all its heads, and the stem or
+   * its beam ends outside them, like that of a chord on the staff there.
+   */
+  drawSplit(c) {
     const down = c.notes[0].stemDown;
     const index = down ? c.lower : c.upper;
     const t = this.staves[index];
     const shift = (staff) => (staff.index === index ? 0 : down ? -c.apart : c.apart);
-    t.late.push(this.beamInk(c.notes, down ? 1 : -1, (e, y, h) => y + shift(h.note.staff)).svg);
+    const heads = (e) => e.heads.map((h) => h.y + shift(h.note.staff));
+    t.late.push(c.beam ? this.beamInk(c.notes, down ? 1 : -1, (e, y, h) => y + shift(h.note.staff)).svg : this.stemInk(c.notes[0], heads(c.notes[0])).svg);
     c.notes.forEach((e, i) => {
-      const ys = e.heads.map((h) => h.y + shift(h.note.staff));
+      const [y0, y1] = [Math.min(e.stemTip, ...heads(e)), Math.max(e.stemTip, ...heads(e))];
       if (i) t.sky.add(c.notes[i - 1].stemX, e.stemX, Math.min(c.notes[i - 1].stemTip, e.stemTip), Math.max(c.notes[i - 1].stemTip, e.stemTip));
+      // Between the staves the stem is no edge of either: there it is an obstacle of its own.
+      t.sky.add(e.stemX - 2, e.stemX + (e.value.flags && !c.beam ? 22 : 2), down ? Math.max(0, y0) : y0, down ? y1 : Math.min(80, y1));
+      if (e.tremoloInk) t.sky.add(...e.tremoloInk);
       const toUpper = down ? c.apart : 0;
-      c.ink.push({ x0: e.stemX - 2, x1: e.stemX + 2, y0: Math.min(e.stemTip, ...ys) + toUpper, y1: Math.max(e.stemTip, ...ys) + toUpper, stands: true });
+      c.ink.push({ x0: e.stemX - 2, x1: e.stemX + 2, y0: y0 + toUpper, y1: y1 + toUpper, stands: true });
     });
-    c.notes.forEach((e) => { e.stemTip -= shift(e.notes[0].staff); });
+    c.notes.forEach((e) => { e.outerTip = e.stemTip; e.stemTip -= shift(e.notes[0].staff); });
   }
 
   /**
@@ -1224,7 +1229,8 @@ export class SystemDrawer {
       const mx = stemSide && !lifted && !harmonic ? e.stemX : cx;
       let y = above ? e.top : e.bottom;
       if (split) y = above ? Math.min(...near) - 10 : Math.max(...near) + 10;
-      if (stemSide) y = above ? Math.min(e.stemTip, e.top) : Math.max(e.stemTip, e.bottom);
+      const tip = split ? e.outerTip : e.stemTip;
+      if (stemSide) y = above ? Math.min(tip, y) : Math.max(tip, y);
       if (strong) {
         // Clear of the staff and of what stands right over the note, not of what is beside it.
         const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) + 1;
@@ -1419,7 +1425,7 @@ export class SystemDrawer {
   /** Does a slur whose end has moved meet the dots of its first note, or the accidentals of its last? */
   meetsOwn(shape, e, isStart, off) {
     const ink = isStart
-      ? (e.dots ? e.dotYs.map((y) => [e.x + e.dotX, e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 8, y - 4, y + 4]) : [])
+      ? (e.dots ? e.dotsAt.filter((d) => d.staff === e.notes[0].staff).map(({ y }) => [e.x + e.dotX, e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 8, y - 4, y + 4]) : [])
       : e.heads.filter((h) => h.accidental).flatMap((h) => signInk(h.accidental.glyph, e.x + h.accidental.dx, h.y, e.scale));
     return this.slurPoints(...shape).some(([x, y]) => ink.some(([x0, x1, y0, y1]) => x > x0 - 5 && x < x1 + 5 && y - off > y0 - 5 && y - off < y1 + 5));
   }
@@ -1487,9 +1493,10 @@ export class SystemDrawer {
         ink.add(e.x + h.dx, e.x + h.dx + HEAD_W, y - 10, y + 10);
         if (h.accidental && (e.at > q.from.e.at + EPS || lead)) signInk(h.accidental.glyph, e.x + h.accidental.dx, y, e.scale).forEach((b) => ink.add(...b));
       }
-      if (e.stemTip === undefined || (only && e.notes[0].staff !== only.staff)) continue; // eslint-disable-line no-continue
-      const y = top(e.notes[0].staff);
-      ink.add(e.stemX, e.stemX, y + Math.min(e.heads[0].y, e.stemTip), y + Math.max(e.heads[0].y, e.stemTip));
+      const foot = e.heads.find((h) => !only || h.note.staff === only.staff);
+      if (!foot || e.stemTip === undefined || (only && e.notes[0].staff !== only.staff)) continue; // eslint-disable-line no-continue
+      const [from, to] = [top(foot.note.staff) + foot.y, top(e.notes[0].staff) + e.stemTip];
+      ink.add(e.stemX, e.stemX, Math.min(from, to), Math.max(from, to));
     }
     if (stacks) {
       for (const s of only ? [only] : this.staves) for (const b of s.sky.boxes) {

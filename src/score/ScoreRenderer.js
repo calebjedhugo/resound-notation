@@ -101,8 +101,11 @@ export class ScoreRenderer {
    */
   leaveCrossBeams() {
     const { staves } = this.model;
-    const beams = this.model.voices.flatMap((v) => v.beams).filter((b) => b.cross).map((b) => {
-      const notes = b.entries.filter((e) => !e.rest);
+    // The stem of a chord on both staves stands between them like a beam.
+    const alone = (e) => e.split && !e.hidden && !e.beam && e.value.stem && e.el.stem !== 'none';
+    const crossing = this.model.voices.flatMap((v) => [...v.beams.filter((b) => b.cross).map((b) => b.entries), ...v.events.filter((ev) => alone(ev.entry)).map((ev) => [ev.entry])]);
+    const beams = crossing.map((list) => {
+      const notes = list.filter((e) => !e.rest);
       const on = notes.flatMap((e) => e.notes.map((n) => n.staff.index));
       return { notes, from: notes[0].at, to: notes[notes.length - 1].at, hi: Math.min(...on), lo: Math.max(...on) };
     });

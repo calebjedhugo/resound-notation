@@ -8,7 +8,7 @@
 import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
-import { clefParts } from './model.js';
+import { clefParts, stemDownFor } from './model.js';
 import { getKeySignature } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -75,22 +75,35 @@ export function headFor(note, value) {
 
 export const yOf = (pos) => 40 - pos * (SP / 2);
 
-/** Heads of one chord: seconds sit on opposite sides of the stem. */
+/** The parts of a list that lie on each staff, the upper staff first. */
+function byStaff(list, noteOf) {
+  const staves = [...new Set(list.map((x) => noteOf(x).staff))].sort((a, b) => a.index - b.index);
+  return staves.length > 1 ? staves.map((staff) => list.filter((x) => noteOf(x).staff === staff)) : [list];
+}
+
+/**
+ * Heads of one chord, from the foot of its stem to the tip. Seconds sit on
+ * opposite sides of the stem, on each staff by itself.
+ */
 function placeHeads(entry, notes, scale = 1) {
-  const down = entry.stemDown;
-  const ordered = down ? [...notes].sort((a, b) => b.pos - a.pos) : [...notes].sort((a, b) => a.pos - b.pos);
-  let prev = null;
-  let displaced = false;
-  const heads = ordered.map((n) => {
-    const h = headFor(n, entry.value);
-    const w = width(h.glyph) * scale;
-    displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
-    prev = n.pos;
-    return {
-      note: n, shape: headShape(n, entry.value), ...h, w, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
-    };
-  });
-  return heads;
+  const parts = byStaff(notes, (n) => n);
+  // Without a stem the parts on two staves are two chords, unless a second voice fixes the side.
+  const apart = parts.length > 1 && !entry.value.stem && !(entry.forced && !entry.alone);
+  const place = (part) => {
+    const down = apart ? stemDownFor(part.map((n) => n.pos)) : entry.stemDown;
+    let prev = null;
+    let displaced = false;
+    return [...part].sort((a, b) => (down ? b.pos - a.pos : a.pos - b.pos)).map((n) => {
+      const h = headFor(n, entry.value);
+      const w = width(h.glyph) * scale;
+      displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
+      prev = n.pos;
+      return {
+        note: n, shape: headShape(n, entry.value), ...h, w, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
+      };
+    });
+  };
+  return (entry.stemDown ? parts : parts.reverse()).flatMap(place);
 }
 
 /** Stack accidentals leftward: nearest free column, outer notes first. */
@@ -164,7 +177,7 @@ function headInk(entry, scale, flagged, dx = 0) {
     }
   }
   const x = dx + entry.dotX;
-  if (entry.dots) entry.dotYs.forEach((y) => ink.push({ staff: entry.heads[0].note.staff, x0: x, x1: x + 8 * scale + (entry.dots - 1) * 11 * scale, y0: y - 4, y1: y + 4 }));
+  if (entry.dots) entry.dotsAt.forEach(({ staff, y }) => ink.push({ staff, x0: x, x1: x + 8 * scale + (entry.dots - 1) * 11 * scale, y0: y - 4, y1: y + 4 }));
   return ink;
 }
 
@@ -223,9 +236,11 @@ function layoutStack(entries) {
     }
   }
   const accidentals = [];
+  const lefts = new Map(); // where the heads on each staff begin
   for (const e of sounding) {
     for (const h of e.heads) {
       left = Math.min(left, e.dx + h.dx);
+      lefts.set(h.note.staff, Math.min(lefts.get(h.note.staff) || 0, e.dx + h.dx));
       right = Math.max(right, e.dx + h.dx + h.w);
       if (h.note.accidental) {
         const it = { glyph: h.note.accidental, y: h.y, scale: e.scale, parens: h.note.accidentalParens, entry: e, note: h.note };
@@ -247,18 +262,20 @@ function layoutStack(entries) {
   }
   const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
   if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
-  if (accidentals.length) left = placeAccidentals(accidentals, headLeft);
+  if (accidentals.length) left = Math.min(left, ...byStaff(accidentals, (it) => it.note).map((part) => placeAccidentals(part, lefts.get(part[0].note.staff))));
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
     const flag = e.value.flags && !e.beam && !e.stemDown && e.value.stem && e.el.stem !== 'none';
     e.dotX = Math.max(right - e.dx, flag ? (HEAD_W + FLAG_W) * e.scale : 0) + 7;
-    const taken = new Set();
-    e.dotYs = [...e.heads].sort((a, b) => b.note.pos - a.note.pos).map((h) => {
-      let p = h.note.pos % 2 === 0 ? h.note.pos + (e.forced === 'down' && !e.alone ? -1 : 1) : h.note.pos;
-      if (taken.has(p)) p -= 2;
-      taken.add(p);
-      return yOf(p);
+    e.dotsAt = byStaff(e.heads, (h) => h.note).flatMap((part) => {
+      const taken = new Set();
+      return [...part].sort((a, b) => b.note.pos - a.note.pos).map((h) => {
+        let p = h.note.pos % 2 === 0 ? h.note.pos + (e.forced === 'down' && !e.alone ? -1 : 1) : h.note.pos;
+        if (taken.has(p)) p -= 2;
+        taken.add(p);
+        return { staff: h.note.staff, y: yOf(p) };
+      });
     });
   }
   right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + e.dotX + e.dots * 11));
