@@ -319,6 +319,7 @@ export class SystemDrawer {
       return;
     }
     for (const e of sb.entries) {
+      (e.signs || []).forEach((q) => { q.absX = (q.col < b.colX.length ? b.colX[q.col] : b.contentEnd) + q.x; });
       if (e.graces.length && (e.hidden || e.rest)) this.drawGraces(s, this.voiceOut(s, e.voice), e, b);
       if (e.hidden) continue; // eslint-disable-line no-continue
       const out = this.voiceOut(s, e.voice);
@@ -1000,32 +1001,42 @@ export class SystemDrawer {
         s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
       }
       if (e.articulations.includes('fermata')) put(`fermata${FERMATAS[e.el.fermata] || ''}${below ? 'Below' : 'Above'}`, !below);
-      const right = e.x + (e.dots ? 40 : 30);
-      if (e.articulations.includes('breath')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('breathMarkComma', x, -4)); s.sky.add(x, x + 13, -26, 0); }
-      if (e.articulations.includes('caesura')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('caesura', x - 12, 20)); s.sky.add(x - 12, x + 20, -24, 20); }
     }
     for (const t of this.spanners.trills.get(s.staff) || []) {
       const z = t.to ? t.to.at + t.to.dur : t.from.at + t.from.dur;
       if (t.from.at >= this.end - EPS || z <= this.start + EPS) continue; // eslint-disable-line no-continue
       const here = t.from.at >= this.start - EPS && t.from.x !== undefined;
       const x0 = here ? (t.from.trillAt ? t.from.trillAt.x1 + 4 : t.from.x) : this.x0 + this.preludeW - 8;
-      const x1 = Math.max(x0 + 12, z >= this.end - EPS ? this.x1 - 10 : this.xAt(z) - 14);
+      const sign = z <= this.end + EPS && (t.to || t.from).signs[0];
+      const x1 = Math.max(x0 + 12, Math.min(z >= this.end - EPS ? this.x1 - 10 : this.xAt(z) - 14, sign ? sign.absX - 8 : Infinity));
       let y = here && t.from.trillAt ? t.from.trillAt.y - 10 : null;
       if (y === null || s.sky.topIn(x0 + 6, x1) < y + 8) y = this.outside(s, x0, x1, true, 14)[0] + 7;
       s.sky.add(x0, x1, y - 7, y + 7);
       s.out.push(this.wavy(x0, x1, y));
     }
+    this.drawBreaths(s);
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
     this.drawPairTremolos(s, entries);
   }
 
-  gapAfter(s, e, from) {
-    const { events } = e.voice;
-    const next = events[events.indexOf(e.ev) + 1];
-    const graces = next ? next.entry.graces.filter((g) => !g.after && g.sys === this) : [];
-    const end = graces.length ? graces[0].absX : this.xAt(Math.min(e.at + e.dur, this.end), false);
-    const limit = e.at + e.dur >= this.end - EPS ? this.x1 : end;
-    return Math.max(from, limit - 26);
+  /**
+   * Breath marks and caesuras, at the end of their note's time. A comma stands on
+   * the staff, a caesura across its top line; both rise with a note above the
+   * staff, and over whatever else is in their way.
+   */
+  drawBreaths(s) {
+    for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const { glyph, absX } of e.signs) {
+      const m = box(glyph);
+      const comma = glyph === 'breathMarkComma';
+      const head = Math.min(Infinity, ...(e.heads || []).filter((h) => h.note.staff === s.staff).map((h) => h.y));
+      // Other notes or a beam may run through the staff here, where only a comma is clear of them.
+      const busy = s.staff.bars[b.bi].polyphonic || (e.beam && e.beam.entries[e.beam.entries.length - 1] !== e);
+      let y = Math.min(comma || busy ? -4 : SP, head + (comma ? -18 : 10));
+      const ink = s.sky.topIn(absX + 2, absX + m.x1 - 2);
+      if (ink < 0) y = Math.min(y, ink - SP / 2);
+      s.out.push(this.glyph(glyph, absX - m.x0, y, 1, ` class="${comma ? 'breath' : 'caesura'}"`));
+      s.sky.add(absX, absX + m.x1 - m.x0, y + m.y0, y);
+    }
   }
 
   /** A run of wiggles, centred on y; the last one ends at or before x1. */
