@@ -21,10 +21,21 @@ const THICK = 10;
 const BEAM = 10;
 const BEAM_GAP = 5;
 const LYRIC = 34;
+const SLUR_GAP = 11; // from a note's ink to the tip of its slur
+const SLUR_THICK = 6.65; // between the control points of a slur's two edges
 const r1 = (v) => Math.round(v * 100) / 100;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${w}"${extra}/>`;
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
+
+/** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below. */
+const signInk = (glyph, x, y, scale = 1) => {
+  const b = box(glyph);
+  const at = (x0, x1, y0, y1) => [x + x0 * scale, x + x1 * scale, y + y0 * scale, y + y1 * scale];
+  if (glyph === 'flat') return [at(0, 4, b.y0, b.y1), at(4, b.x1, -12, b.y1)];
+  if (glyph === 'natural') return [at(0, b.x1 - 4, b.y0, 15), at(b.x1 - 4, b.x1, -15, b.y1)];
+  return [at(0, b.x1, b.y0, b.y1)];
+};
 
 const CLEFS = {
   treble: ['gClef', 60], french: ['gClef', 80], bass: ['fClef', 20], baritone: ['fClef', 40], percussion: ['unpitchedPercussionClef1', 40], alto: ['cClef', 40], tenor: ['cClef', 20], soprano: ['cClef', 80], mezzo: ['cClef', 60],
@@ -184,8 +195,8 @@ export class SystemDrawer {
 
   drawStaff(s) {
     const { staff } = s;
-    // The skyline without the staff itself, for curves that may run inside it.
-    s.sky.ink = new Skyline(0, this.endX + 40 / s.k);
+    // All ink but the staff itself, for slurs, which may run inside it.
+    s.sky.boxes = [];
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) changes.push({ x: this.xAt(c.at) - 6, lines: c.lines });
@@ -737,16 +748,48 @@ export class SystemDrawer {
       if (xz - xa < 14) { const c = (xa + xz) / 2; xa = c - 8; xz = c + 8; }
       const ya = y + (up ? -1 : 1) * (single ? 13 : 5);
       target.late.push(this.arc(xa, ya, xz, ya, up, Math.min(18, 8 + (xz - xa) * 0.05), 'tie', 4));
-      const h = Math.min(18, 8 + (xz - xa) * 0.05) * 0.75;
-      target.sky.add(xa + 4, xz - 4, up ? ya - h : ya, up ? ya : ya + h);
+      // In eight pieces, so that a slur can follow the tie's curve.
+      const h = Math.min(18, 8 + (xz - xa) * 0.05) * 3;
+      const [x0, dx] = [xa + 4, (xz - xa - 8) / 8];
+      for (let i = 0; i < 8; i += 1) {
+        const top = h * Math.max((i / 8) * (1 - i / 8), ((i + 1) / 8) * (1 - (i + 1) / 8), i === 3 || i === 4 ? 0.25 : 0);
+        target.sky.add(x0 + i * dx, x0 + (i + 1) * dx, up ? ya - top : ya, up ? ya : ya + top, src.voice);
+      }
     }
   }
 
-  arc(xa, ya, xz, yz, up, h, cls, thick = 5, dashed = false) {
+  /**
+   * The inner control points of a slur whose bow is h1 and h2 high. It leans with
+   * the line between its ends; what a high bow has over that stands upright.
+   */
+  bow([xa, ya], [xz, yz], up, h1, h2) {
+    const slope = Math.max(-1, Math.min(1, (yz - ya) / Math.max(1, xz - xa)));
+    const ux = 1 / Math.hypot(1, slope);
+    const uy = slope * ux;
+    const len = Math.hypot(xz - xa, yz - ya);
+    const arm = Math.min(len * 0.3, 10 + len * 0.2, 130);
+    const d = up ? -1 : 1;
+    const lean = Math.min(h1, h2, 28);
+    const [x1, x2] = [-1, 1].map((k) => Math.max(0, Math.min((xz - xa) * 0.6, (arm + k * d * lean * slope) * ux)));
+    const rise = (h) => d * (h - lean + lean * ux);
+    return [xa + x1, ya + arm * uy + rise(h1), xz - x2, yz - arm * uy + rise(h2)];
+  }
+
+  /** A slur with the two heights of its bow, tapered to its ends. */
+  slurPath(from, to, up, h1, h2, dashed) {
+    const side = (t) => this.bow(from, to, up, h1 - t, h2 - t).map(r1);
+    const [a, z] = [from.map(r1).join(' '), to.map(r1).join(' ')];
+    const [x1, y1, x2, y2] = side(0);
+    const outer = `M${a}C${x1} ${y1} ${x2} ${y2} ${z}`;
+    if (dashed) return `<path class="slur" d="${outer}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="9 7"/>`;
+    const [i1, j1, i2, j2] = side(SLUR_THICK);
+    return `<path class="slur" d="${outer}C${i2} ${j2} ${i1} ${j1} ${a}Z" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`;
+  }
+
+  arc(xa, ya, xz, yz, up, h, cls, thick = 5) {
     const d = up ? -1 : 1;
     const c = Math.min((xz - xa) * 0.3, 60);
     const outer = `M${r1(xa)} ${r1(ya)}C${r1(xa + c)} ${r1(ya + d * h)} ${r1(xz - c)} ${r1(yz + d * h)} ${r1(xz)} ${r1(yz)}`;
-    if (dashed) return `<path class="${cls}" d="${outer}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="9 7"/>`;
     const i = h - thick * 1.33;
     return `<path class="${cls}" d="${outer}C${r1(xz - c)} ${r1(yz + d * i)} ${r1(xa + c)} ${r1(ya + d * i)} ${r1(xa)} ${r1(ya)}Z" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`;
   }
@@ -796,22 +839,33 @@ export class SystemDrawer {
   /** Where a slur meets a note, on the given side. */
   slurAnchor(end, up, isStart) {
     const { e, g } = end;
+    if (g && g.tip !== undefined && up !== Boolean(g.stemDown)) return { x: g.stemX + (isStart ? 5 : -2), y: g.tip + (up ? -7 : 7) };
     if (g) return { x: g.absX + (HEAD_W * GRACE) / 2, y: up ? g.top - 6 : g.bottom + 6 };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
     const stemThere = e.value.stem && e.stemTip !== undefined && (up ? !e.stemDown : e.stemDown);
+    const d = up ? -1 : 1;
     if (stemThere) {
-      if (e.beam || e.value.flags) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + (up ? -7 : 7) };
-      return { x: e.stemX + (isStart ? 5 : -5), y: e.stemTip + (up ? -3 : 3) };
+      const beam = e.beam ? e.beam.entries.filter((o) => o.stemTip !== undefined && !o.hidden) : [];
+      const over = beam.length > 1 ? e !== beam[isStart ? beam.length - 1 : 0] : isStart && e.value.flags;
+      // Over a beam or a flag; else beside the stem, on the side the slur goes.
+      if (over || (e.beam && e.beam.cross)) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + d * (e.beam && e.beam.cross ? 7 : SLUR_GAP) };
+      const head = up ? e.top : e.bottom;
+      const y = d * Math.max(d * head + SLUR_GAP, Math.min(d * head + 41, d * e.stemTip - 18));
+      return { x: e.stemX + (isStart ? 12 : up ? -9 : -13), y, beside: true };
     }
-    return { x: e.x + (HEAD_W * e.scale) / 2, y: up ? e.top - 6 : e.bottom + 6 };
+    let y = (up ? e.top : e.bottom) + d * SLUR_GAP;
+    // The tip of a slur never lies on a staff line.
+    const line = Math.round(y / SP) * SP;
+    if (line >= 0 && line <= 80 && Math.abs(y - line) < 3.5) y = line + d * 3.5;
+    return { x: e.x + (HEAD_W * e.scale) / 2, y };
   }
 
   /**
    * Ink of the notes under a slur between two staves: of one staff in its own
    * units, or of all staves, once they are placed, in those of the system.
    */
-  crossInk(q, only) {
-    const ink = new Skyline(0, this.endX + 40);
+  crossInk(q, only, step) {
+    const ink = new Skyline(0, this.endX + 40, step);
     const voices = [q.from.e.voice, q.to.e.voice];
     const list = this.staves.flatMap((s) => this.staffEntries(s))
       .filter((e) => e.heads && voices.includes(e.voice) && e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS);
@@ -821,16 +875,90 @@ export class SystemDrawer {
         if (only && h.note.staff !== only.staff) continue; // eslint-disable-line no-continue
         const y = top(h.note.staff) + h.y;
         ink.add(e.x + h.dx, e.x + h.dx + HEAD_W, y - 10, y + 10);
-        if (h.accidental && e.at > q.from.e.at + EPS) {
-          const b = box(h.accidental.glyph);
-          ink.add(e.x + h.accidental.dx, e.x + h.accidental.dx + b.x1, y + b.y0, y + b.y1);
-        }
+        if (h.accidental && e.at > q.from.e.at + EPS) signInk(h.accidental.glyph, e.x + h.accidental.dx, y, e.scale).forEach((b) => ink.add(...b));
       }
       if (e.stemTip === undefined || (only && e.notes[0].staff !== only.staff)) continue; // eslint-disable-line no-continue
       const y = top(e.notes[0].staff);
       ink.add(e.stemX, e.stemX, y + Math.min(e.heads[0].y, e.stemTip), y + Math.max(e.heads[0].y, e.stemTip));
     }
     return ink;
+  }
+
+  /**
+   * Ink an ordinary slur has to clear: that of its own voice, and with `others`
+   * all else on the staff that does not lie wholly beyond the slur. Never the staff lines.
+   */
+  slurInk(q, s, up, [xa, ya], [xz, yz], others) {
+    const ink = this.crossInk(q, s, 4);
+    const voices = [q.from.e.voice, q.to.e.voice];
+    const signs = []; // already there, by their real shape
+    for (const e of this.staffEntries(s)) {
+      if (!voices.includes(e.voice) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
+      if (e.top !== undefined && !e.crossStaff) ink.add(e.x, e.x + (e.rest ? 20 : HEAD_W * e.scale), e.top, e.bottom);
+      for (const h of e.heads || []) if (h.accidental) signs.push(e.x + h.accidental.dx);
+      for (const g of e.graces) if (g.absX !== undefined) ink.add(g.absX, g.absX + HEAD_W * GRACE, Math.min(g.top, g.tip ?? g.top), Math.max(g.bottom, g.tip ?? g.bottom));
+    }
+    for (const b of s.sky.boxes) {
+      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0)) continue; // eslint-disable-line no-continue
+      const chord = ya + (yz - ya) * (((b.x0 + b.x1) / 2 - xa) / Math.max(1, xz - xa));
+      if (voices.includes(b.voice) || (others && (up ? b.y1 > chord : b.y0 < chord))) ink.add(b.x0, b.x1, b.y0, b.y1);
+    }
+    return ink;
+  }
+
+  /** Points of a slur's outer edge. */
+  slurPoints(from, to, up, h1, h2) {
+    const [x1, y1, x2, y2] = this.bow(from, to, up, h1, h2);
+    const n = Math.max(12, Math.ceil((to[0] - from[0]) / 5));
+    return Array.from({ length: n + 1 }, (_, i) => {
+      const t = i / n;
+      const m = 1 - t;
+      const mix = (a, b, c, e) => m * m * m * a + 3 * m * m * t * b + 3 * m * t * t * c + t * t * t * e;
+      return [mix(from[0], x1, x2, to[0]), mix(from[1], y1, y2, to[1]), t];
+    });
+  }
+
+  /**
+   * Bend a slur until it clears the ink under it. Its middle rises first, more so on
+   * the side of the obstacle, up to `top`; only then an end moves, as `ends` says.
+   * Far from its ends it keeps a good distance (`pads`) if a modest bow gives it that.
+   */
+  fitSlur(from, to, up, ink, { pads, top, ends, limit = Infinity }) {
+    const d = up ? -1 : 1;
+    const span = to[0] - from[0];
+    const rise = Math.abs(to[1] - from[1]);
+    const len = Math.hypot(span, rise);
+    const base = Math.min(56, top, Math.max(13 + len * 0.08, 6 + len * 0.185) + Math.max(0, rise - span * 0.25) * 0.25);
+    let [a, z, h1, h2] = [from, to, base, base];
+    let p = 0;
+    for (let k = 0; k < 90; k += 1) {
+      let hit = 0;
+      let at = 0;
+      for (const [x, y, t] of this.slurPoints(a, z, up, h1, h2)) {
+        const near = Math.min(x - a[0], z[0] - x);
+        const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
+        const over = near >= 9 && Number.isFinite(edge) ? d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4)) : 0;
+        if (over > hit) { hit = over; at = t; }
+      }
+      if (hit < 0.5) break;
+      const last = p === pads.length - 1;
+      const cap = last ? top : Math.min(top, base * 1.5 + 6);
+      if (Math.max(h1, h2) < cap - 0.5) {
+        const [k1, k2] = [3 * (1 - at) ** 2 * at, 3 * (1 - at) * at ** 2];
+        const by = Math.min(12, hit) / (k1 * k1 + k2 * k2);
+        [h1, h2] = [h1 + by * k1, h2 + by * k2];
+        [h1, h2] = [Math.min(cap, Math.max(h1, h2 * 0.6)), Math.min(cap, Math.max(h2, h1 * 0.6))];
+      } else if (Math.min(h1, h2) < cap - 0.5) [h1, h2] = [cap, cap];
+      else if (!last) { p += 1; [h1, h2] = [base, base]; }
+      else {
+        const [first, second] = ends(at > 0.5);
+        const by = d * Math.min(6, hit);
+        if (first) a = [a[0], a[1] + by];
+        if (second) z = [z[0], z[1] + by];
+        if (Math.max(Math.abs(a[1] - from[1]), Math.abs(z[1] - to[1])) > limit) return null;
+      }
+    }
+    return [a, z, up, h1, h2];
   }
 
   drawSlurs() {
@@ -883,6 +1011,7 @@ export class SystemDrawer {
         // From a grace note to the note right after it: to the head, not to the stem's end.
         if (A && Z && q.from.g && !q.to.g && q.to.e.heads && q.to.e.at < q.from.e.at + q.from.e.dur + EPS) {
           const { e } = q.to;
+          Z.beside = false;
           const low = Math.max(e.bottom + 4, ...e.heads.filter((n) => n.accidental).map((n) => n.y + box(n.accidental.glyph).y1));
           if (up) Object.assign(Z, { x: e.x + (HEAD_W * e.scale) / 2, y: e.top - 6 });
           else Object.assign(Z, { x: e.stemDown ? e.stemX - 5 : e.x + (HEAD_W * e.scale) / 2, y: low + 4 });
@@ -913,49 +1042,34 @@ export class SystemDrawer {
         const level = A || Z ? null : open(up ? -6 : 86, xa, xz);
         let ya = A ? A.y : level ?? open(Z.y, xa, Math.min(xz, xa + 2 * SP));
         let yz = Z ? Z.y : level ?? open(A.y, Math.max(xa, xz - 2 * SP), xz);
-        const d = up ? -1 : 1;
+        const [from, to] = [[xa, ya], [xz, yz]];
         const span = xz - xa;
-        let h = Math.min(56, 12 + span * 0.085);
-        // Half a slur may cross the staff lines to reach its note, and so may one between two hands.
-        const marks = cross ? this.crossInk(q, wait ? null : s) : a && z ? s.sky : s.sky.ink;
-        const plain = [ya, yz, h];
-        // Lift the arc until it clears everything between its ends.
-        for (let k = 0; k < 40; k += 1) {
-          let hit = 0;
-          let late = false;
-          const c = Math.min(span * 0.3, 60) / Math.max(1, span);
-          for (let i = 1; i < 16; i += 1) {
-            const t = i / 16;
-            const m = 1 - t;
-            const x = xa + span * (3 * m * m * t * c + 3 * m * t * t * (1 - c) + t * t * t);
-            if (x - xa < 9 || xz - x < 9) continue; // eslint-disable-line no-continue
-            const y = ya * m * m * m + 3 * m * m * t * (ya + d * h) + 3 * m * t * t * (yz + d * h) + yz * t * t * t;
-            const ink = (up ? marks.topIn : marks.bottomIn).call(marks, x - 5, x + 5);
-            const over = Number.isFinite(ink) ? d * (ink - y) + 6 : 0;
-            if (over > hit) { hit = over; late = t > 0.5; }
-          }
-          // The staff's own lines are not an obstacle for an inside slur.
-          if (hit <= 0 || (a && z && !cross && (up ? Math.min(ya, yz) > 0 : Math.max(ya, yz) < 80))) break;
-          if (h < Math.min(110, 24 + span * 0.28)) h += Math.min(8, hit + 1);
-          else {
-            // An obstacle near the open end moves that end alone.
-            const alone = half && !short && Boolean(a) === late;
-            const between = cross && !half; // two hands: the nearer end moves
-            if (between ? !late : !alone || z) ya += d * Math.min(6, hit);
-            if (between ? late : !alone || a) yz += d * Math.min(6, hit);
-            // Between two hands an end stays by its note, even if the arc then meets another voice.
-            if (wait && Math.max(Math.abs(ya - plain[0]), Math.abs(yz - plain[1])) > 3 * SP) { [ya, yz, h] = plain; break; }
-          }
-        }
-        const svg = this.arc(xa, ya, xz, yz, up, h, 'slur', 5, q.dashed);
+        // The end nearer an obstacle moves. Half a slur moves its open end alone, or both.
+        const ends = (late) => {
+          if (!half) return [!late, late];
+          const alone = !short && Boolean(a) === late;
+          return [!alone || z, !alone || a];
+        };
+        const top = Math.min(110, cross ? 24 + span * 0.28 : 16 + span * 0.7);
+        // An end beside a stem gives way to a neighbour's ink.
+        const place = ([x, y], end, ink) => {
+          if (cross || !end || !end.beside) return [x, y];
+          return [x, up ? Math.min(y, ink.topIn(x - 6, x + 6) - 6) : Math.max(y, ink.bottomIn(x - 6, x + 6) + 6)];
+        };
+        const fit = (ink, how) => this.fitSlur(place(from, A, ink), place(to, Z, ink), up, ink, { pads: [16, 10, 6], top, ends, ...how });
+        // Between two hands an end stays by its note, even if the arc then meets another voice.
+        // On one staff the slur's own notes come first if there is no way round all voices.
+        const shape = cross
+          ? fit(this.crossInk(q, wait ? null : s), { pads: [6], limit: wait ? 3 * SP : Infinity }) || fit(new Skyline(0, 1))
+          : fit(this.slurInk(q, s, up, from, to, true), { limit: 2 * SP }) || fit(this.slurInk(q, s, up, from, to, false));
+        const svg = this.slurPath(...shape, q.dashed);
         if (wait) { this.overlay.push(svg); return; }
         s.late.push(svg);
-        const n = Math.max(3, Math.ceil(span / 24));
-        for (let i = 0; i < n; i += 1) {
-          const t = (i + 0.5) / n;
-          const y = ya + (yz - ya) * t + d * h * 3 * t * (1 - t);
-          s.sky.add(xa + (span * i) / n, xa + (span * (i + 1)) / n, y - 3, y + 3);
-        }
+        this.slurPoints(...shape).forEach(([x1, y1], i, all) => {
+          if (!i) return;
+          const [x0, y0] = all[i - 1];
+          s.sky.add(x0, x1, Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, q.from.e.voice);
+        });
       };
       if (wait) this.later.push(run); else run();
     }
