@@ -37,6 +37,8 @@ const BAR_STYLES = {
   'heavy-heavy': 'heavyHeavy', heavy: 'heavy', dashed: 'dashed', dotted: 'dotted',
   none: 'none', short: 'short', tick: 'tick', regular: 'single',
 };
+// Looks one part may have alone; double and final barlines belong to the whole score.
+const OWN_BARLINES = new Set(['none', 'short', 'tick', 'dashed', 'dotted']);
 // Page geometry, playback hints and bookkeeping: safe to skip without a gap.
 const NOTE_KNOWN = new Set([
   'grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'voice',
@@ -45,6 +47,8 @@ const NOTE_KNOWN = new Set([
 ]);
 const MEASURE_SKIPPED = new Set(['print', 'sound', 'bookmark', 'link', 'grouping']);
 const EPS = 1e-6;
+// Finale writes an <offset> as a signed 22-bit number of divisions; a longer one wraps round.
+const OFFSET_RANGE = 2 ** 22;
 
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 const num = (v, d = 0) => (v === undefined || v === '' ? d : Number(v));
@@ -123,6 +127,8 @@ function readNotations(noteEl, target, ctx, report, where) {
           break;
         case 'fermata':
           flag(target.entry, 'articulation', 'fermata');
+          // Finale says "inverted" for a single voice too, and prints it above.
+          if (type !== 'inverted') target.entry.fermataSide = 'above';
           if (n.text.trim() && n.text.trim() !== 'normal') target.entry.fermata = n.text.trim();
           break;
         case 'arpeggiate': target.entry.arpeggio = n.attrs.direction || true; break;
@@ -222,7 +228,9 @@ function nestTuplets(items, report) {
         const x = it.ratio[0] * outer[1];
         const y = it.ratio[1] * outer[0];
         const g = stack.length === 1 && starts.length === 1 ? 1 : gcd(x, y);
-        own = [x / g, y / g];
+        // Finale reduces that ratio (6:4 to 3:2); the number to print is in the tag.
+        const printed = a ? num(childText(a, 'tuplet-number'), 0) : 0;
+        own = printed > 0 ? [printed, (printed * y) / x] : [x / g, y / g];
       } else if (a && b) own = [num(childText(a, 'tuplet-number'), 1), num(childText(b, 'tuplet-number'), 1)];
       else { own = [1, 1]; report.add('nested tuplet without its own ratio', it.where); }
       open(own, [outer[0] * own[0], outer[1] * own[1]], {
@@ -347,7 +355,13 @@ function readPart(partEl, partId, report, grid) {
     let furthest = 0;
     let last = null; // the entry a <chord/> joins
     let graces = [];
+    let sinceNote = []; // directions written after `last`
     for (const el of mEl.children) {
+      if (el.name === 'note' || el.name === 'backup' || el.name === 'forward') {
+        // Written between two notes of one chord, a mark belongs to its onset.
+        if (last && child(el, 'chord')) for (const x of sinceNote) x.beat -= last.dur;
+        sinceNote = [];
+      }
       if (el.name === 'attributes') {
         if (child(el, 'divisions')) divisions = num(childText(el, 'divisions'), 1);
         if (child(el, 'staves')) staffCount = Math.max(staffCount, num(childText(el, 'staves'), 1));
@@ -395,9 +409,13 @@ function readPart(partEl, partId, report, grid) {
       } else if (el.name === 'forward') {
         pos += num(childText(el, 'duration')) / divisions; last = null;
       } else if (el.name === 'direction') {
-        const at = pos + num(childText(el, 'offset')) / divisions;
+        const beat = pos + num(childText(el, 'offset')) / divisions;
         const staff = num(childText(el, 'staff'), 1);
-        for (const d of readDirection(el, report, where)) m.markers.push({ beat: Math.max(0, at), staff, element: d });
+        for (const element of readDirection(el, report, where)) {
+          const mark = { beat, staff, element, wrap: OFFSET_RANGE / divisions };
+          m.markers.push(mark);
+          sinceNote.push(mark);
+        }
       } else if (el.name === 'barline') {
         const left = el.attrs.location === 'left';
         const style = childText(el, 'bar-style');
@@ -405,7 +423,7 @@ function readPart(partEl, partId, report, grid) {
         if (repeat) {
           if (repeat.attrs.direction === 'forward') g.repeatStart = true;
           else { g.repeatEnd = true; if (repeat.attrs.times) g.times = num(repeat.attrs.times); }
-        } else if (style === 'none' && !left) g.noBarline = (g.noBarline || 0) + 1;
+        } else if (OWN_BARLINES.has(BAR_STYLES[style]) && !left) m.barline = BAR_STYLES[style];
         else if (style && !left) g.barline = BAR_STYLES[style] || 'single';
         else if (style && left && BAR_STYLES[style] !== 'single') g.barlineLeft = BAR_STYLES[style];
         const ending = child(el, 'ending');
@@ -446,6 +464,9 @@ function readPart(partEl, partId, report, grid) {
         else if (ties.includes('let-ring')) note.letRing = true;
         const head = childText(el, 'notehead');
         if (head && head !== 'normal') note.notehead = head;
+        const look = child(el, 'notehead') ? child(el, 'notehead').attrs : {};
+        if (look.filled) note.filled = look.filled === 'yes';
+        if (look.parentheses === 'yes') note.headParens = true;
         const acc = child(el, 'accidental');
         if (acc) {
           if (acc.attrs.parentheses === 'yes') note.accidental = 'parenthesized';
@@ -532,6 +553,38 @@ function withTrueBeats(element, e) {
 
 const hiddenRest = (beats) => ({ length: beatsToLength(beats), hidden: true });
 
+/**
+ * Hand every mark to the bar it falls in. An offset may pass the bar end, and
+ * counts the bar at its full length even where the bar holds less.
+ */
+function settleMarkers(partMeasures, measures, fullBeats) {
+  const settled = partMeasures.map(() => []);
+  const final = partMeasures.length - 1;
+  partMeasures.forEach((m, from) => {
+    for (const mark of m.markers) {
+      let { beat } = mark;
+      let mi = from;
+      const { beats } = measures[mi];
+      // A position before the bar that fits the bar better one range up is an overflow.
+      if (beat < -EPS && Math.abs(beat + mark.wrap - beats) < -beat) beat += mark.wrap;
+      while (beat < -EPS && mi > 0) { mi -= 1; beat += measures[mi].beats; }
+      // The beats missing from a pickup are its first ones.
+      if (mi === 0 && beat > beats + EPS && beat < fullBeats[0] + EPS) beat -= fullBeats[0] - beats;
+      while (beat > fullBeats[mi] + EPS && mi < final) {
+        beat -= fullBeats[mi];
+        mi += 1;
+        // Finale counts from the barline here, not from the first note, so the
+        // room before that note (more with a new meter) is not time.
+        const { time, timeHidden } = measures[mi];
+        const lead = time && !timeHidden ? 0.6 : 0.25;
+        beat = Math.max(0, beat - lead * Math.max(0, 1 - beat / measures[mi].beats));
+      }
+      settled[mi].push({ ...mark, beat: Math.min(Math.max(0, beat), measures[mi].beats) });
+    }
+  });
+  partMeasures.forEach((m, mi) => { m.markers = settled[mi]; });
+}
+
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
 function withMarkers(items, markers) {
   const pending = [...markers].sort((a, b) => a.beat - b.beat);
@@ -612,15 +665,20 @@ export function importMusicXml(xml) {
 
   // The measure grid: a full bar, or its content where the bar is short or long.
   let time = null;
-  const measures = grid.map((g) => {
+  const fullBeats = [];
+  const measures = grid.map((g, mi) => {
     if (g.time) time = g.time;
-    const { contentBeats, timeShown, noBarline, ...rest } = g;
-    if (noBarline >= parts.length) rest.barline = 'none';
+    const { contentBeats, timeShown, ...rest } = g;
+    // One look in every part is the bar's own; else only the parts that ask have it.
+    const looks = parts.map((p) => p.measures[mi] && p.measures[mi].barline);
+    if (looks[0] && looks.every((l) => l === looks[0])) rest.barline = looks[0];
     if (rest.time && !timeShown) rest.timeHidden = true;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
+    fullBeats.push(Math.max(beats, nominal));
     return { beats, ...rest };
   });
+  for (const part of parts) settleMarkers(part.measures, measures, fullBeats);
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -655,6 +713,7 @@ export function importMusicXml(xml) {
       const slotNotes = names.map(() => []);
       part.measures.forEach((m, mi) => {
         const { beats } = measures[mi];
+        if (m.barline && m.barline !== measures[mi].barline) (measures[mi].staffBarlines = measures[mi].staffBarlines || {})[staffId] = m.barline;
         // Finale writes tremolos out as a voice of invisible notes for playback.
         for (const v of names) {
           const list = m.voices.get(v);
@@ -697,6 +756,7 @@ export function importMusicXml(xml) {
               opening = {
                 clef: (clefs.find((c) => c.beat < EPS) || {}).clef,
                 keySignature: (keys.find((k) => k.beat < EPS) || {}).key,
+                keyHidden: (keys.find((k) => k.beat < EPS) || {}).hidden,
                 lines: ((m.staffLines || []).find((l) => l.staff === staff && l.beat < EPS) || {}).lines,
                 size: ((m.staffSizes || []).find((l) => l.staff === staff) || {}).size,
               };
@@ -704,7 +764,7 @@ export function importMusicXml(xml) {
             const later = (x) => mi > 0 || x.beat > EPS;
             stream = withMarkers(items, [
               ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
-              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key } })),
+              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.hidden ? { hidden: true } : {}) } })),
               ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
               ...m.markers.filter((x) => x.staff === staff),
             ]);
@@ -720,6 +780,7 @@ export function importMusicXml(xml) {
           staff: staffId,
           clef: opening.clef || 'treble',
           keySignature: opening.keySignature || 'C',
+          ...(opening.keyHidden ? { keyHidden: true } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.name ? { name: meta.name } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.abbreviation ? { abbreviation: meta.abbreviation } : {}),
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),

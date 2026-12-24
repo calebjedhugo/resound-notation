@@ -185,7 +185,12 @@ export class SystemDrawer {
     const { staff } = s;
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
-    for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) changes.push({ x: this.xAt(c.at) - 6, lines: c.lines });
+    for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
+      const bar = this.bars.find((b) => Math.abs(b.bar.start - c.at) < EPS);
+      // Lines that return for a note start well before it, clear of its accidental.
+      const from = this.bars.find((b) => c.at < b.bar.start + b.bar.beats - EPS);
+      changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) - (c.forNotes ? 72 : 6)), lines: c.lines });
+    }
     const d = changes.map((c, i) => {
       const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
       const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
@@ -197,7 +202,7 @@ export class SystemDrawer {
     let x = this.x0 + 12;
     this.drawClef(s, sb0.clef, x, 1);
     x = this.x0 + this.score.clefColumn(this.first) / this.k;
-    this.drawKey(s, sb0.key, null, sb0.clef, x);
+    this.drawKey(s, sb0.keyShown, null, sb0.clef, x);
     x += this.score.keyColumn(this.first) / this.k;
     if (this.score.showsTime(this.first)) this.drawTime(s, this.score.timeInForce(this.first), x + 4);
     for (const b of this.bars) {
@@ -320,7 +325,7 @@ export class SystemDrawer {
       const parts = [];
       this.drawHeads(s, parts, e, x);
       e.stemX = e.stemDown ? x + STEM / 2 : x + HEAD_W * e.scale - STEM / 2 - 0.6;
-      if (e.value.head === 'half' && !e.stemDown) e.stemX -= 0.6;
+      if (e.heads.some((h) => h.shape === 'half') && !e.stemDown) e.stemX -= 0.6;
       if (!e.beam) this.drawStem(s, parts, e);
       this.drawGraces(s, parts, e, x);
       if (e.el.arpeggio) this.drawArpeggio(s, parts, e, x);
@@ -333,7 +338,7 @@ export class SystemDrawer {
     if (e.fullMeasure) {
       if (sb.polyphonic && e.rank > 0) return;
       const mid = (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2;
-      const y = 20 + (sb.polyphonic ? -SP : 0);
+      const y = (this.linesAt(e.staff, e.at) === 1 ? 40 : 20) + (sb.polyphonic ? -SP : 0);
       const g = e.dur > 6 && b.bar.time && b.bar.time[0] / b.bar.time[1] >= 2 ? 'rest-whole' : 'rest-whole';
       out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
       s.sky.add(mid - 12, mid + 12, y, y + 12);
@@ -343,7 +348,7 @@ export class SystemDrawer {
     const x = this.entryX(e);
     e.x = x;
     const g = restGlyph(e.value);
-    let y = { 'rest-whole': 20 }[g] || 40;
+    let y = g === 'rest-whole' && this.linesAt(e.staff, e.at) !== 1 ? 20 : 40;
     // Voices that rest together share one rest, in the middle.
     const alike = sb.entries.filter((o) => o.rest && !o.hidden && !o.fullMeasure && Math.abs(o.at - e.at) < EPS && o.restPos === undefined && Math.abs(o.dur - e.dur) < EPS);
     const shared = e.restPos === undefined && alike.length > 1 && !sb.entries.some((o) => !o.rest && !o.hidden && o.at < e.at + e.dur - EPS && o.at + o.dur > e.at + EPS);
@@ -381,7 +386,7 @@ export class SystemDrawer {
           const a = h.accidental;
           piece.push(this.glyph(a.glyph, x + a.dx, a.y, sc, ' class="accidental"'));
           const ab = box(a.glyph);
-          if (!target) s.sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc);
+          (target ? this.staves[target.index] : s).sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc);
           if (a.parens) {
             const p = box('accidentalParensLeft');
             piece.push(this.glyph('accidentalParensLeft', x + a.dx - p.x1 * sc, a.y, sc), this.glyph('accidentalParensRight', x + a.dx + ab.x1 * sc, a.y, sc));
@@ -389,6 +394,12 @@ export class SystemDrawer {
         }
         const g = box(h.glyph);
         piece.push(this.glyph(h.glyph, hx - g.x0 * sc, h.y, sc, ' class="note-head"'));
+        if (h.parens) {
+          const p = h.parens;
+          const px = x - e.dx;
+          piece.push(this.headParens(p, px));
+          (target ? this.staves[target.index] : s).sky.add(px + p.x0, px + p.x1, p.y0, p.y1);
+        }
         const { pos } = h.note;
         const edge = e.staff.lines === 5 || e.staff.lines === 0 ? 6 : 99;
         for (let p = edge; p <= pos; p += 2) this.ledger(ledger, target, p, hx, h.w);
@@ -414,6 +425,12 @@ export class SystemDrawer {
     const ys = (own.length ? own : e.heads).map((h) => h.y);
     e.top = Math.min(...ys) - 10;
     e.bottom = Math.max(...ys) + 10;
+  }
+
+  /** Parentheses round a head; `x` is the left edge of its column. */
+  headParens(p, x) {
+    const y = (p.y0 + p.y1) / 2;
+    return this.glyph('accidentalParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('accidentalParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
   }
 
   ledger(map, target, p, x, w) {
@@ -510,6 +527,7 @@ export class SystemDrawer {
         for (const h of g.heads) {
           if (h.accidental) parts.push(this.glyph(h.accidental.glyph, gx + h.accidental.dx, h.y, GRACE));
           parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
+          if (h.parens) { parts.push(this.headParens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
           s.sky.add(gx + h.dx, gx + h.dx + h.w, h.y - 7, h.y + 7);
@@ -522,6 +540,7 @@ export class SystemDrawer {
         const tip = beamed ? a + (z - a) * (i / (list.length - 1)) : tips[i];
         g.stemX = sx;
         g.tip = tip;
+        if (g.src.stem === 'none') return;
         parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, 1.7));
         s.sky.add(sx - 1, sx + 1, Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
@@ -615,7 +634,7 @@ export class SystemDrawer {
     const svg = [];
     notes.forEach((e, i) => {
       const tip = yAt(xs[i]);
-      svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, STEM, ' class="note-stem"'));
+      if (e.el.stem !== 'none') svg.push(line(xs[i], far[i] + (dir > 0 ? 2 : -2), xs[i], tip, STEM, ' class="note-stem"'));
       e.stemTip = tip;
       if (typeof e.el.tremolo === 'number') svg.push(this.tremoloAt(e, tip, dir));
     });
@@ -677,7 +696,7 @@ export class SystemDrawer {
       const abs = e.heads.map((h) => yOfHead(e, h.y, h));
       // The main beam is the lower edge, so stems from above run through to it.
       const tip = yAt(xs[i]) - (hang.includes(e) ? 0 : (e.value.flags - 1) * 15);
-      this.overlay.push(line(xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), xs[i], tip, STEM));
+      if (e.el.stem !== 'none') this.overlay.push(line(xs[i], hang.includes(e) ? Math.min(...abs) : Math.max(...abs), xs[i], tip, STEM));
     });
     this.overlay.push(this.beamStrokes(notes, xs, yAt, 1));
   }
@@ -701,8 +720,14 @@ export class SystemDrawer {
       const target = note.staff === s.staff ? s : this.staves[note.staff.index];
       const y = yOf(note.pos);
       const chord = src.heads.filter((h) => h.note.staff === note.staff).map((h) => h.note.pos);
+      // Where the stems split no voices, a tie into another stem or into a split voice
+      // keeps its note's stem side, on both lines if it is broken.
+      const lead = t.from.stemSide ? t.from : src;
+      const far = lead === t.from ? t.to : t.from;
+      const turns = lead.stemSide && far && (far.stemDown !== lead.stemDown || (far.forced && !far.stemSide));
       let up;
-      if (src.forced && !src.alone) up = src.forced === 'up';
+      if (turns) up = !lead.stemDown;
+      else if (src.forced && !src.alone) up = (src.forced === 'up') !== Boolean(src.crossed);
       else if (chord.length > 1) {
         const mid = (Math.max(...chord) + Math.min(...chord)) / 2;
         up = note.pos > mid || (note.pos === mid && src.stemDown);
@@ -876,7 +901,7 @@ export class SystemDrawer {
       const beam = notes.length ? notes[0].beam : null;
       const wholeBeam = beam && vis.every((e) => e.beam === beam) && beam.entries.length === vis.length;
       const lead = notes[0] || vis[0];
-      let above = lead.forced && !lead.alone ? lead.forced === 'up' : notes.length ? notes.filter((e) => !e.stemDown).length * 2 >= notes.length : true;
+      let above = lead.forced && !lead.alone && !lead.stemSide ? lead.forced === 'up' : notes.length ? notes.filter((e) => !e.stemDown).length * 2 >= notes.length : true;
       if (beam && beam.cross) above = true;
       const bracket = !wholeBeam && t.el.bracket !== false;
       const x0 = vis[0].x - 2;
@@ -918,6 +943,7 @@ export class SystemDrawer {
     const entries = this.staffEntries(s);
     const all = [...entries];
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
+    const held = new Set();
     for (const e of all) {
       const cx = e.x + (e.rest ? 12 : (HEAD_W * e.scale) / 2);
       const below = e.forced === 'down' && !e.alone;
@@ -943,7 +969,12 @@ export class SystemDrawer {
         const [y0] = this.outside(s, cx - w / 2, cx + w / 2, true, (b.y1 - b.y0) * 0.7, 4);
         s.out.push(this.glyph(name, cx - w / 2, y0 - b.y0 * 0.7, 0.7));
       }
-      if (e.articulations.includes('fermata')) put(`fermata${FERMATAS[e.el.fermata] || ''}${below ? 'Below' : 'Above'}`, !below);
+      if (e.articulations.includes('fermata')) {
+        const under = e.el.fermataSide ? e.el.fermataSide === 'below' : below;
+        const spot = `${under}|${Math.round(e.at * 1000)}`;
+        if (!held.has(spot)) put(`fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, !under);
+        held.add(spot); // two voices may share one fermata
+      }
       const right = e.x + (e.dots ? 40 : 30);
       if (e.articulations.includes('breath')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('breathMarkComma', x, -4)); s.sky.add(x, x + 13, -26, 0); }
       if (e.articulations.includes('caesura')) { const x = this.gapAfter(s, e, right); s.out.push(this.glyph('caesura', x - 12, 20)); s.sky.add(x - 12, x + 20, -24, 20); }
@@ -1073,21 +1104,23 @@ export class SystemDrawer {
     });
     const points = [...items];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
-      if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
-      // A hairpin that ends a hair past the barline ends at the barline.
-      if (h.from < this.start - EPS && h.to < this.start + 0.25) continue; // eslint-disable-line no-continue
+      const breaks = [this.start, this.end].some((at) => Math.abs(at - h.toAtBreak) < EPS);
+      const to = breaks ? h.toAtBreak : h.to;
+      if (h.from >= this.end - EPS || to <= this.start + EPS) continue; // eslint-disable-line no-continue
       const opens = h.from >= this.start - EPS;
-      const closes = h.to < this.end + 0.25;
+      const closes = to <= this.end + EPS;
       let x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
-      let x1 = closes ? this.xAt(Math.min(h.to, this.end), true) + (h.to > this.end - EPS ? -8 : 0) : this.x1 - 6;
+      let x1 = closes ? this.xAt(to, true) + (to > this.end - EPS ? -8 : 0) : this.x1 - 6;
       for (const p of points) {
         if (p.above !== h.above) continue; // eslint-disable-line no-continue
         if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);
         if (p.x0 < x1 + 8 && p.x1 > x1 - 24 && p.x0 > x0 + 10) x1 = Math.min(x1, p.x0 - 7);
       }
+      const before = [...items].reverse().find((i) => i.hairpin && i.above === h.above);
+      if (before) x0 = Math.max(x0, before.x1 + 3);
       if (x1 - x0 < 16) x1 = x0 + 16;
       items.push({
-        x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), h.to) - h.from) / (h.to - h.from),
+        x0, x1, hairpin: h, opens, closes, above: h.above, frac: (at) => (Math.min(Math.max(at, h.from), to) - h.from) / (to - h.from),
       });
     }
     // Neighbours that touch join one line.
@@ -1104,8 +1137,13 @@ export class SystemDrawer {
       for (const it of l.items) {
         if (it.hairpin) {
           const wide = (at) => { const f = it.frac(at); return 11 * (it.hairpin.type === 'crescendo' ? f : 1 - f); };
-          const a = wide(Math.max(this.start, it.hairpin.from));
-          const z = wide(Math.min(this.end, it.hairpin.to));
+          // Broken over two lines, each piece still shows which way it opens.
+          const grows = it.hairpin.type === 'crescendo';
+          const broken = (w, wideSide) => (wideSide ? Math.max(w, 5) : Math.min(w, 6));
+          const from = wide(Math.max(this.start, it.hairpin.from));
+          const to = wide(Math.min(this.end, it.hairpin.to));
+          const a = it.opens ? from : broken(from, !grows);
+          const z = it.closes ? to : broken(to, grows);
           s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="2.6"/>`);
           s.sky.add(it.x0, it.x1, mid - 12, mid + 12);
         } else {
@@ -1212,7 +1250,8 @@ export class SystemDrawer {
     rows.sort((p, q) => Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
     for (const row of rows) {
       const { above } = row[0];
-      const h = Math.max(...row.map((t) => (t.item ? t.item.h : 12)));
+      // A line below its staff leaves room for a hook that points up at it.
+      const h = Math.max(...row.map((t) => (t.item ? t.item.h : above ? 12 : 22)));
       const edge = above ? Math.min(-8, ...row.map((t) => s.sky.topIn(t.x, t.x1) - 7)) : Math.max(88, ...row.map((t) => s.sky.bottomIn(t.x, t.x1) + 7));
       const base = above ? edge - 7 : edge + h - 7;
       for (const t of row) {
@@ -1379,7 +1418,6 @@ export class SystemDrawer {
       case 'heavy': return v(-THICK / 2, THICK);
       case 'dashed': return v(-THIN / 2, THIN, ' stroke-dasharray="10 6"');
       case 'dotted': return v(-THIN / 2, THIN, ' stroke-dasharray="3 6"');
-      case 'short': return line(x, y0 + SP, x, y1 - SP, THIN);
       case 'tick': return line(x, y0 - 10, x, y0 + 10, THIN);
       default: return v(-THIN / 2, THIN);
     }
@@ -1389,7 +1427,11 @@ export class SystemDrawer {
     const out = [];
     const staves = this.shown();
     const n = staves.length;
-    const span = (s) => (s.staff.lines === 1 ? [s.y + 20 * s.k, s.y + 60 * s.k] : [s.y, s.y + 80 * s.k]);
+    // A single line has a barline of two spaces about it; so has a short barline.
+    const two = (s) => [s.y + 20 * s.k, s.y + 60 * s.k];
+    const span = (s, one) => (one ? two(s) : [s.y, s.y + 80 * s.k]);
+    const single = (s, bar) => this.linesAt(s.staff, bar.start) === 1;
+    const singleAtEnd = (s, bar) => this.linesAt(s.staff, bar.start + bar.beats - 2 * EPS) === 1;
     // Runs of staves whose barlines are drawn through.
     const joined = new Array(n).fill(false);
     for (const g of this.model.groups) {
@@ -1399,17 +1441,30 @@ export class SystemDrawer {
     }
     const runs = [];
     for (let i = 0; i < n; i += 1) { const a = i; while (joined[i]) i += 1; runs.push([a, i]); }
-    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0])[0], this.x0 + THIN / 2, span(staves[n - 1])[1], THIN, ' class="system-barline"'));
+    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0], single(staves[0], this))[0], this.x0 + THIN / 2, span(staves[n - 1], single(staves[n - 1], this))[1], THIN, ' class="system-barline"'));
     for (const b of this.bars) {
       const next = this.model.bars[b.bi + 1];
       let kind = b.bar.barline || (b.bi === this.model.bars.length - 1 ? 'final' : 'single');
       if (kind === 'single' && next && next.barlineLeft) kind = next.barlineLeft;
       if (b.bar.repeatEnd) kind = 'final';
+      // A part may ask for a look of its own; it breaks the line drawn through.
+      const own = (!b.bar.repeatEnd && b.bar.staffBarlines) || {};
+      // Where five lines start again the barline spans them all.
+      const looks = staves.map((s) => {
+        const look = own[s.staff.key] || kind;
+        const grows = singleAtEnd(s, b.bar) && b.bi < this.last && !single(s, next);
+        return look === 'short' && grows ? 'single' : look;
+      });
+      const right = (i) => span(staves[i], looks[i] === 'short' || (singleAtEnd(staves[i], b.bar) && (b.bi === this.last || single(staves[i], next))));
       for (const [a, z] of runs) {
-        const y0 = span(staves[a])[0];
-        const y1 = span(staves[z])[1];
-        out.push(this.barline(b.x1, kind, y0, y1));
+        for (let i = a; i <= z; i += 1) {
+          const from = i;
+          while (i < z && looks[i] !== 'short' && looks[i + 1] === looks[from]) i += 1;
+          out.push(this.barline(b.x1, looks[from], right(from)[0], right(i)[1]));
+        }
         if (b.bar.repeatStart) {
+          const y0 = right(a)[0];
+          const y1 = right(z)[1];
           const x = b.bi === this.first ? b.x0 - 34 : b.x0;
           out.push(line(x + THICK / 2 - THIN, y0, x + THICK / 2 - THIN, y1, THICK), line(x + 16, y0, x + 16, y1, THIN));
         }

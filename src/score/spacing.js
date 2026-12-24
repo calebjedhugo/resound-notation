@@ -12,20 +12,29 @@ import { getKeySignature } from '../lib/keySignatures.js';
 const EPS = 1e-4;
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
-const headGlyph = (value) => ({
+const PARENS = 0.85; // round a notehead: 1.7 spaces tall
+const headGlyph = (shape) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
-}[value.head]);
+}[shape]);
+
+/** A head's shape follows the written value, unless the note itself says filled or hollow. */
+function headShape(note, value) {
+  const { filled } = note.src;
+  if (filled === true) return 'black';
+  return filled === false && value.head === 'black' ? 'half' : value.head;
+}
 
 /** The glyph (or drawn shape) for one notehead. */
 export function headFor(note, value) {
-  const open = value.head !== 'black';
+  const shape = headShape(note, value);
+  const open = shape !== 'black';
   switch (note.head) {
-    case 'x': case 'cross': return { glyph: { black: 'noteheadX', half: 'noteheadXHalf' }[value.head] || 'noteheadXWhole' };
-    case 'circle-x': return { glyph: { black: 'noteheadCircleX', half: 'noteheadCircleXHalf' }[value.head] || 'noteheadCircleXWhole' };
+    case 'x': case 'cross': return { glyph: { black: 'noteheadX', half: 'noteheadXHalf' }[shape] || 'noteheadXWhole' };
+    case 'circle-x': return { glyph: { black: 'noteheadCircleX', half: 'noteheadCircleXHalf' }[shape] || 'noteheadCircleXWhole' };
     case 'diamond': case 'triangle': return { glyph: open ? 'noteheadDiamondWhite' : 'noteheadDiamondBlack' };
     case 'slash': return { glyph: 'noteheadSlashHorizontalEnds' };
     case 'none': return { glyph: 'noteheadBlack', invisible: true };
-    default: return { glyph: headGlyph(value) };
+    default: return { glyph: headGlyph(shape) };
   }
 }
 
@@ -43,7 +52,7 @@ function placeHeads(entry, notes, scale = 1) {
     displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
     prev = n.pos;
     return {
-      note: n, ...h, w, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
+      note: n, shape: headShape(n, entry.value), ...h, w, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
     };
   });
   return heads;
@@ -61,18 +70,70 @@ function placeAccidentals(items, startX) {
   for (const it of order) {
     const b = box(it.glyph);
     const w = (b.x1 - b.x0) * it.scale + (it.parens ? 14 : 0);
+    const staff = it.note && it.note.staff;
     let right = startX - 4;
     for (let tries = 0; tries < 12; tries += 1) {
-      const hit = placed.find((p) => right > p.x0 - 3 && right - w < p.x1 + 1
+      const hit = placed.find((p) => p.staff === staff && right > p.x0 - 3 && right - w < p.x1 + 1
         && it.y + b.y0 * it.scale < p.y1 - 1 && it.y + b.y1 * it.scale > p.y0 + 1); // eslint-disable-line no-loop-func
       if (!hit) break;
       right = hit.x0 - 3;
     }
-    placed.push({ x0: right - w, x1: right, y0: it.y + b.y0 * it.scale, y1: it.y + b.y1 * it.scale });
+    placed.push({ staff, x0: right - w, x1: right, y0: it.y + b.y0 * it.scale, y1: it.y + b.y1 * it.scale });
     it.dx = right - (it.parens ? 7 : 0) - b.x1 * it.scale;
   }
   return placed.length ? Math.min(...placed.map((p) => p.x0)) : startX;
 }
+
+/**
+ * Parentheses round noteheads. One pair stands outside everything at its own
+ * height: accidentals, dots, ledger lines, the other voice, a flag. Heads too
+ * close for a pair each share a taller one. `ink` is that ink, around x = 0.
+ */
+function placeParens(entry, ink, scale) {
+  const list = entry.heads.filter((h) => h.note.src.headParens && !h.invisible).sort((a, b) => a.y - b.y);
+  const glyph = box('accidentalParensLeft');
+  const half = glyph.y1 * PARENS * scale;
+  const pairs = [];
+  for (const h of list) {
+    const last = pairs[pairs.length - 1];
+    if (last && last.staff === h.note.staff && h.y - last.y1 < 2 * half) last.y1 = h.y;
+    else { h.parens = { staff: h.note.staff, y0: h.y, y1: h.y }; pairs.push(h.parens); }
+  }
+  for (const p of pairs) {
+    p.scale = PARENS * scale + (p.y1 - p.y0) / (glyph.y1 - glyph.y0);
+    p.w = (glyph.x1 - glyph.x0) * p.scale;
+    p.y0 -= half;
+    p.y1 += half;
+    const inside = ink.filter((k) => k.staff === p.staff && k.y0 < p.y1 - 1 && k.y1 > p.y0 + 1);
+    p.x0 = Math.min(...inside.map((k) => k.x0)) - 4 * scale - p.w;
+    p.x1 = Math.max(...inside.map((k) => k.x1)) + 4 * scale + p.w;
+    ink.push(p);
+  }
+  return pairs;
+}
+
+/** The ink of an entry's heads, with their accidentals, dots, ledger lines and flag. */
+function headInk(entry, scale, flagged, dx = 0) {
+  const ink = [];
+  for (const h of entry.heads) {
+    const { staff, pos } = h.note;
+    const x = dx + h.dx;
+    const over = Math.abs(pos) >= 6 && staff.lines === 5 ? 7 * scale : 0;
+    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - 10 * scale, y1: h.y + 10 * scale });
+    if (flagged && !entry.stemDown) ink.push({ staff, x0: x, x1: dx + (HEAD_W + 21) * scale, y0: h.y - 70 * scale, y1: h.y - 5 * scale });
+    const a = h.accidental;
+    if (a) {
+      const b = box(a.glyph);
+      const own = a.parens ? 7 : 0;
+      ink.push({ staff, x0: dx + a.dx + b.x0 * a.scale - own, x1: dx + a.dx + b.x1 * a.scale + own, y0: a.y + b.y0 * a.scale, y1: a.y + b.y1 * a.scale });
+    }
+  }
+  const x = dx + entry.dotX;
+  if (entry.dots) entry.dotYs.forEach((y) => ink.push({ staff: entry.heads[0].note.staff, x0: x, x1: x + 8 * scale + (entry.dots - 1) * 11 * scale, y0: y - 4, y1: y + 4 }));
+  return ink;
+}
+
+const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
 
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
 function layoutStack(entries) {
@@ -84,7 +145,8 @@ function layoutStack(entries) {
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
     e.dx = 0;
   });
-  // Two voices on one beat: share a unison head, else step the later one aside.
+  // Two voices on one beat: share a unison head, else step the stem-down one aside.
+  sounding.sort((a, b) => Number(a.stemDown) - Number(b.stemDown));
   for (let i = 1; i < sounding.length; i += 1) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
@@ -96,9 +158,10 @@ function layoutStack(entries) {
         return Math.min(...up.heads.map((h) => h.note.pos)) < Math.max(...dn.heads.map((h) => h.note.pos));
       })();
       if (!clash && !crossing) continue; // eslint-disable-line no-continue
+      const alike = e.heads.every((a) => o.heads.every((b) => a.note.pos !== b.note.pos || (a.shape === 'black') === (b.shape === 'black')));
       const sameHead = e.value.head === o.value.head || (e.value.stem && o.value.stem && e.value.head === 'black' && o.value.head === 'black');
       const allShared = e.heads.every((a) => o.heads.every((b) => a.note.pos === b.note.pos || Math.abs(a.note.pos - b.note.pos) > 1));
-      if (sameHead && allShared && !crossing && e.dots === o.dots && e.stemDown !== o.stemDown) continue; // eslint-disable-line no-continue
+      if (sameHead && alike && allShared && !crossing && e.dots === o.dots && e.stemDown !== o.stemDown) continue; // eslint-disable-line no-continue
       const shiftRight = Math.max(...o.heads.map((h) => h.dx + h.w)) + o.dx + (crossing && !clash ? 2 : 1);
       e.dx = Math.max(e.dx, shiftRight - Math.min(...e.heads.map((h) => h.dx)));
     }
@@ -131,8 +194,16 @@ function layoutStack(entries) {
   }
   const dotted = Math.max(0, ...sounding.map((e) => e.dots));
   if (dotted) right += 7 + dotted * 11;
+  if (sounding.some((e) => e.heads.some((h) => h.note.src.headParens))) {
+    const ink = sounding.flatMap((e) => headInk(e, e.scale, hasFlag(e), e.dx));
+    for (const e of sounding) {
+      const pairs = placeParens(e, ink, e.scale);
+      left = Math.min(left, ...pairs.map((p) => p.x0));
+      right = Math.max(right, ...pairs.map((p) => p.x1));
+    }
+  }
   for (const e of sounding) {
-    if (e.value.flags && !e.beam && e.value.stem && e.el.stem !== 'none') right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
+    if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
     if (e.el.arpeggio) { left -= 16; e.arpX = left + 4 - e.dx; }
     if (e.articulations.includes('breath') || e.articulations.includes('caesura')) right += 22;
   }
@@ -143,13 +214,16 @@ function layoutStack(entries) {
     const run = (list, from) => {
       let x = from;
       list.forEach((g) => {
-        g.stemDown = e.forced === 'down' && !e.alone;
+        g.stemDown = g.src.stem === 'up' || g.src.stem === 'down' ? g.src.stem === 'down' : e.forced === 'down' && !e.alone;
         g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
         const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: false }; return h.accidental; });
-        const l = accs.length ? placeAccidentals(accs, 0) : 0;
+        const alone = list.length === 1 && g.value.flags > 0;
+        const accLeft = accs.length ? placeAccidentals(accs, 0) : 0;
+        const pairs = placeParens(g, headInk(g, GRACE, alone), GRACE);
+        const l = Math.min(accLeft, ...pairs.map((p) => p.x0));
         x += -l;
         g.x = x;
-        x += HEAD_W * GRACE + (g.heads.some((h) => h.dx) ? HEAD_W * GRACE : 0) + (list.length === 1 && g.value.flags ? 13 : 8);
+        x += Math.max(0, ...pairs.map((p) => p.x1 - HEAD_W * GRACE)) + HEAD_W * GRACE + (g.heads.some((h) => h.dx) ? HEAD_W * GRACE : 0) + (list.length === 1 && g.value.flags ? 13 : 8);
       });
       return x;
     };
@@ -179,6 +253,36 @@ function layoutStack(entries) {
     }
   }
   return { left, right, textL, textR };
+}
+
+/**
+ * Notes printed on another staff take their room there too: for each staff they
+ * visit, a list of its own stacks and theirs together. On a beat that both
+ * share, the visitors' accidentals stand left of the staff's own ink.
+ */
+function visitedStacks(stacks, entries) {
+  const visitors = entries.filter((e) => e.crossStaff && e.heads);
+  const lists = new Map();
+  for (const home of visitors.length ? stacks : []) {
+    const heads = visitors.filter((e) => e.staff === home.staff && Math.round(e.beat * 4096) === home.key)
+      .flatMap((e) => e.heads.filter((h) => h.note.staff !== e.staff).map((h) => ({ ...h, x: e.dx + h.dx, e })));
+    for (const staff of new Set(heads.map((h) => h.note.staff))) {
+      if (!lists.has(staff)) lists.set(staff, stacks.filter((s) => s.staff === staff).map((s) => ({ ...s })));
+      const list = lists.get(staff);
+      const own = list.find((s) => s.key === home.key);
+      const here = heads.filter((h) => h.note.staff === staff);
+      const signs = here.filter((h) => h.accidental);
+      let left = Math.min(...here.map((h) => h.x));
+      if (own && signs.length) {
+        left = placeAccidentals(signs.map((h) => h.accidental), Math.min(left, own.left));
+        signs.forEach((h) => { h.accidental.dx -= h.e.dx; });
+      } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + a.dx + box(a.glyph).x0 * a.scale - (a.parens ? 7 : 0));
+      if (own) Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
+      else list.push({ ...home, staff, left, textL: 0, textR: 0 });
+    }
+  }
+  lists.forEach((list) => list.sort((a, b) => a.key - b.key));
+  return [...lists.values()];
 }
 
 /** Written values with one flag, two, and so on. */
@@ -252,6 +356,7 @@ export function measureBar(model, bi, common) {
       const s = layoutStack(entries);
       s.key = k;
       s.size = staff.size;
+      s.staff = staff;
       const clef = sb.clefChanges.filter((c) => Math.round(c.beat * 4096) <= k && !c.owner);
       if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = 0.7; const w = clefWidth(c.clef) * 0.7; s.left -= w + 12; c.dx = s.left + 2; }
       list.push(s);
@@ -260,6 +365,7 @@ export function measureBar(model, bi, common) {
     list.sort((a, b) => a.key - b.key);
     if (list.length) staffStacks.push(list);
   }
+  staffStacks.push(...visitedStacks(staffStacks.flat(), model.staves.flatMap((s) => s.bars[bi].entries)));
   const cols = [...columns.values()].sort((a, b) => a.beat - b.beat);
   const index = new Map(cols.map((c, i) => [Math.round(c.beat * 4096), i]));
   const n = cols.length;
