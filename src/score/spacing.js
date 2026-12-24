@@ -5,13 +5,38 @@
  * A column's x is the left edge of its noteheads. Bars are measured once per
  * song; a width change only re-runs breaking and stretching.
  */
-import { SP, box, width, textWidth } from './metrics.js';
+import {
+  SP, GLYPHS, box, width, textWidth,
+} from './metrics.js';
 import { clefParts } from './model.js';
 import { getKeySignature } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
+// Room around barlines and signatures, measured from Finale engravings.
+const LEAD = 28; // barline to a notehead or rest
+const LEAD_INK = 20; // barline to an accidental, grace note or arpeggio
+const TAIL = 14; // last note to the barline
+// Grace notes: from one's ink to the next ink of any kind, and what a flag or
+// a ledger line adds to the ink of its notehead.
+const GRACE_GAP = 11;
+const GRACE_FLAG = 17;
+const GRACE_LEDGER = 4;
+// Breath marks and caesuras: room to the ink on the left, to a fermata or
+// ledger line there, to the next ink, and to the barline.
+const SIGN_GAP = 10;
+const SIGN_MARK = 12;
+const SIGNS = {
+  breath: { glyph: 'breathMarkComma', next: 12, bar: 20 },
+  caesura: { glyph: 'caesura', next: 12, bar: 12 },
+};
+const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead
+const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
+const MARK = 8; // barline to a ledger line, dynamic or fermata
+export const SIG_GAP = 20; // before every clef, key and time signature
+export const SIG_PAD = 12; // after the last of them, on top of the lead
+export const REPEAT_START = 30; // an opening repeat's lines and dots
 const PARENS = 0.85; // round a notehead: 1.7 spaces tall
 const headGlyph = (shape) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
@@ -135,6 +160,27 @@ function headInk(entry, scale, flagged, dx = 0) {
 
 const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
 
+/** Lay a run of grace notes out from x = 0. The width ends where the next ink may start. */
+function graceRun(list, stemDown) {
+  let x = 0;
+  list.forEach((g) => {
+    g.stemDown = g.src.stem === 'up' || g.src.stem === 'down' ? g.src.stem === 'down' : stemDown;
+    g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
+    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: h.note.accidentalParens }; return h.accidental; });
+    const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER : 0;
+    const flag = g.value.flags && !g.beam && !g.stemDown ? GRACE_FLAG : 0;
+    const accLeft = accs.length ? placeAccidentals(accs, 0) : 0;
+    const pairs = placeParens(g, headInk(g, GRACE, flag > 0), GRACE);
+    x += Math.max(ledger, -accLeft, ...pairs.map((p) => -p.x0));
+    g.x = x;
+    const heads = HEAD_W * GRACE * (g.heads.some((h) => h.dx) ? 2 : 1);
+    x += Math.max(heads + ledger, heads + flag, ...pairs.map((p) => p.x1)) + GRACE_GAP;
+  });
+  return x;
+}
+
+const graceStemDown = (e) => e.forced === 'down' && !e.alone;
+
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
 function layoutStack(entries) {
   let left = 0;
@@ -179,11 +225,24 @@ function layoutStack(entries) {
     }
   }
   const headLeft = left;
+  // Marks that hang over the heads and must stay on their side of a barline.
+  let markR = 0;
+  let ledgerL = 0;
+  for (const e of sounding) {
+    for (const h of e.heads) {
+      if (Math.abs(h.note.pos) < 6) continue; // eslint-disable-line no-continue
+      markR = Math.max(markR, e.dx + h.dx + h.w + 7 * e.scale);
+      ledgerL = Math.min(ledgerL, e.dx + h.dx - 7 * e.scale);
+    }
+  }
+  const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
+  if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
   if (accidentals.length) left = placeAccidentals(accidentals, headLeft);
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
-    e.dotX = right - e.dx + 7;
+    const flag = e.value.flags && !e.beam && !e.stemDown && e.value.stem && e.el.stem !== 'none';
+    e.dotX = Math.max(right - e.dx, flag ? (HEAD_W + FLAG_W) * e.scale : 0) + 7;
     const taken = new Set();
     e.dotYs = [...e.heads].sort((a, b) => b.note.pos - a.note.pos).map((h) => {
       let p = h.note.pos % 2 === 0 ? h.note.pos + (e.forced === 'down' && !e.alone ? -1 : 1) : h.note.pos;
@@ -192,8 +251,8 @@ function layoutStack(entries) {
       return yOf(p);
     });
   }
-  const dotted = Math.max(0, ...sounding.map((e) => e.dots));
-  if (dotted) right += 7 + dotted * 11;
+  right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + e.dotX + e.dots * 11));
+  right = Math.max(right, ...sounding.filter((e) => [].concat(e.el.trillLine).includes('start')).map((e) => e.dx + TRILL_W));
   if (sounding.some((e) => e.heads.some((h) => h.note.src.headParens))) {
     const ink = sounding.flatMap((e) => headInk(e, e.scale, hasFlag(e), e.dx));
     for (const e of sounding) {
@@ -205,34 +264,17 @@ function layoutStack(entries) {
   for (const e of sounding) {
     if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
     if (e.el.arpeggio) { left -= 16; e.arpX = left + 4 - e.dx; }
-    if (e.articulations.includes('breath') || e.articulations.includes('caesura')) right += 22;
   }
-  // Grace notes sit in a run before (or after) the main note.
-  for (const e of sounding) {
-    const before = e.graces.filter((g) => !g.after);
-    const after = e.graces.filter((g) => g.after);
-    const run = (list, from) => {
-      let x = from;
-      list.forEach((g) => {
-        g.stemDown = g.src.stem === 'up' || g.src.stem === 'down' ? g.src.stem === 'down' : e.forced === 'down' && !e.alone;
-        g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
-        const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: false }; return h.accidental; });
-        const alone = list.length === 1 && g.value.flags > 0;
-        const accLeft = accs.length ? placeAccidentals(accs, 0) : 0;
-        const pairs = placeParens(g, headInk(g, GRACE, alone), GRACE);
-        const l = Math.min(accLeft, ...pairs.map((p) => p.x0));
-        x += -l;
-        g.x = x;
-        x += Math.max(0, ...pairs.map((p) => p.x1 - HEAD_W * GRACE)) + HEAD_W * GRACE + (g.heads.some((h) => h.dx) ? HEAD_W * GRACE : 0) + (list.length === 1 && g.value.flags ? 13 : 8);
-      });
-      return x;
-    };
-    if (before.length) {
-      const w = run(before, 0);
-      before.forEach((g) => { g.x += left - w - 2 - e.dx; });
-      left -= w + 2;
-    }
-    if (after.length) { const w = run(after, right + 14); after.forEach((g) => { g.x -= e.dx; }); right = w; }
+  // Grace notes stand in a run just before their note or rest. Those that close
+  // a note, or hang on something invisible, are placed by measureBar.
+  let graced = false;
+  for (const e of entries) {
+    const before = e.hidden ? [] : e.graces.filter((g) => !g.after && !g.hidden);
+    if (!before.length) continue; // eslint-disable-line no-continue
+    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e));
+    before.forEach((g) => { g.x += from - (e.dx || 0); });
+    left = from;
+    graced = true;
   }
   for (const e of entries) {
     if (e.rest && !e.hidden && !e.fullMeasure) {
@@ -252,7 +294,9 @@ function layoutStack(entries) {
       textR = Math.max(textR, HEAD_W / 2 + w / 2 + 9);
     }
   }
-  return { left, right, textL, textR };
+  return {
+    left, right, textL, textR, headLeft, markR, ledgerL, graced, fermata,
+  };
 }
 
 /**
@@ -278,7 +322,7 @@ function visitedStacks(stacks, entries) {
         signs.forEach((h) => { h.accidental.dx -= h.e.dx; });
       } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + a.dx + box(a.glyph).x0 * a.scale - (a.parens ? 7 : 0));
       if (own) Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
-      else list.push({ ...home, staff, left, textL: 0, textR: 0 });
+      else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false });
     }
   }
   lists.forEach((list) => list.sort((a, b) => a.key - b.key));
@@ -297,7 +341,25 @@ export function keyWidth(key, from) {
   const k = getKeySignature(key);
   const n = k.count || (from ? getKeySignature(from).count : 0);
   const unit = (k.count ? k.type : from ? 'natural' : 'none') === 'flat' ? 17.5 : 20;
-  return n ? n * unit + 12 : 0;
+  return n ? n * unit + SIG_PAD : 0;
+}
+
+/** Room for signatures in a row: each stands clear of whatever is before it. */
+export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (timeW ? SIG_GAP + timeW + SIG_PAD : 0);
+
+const dynamicWidth = (text) => {
+  const letters = [...text];
+  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return textWidth(text, 32, { bold: true });
+  return letters.reduce((a, c) => a + box(`dyn-${c}`).x1, -box(`dyn-${letters[0]}`).x0);
+};
+
+/** How far a bar's closing barline reaches back into the bar. */
+function barlineWidth(model, bi) {
+  const { barline, repeatEnd } = model.bars[bi];
+  const next = model.bars[bi + 1];
+  if (repeatEnd) return 35;
+  const kind = barline && barline !== 'single' ? barline : (next ? next.barlineLeft : !barline && 'final');
+  return { none: 0, double: 13, final: 21, heavyLight: 17, heavyHeavy: 25, heavy: 10 }[kind] ?? 3;
 }
 
 export function timeText(bar) {
@@ -341,11 +403,12 @@ export function measureBar(model, bi, common) {
   const bar = model.bars[bi];
   const columns = new Map();
   const staffStacks = [];
+  const closing = [];
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
     const byBeat = new Map();
     for (const e of sb.entries) {
-      if (e.fullMeasure && e.rest) continue; // eslint-disable-line no-continue
+      if (e.fullMeasure && e.rest && e.graces.every((g) => g.after)) continue; // eslint-disable-line no-continue
       const k = Math.round(e.beat * 4096);
       if (!byBeat.has(k)) byBeat.set(k, []);
       byBeat.get(k).push(e);
@@ -362,13 +425,63 @@ export function measureBar(model, bi, common) {
       list.push(s);
       if (!columns.has(k)) columns.set(k, { beat: k / 4096, staves: [] });
     }
-    list.sort((a, b) => a.key - b.key);
-    if (list.length) staffStacks.push(list);
+    staffStacks.push(list);
+    // Graces that lead to the end of a note's time, or to an invisible one, and
+    // the breath marks and caesuras that end it.
+    for (const e of sb.entries) {
+      const [before, after] = [false, true].map((side) => e.graces.filter((g) => !g.hidden && Boolean(g.after) === side));
+      if (before.length && e.hidden) closing.push({ e, list, graces: before, beat: e.beat });
+      e.signs = [];
+      // Two notes in tremolo are one sound: its breath comes after both.
+      const pair = e.el.tremolo && e.el.tremolo.type === 'start' && sb.entries.find((o) => o.voice === e.voice && o.beat > e.beat && o.el.tremolo && o.el.tremolo.type === 'stop');
+      const { beat: start, dur } = pair || e;
+      for (const kind of Object.keys(SIGNS)) {
+        const beat = start + dur;
+        if (e.hidden || !e.articulations.includes(kind)) continue; // eslint-disable-line no-continue
+        // Voices that breathe together share one sign.
+        if (closing.some((c) => c.list === list && c.sign === SIGNS[kind] && Math.abs(c.beat - beat) < EPS)) continue; // eslint-disable-line no-continue
+        closing.push({ e, list, sign: SIGNS[kind], graces: [], beat });
+      }
+      if (after.length) closing.push({ e, list, graces: after, beat: e.beat + e.dur });
+    }
   }
-  staffStacks.push(...visitedStacks(staffStacks.flat(), model.staves.flatMap((s) => s.bars[bi].entries)));
+  if (closing.length && !columns.size) columns.set(0, { beat: 0, virtual: true });
   const cols = [...columns.values()].sort((a, b) => a.beat - b.beat);
   const index = new Map(cols.map((c, i) => [Math.round(c.beat * 4096), i]));
   const n = cols.length;
+  index.set(Infinity, n);
+  const needs = [];
+  // They stand just before the next column, or before the barline: from the right,
+  // graces of what follows, then a breath, then the graces that close the note.
+  const order = ({ sign, graces }) => (sign ? 1 : graces[0].after ? 2 : 0);
+  closing.sort((a, b) => order(a) - order(b));
+  for (const { e, list, graces, beat, sign } of closing) {
+    const col = cols.findIndex((c) => c.beat * 4096 >= Math.round(beat * 4096) - 1);
+    const key = col < 0 ? Infinity : Math.round(cols[col].beat * 4096);
+    let next = list.find((s) => s.key === key);
+    if (!next) {
+      next = {
+        key, staff: e.staff, size: e.staff.size, left: col < 0 ? GRACE_GAP - TAIL : 0, right: 0, textL: 0, textR: 0, headLeft: 0, markR: 0, ledgerL: 0,
+      };
+      list.push(next);
+    }
+    let from = Math.min(next.left, next.ledgerL);
+    if (sign) {
+      if (next.fermata) from = Math.min(from, (HEAD_W - width('fermataAbove')) / 2);
+      from = (key === Infinity && !next.signed && !next.graced ? -sign.bar : from - sign.next) - width(sign.glyph);
+      e.signs.push({ glyph: sign.glyph, x: from, col: col < 0 ? n : col });
+      next.signed = true;
+    } else {
+      from -= graceRun(graces, graceStemDown(e));
+      graces.forEach((g) => { g.x += from; g.col = col < 0 ? n : col; });
+      next.graced = true;
+    }
+    next.left = from;
+    // A whole-bar rest stands in the middle of the bar.
+    if (e.fullMeasure && !e.hidden) needs.push([0, n, 2 * (HEAD_W + (sign ? SIGN_GAP : 0) - from) * next.size, 0]);
+  }
+  staffStacks.push(...visitedStacks(staffStacks.flat(), model.staves.flatMap((s) => s.bars[bi].entries)));
+  staffStacks.forEach((list) => list.sort((a, b) => a.key - b.key));
   // Shortest value sounding at each column.
   const shortest = new Array(n).fill(Infinity);
   for (const staff of model.staves) {
@@ -386,42 +499,79 @@ export function measureBar(model, bi, common) {
     min.push(0);
   }
   // Clearances, folded onto the last gap of any longer stretch.
-  let lead = 8;
-  let tail = 0;
+  let lead = LEAD;
   const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
-  const needs = [];
   for (const list of staffStacks) {
     list.forEach((s, k) => {
       const i = index.get(s.key);
-      if (k === 0 && i === 0) lead = Math.max(lead, -s.left * s.size + 8, -s.textL * s.size + 2);
+      if (k === 0 && i === 0) lead = Math.max(lead, LEAD - s.headLeft * s.size, LEAD_INK - s.left * s.size, -s.textL * s.size + 2);
+      if (i === n) return;
       const next = list[k + 1];
-      if (next) needs.push([i, index.get(next.key), (s.right - next.left) * s.size + 5, (s.textR - next.textL) * s.size]);
-      else needs.push([i, n, s.right * s.size + 6, s.textR * s.size]);
+      const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + 5 / s.size);
+      if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size, next.graced]);
+      if (!next || next.key === Infinity) needs.push([i, n, Math.max(s.right * s.size + TAIL, s.markR * s.size + MARK), s.textR * s.size]);
     });
   }
+  // A dynamic is centred on its note and may be much wider than the head.
+  for (const staff of model.staves) {
+    const sb = staff.bars[bi];
+    const marks = [
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic]),
+      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((d) => [e.beat, d])),
+    ];
+    for (const [beat, text] of marks) {
+      const i = n ? index.get(Math.round(beat * 4096)) : 0;
+      const w = dynamicWidth(String(text));
+      if (i === 0) lead = Math.max(lead, ((w - HEAD_W) / 2) * staff.size + MARK);
+      if (n && i === n - 1) needs.push([i, n, ((HEAD_W + w) / 2) * staff.size + MARK, 0]);
+    }
+  }
   needs.sort((a, b) => a[1] - b[1]);
-  for (const [i, j, ink, text] of needs) {
+  for (const [i, j, ink, text, graced] of needs) {
     const short = Math.max(ink, text) - reach(i, j);
-    if (short > 0) min[j - 1] += short;
+    if (short <= 0) continue; // eslint-disable-line no-continue
+    if (graced) {
+      // Room for grace notes opens every gap under them alike, not one hole.
+      const gaps = { min: min.slice(i, j), ideal: ideal.slice(i, j) };
+      const f = solveStretch([gaps], ink);
+      gaps.ideal.forEach((w, k) => { min[i + k] = Math.max(gaps.min[k], w * f); });
+    }
+    min[j - 1] += Math.max(0, Math.max(ink, text) - reach(i, j));
   }
   // A first column whose own ink starts later still needs room for the rest.
   for (const list of staffStacks) {
+    if (!list.length) continue; // eslint-disable-line no-continue
     const i = index.get(list[0].key);
-    if (i > 0) { const short = -list[0].left * list[0].size + 8 - lead - reach(0, i); if (short > 0) min[i - 1] += short; }
+    if (i > 0) { const short = -list[0].left * list[0].size + LEAD_INK - lead - reach(0, i); if (short > 0) min[i - 1] += short; }
   }
   for (let i = 0; i < n; i += 1) ideal[i] = Math.max(ideal[i], min[i]);
-  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); tail = 0; }
+  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
   // Changes printed at the head of the bar.
   const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from) : 0)));
   const timeW = timeWidth(bar);
-  const head = (keyW ? keyW + 8 : 0) + (timeW ? timeW + 18 : 0) + (bar.repeatStart ? 22 : 0);
+  const head = signatureWidth(keyW, timeW) + (bar.repeatStart ? REPEAT_START : 0);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
-  tail += nextClef + (bar.repeatEnd ? 20 : 0) + (bar.barline === 'final' ? 10 : 0);
+  const barlineW = barlineWidth(model, bi);
+  const tail = nextClef + barlineW;
   return {
-    cols, ideal, min, lead, tail, head, keyW, timeW, nextClef, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
+    cols, ideal, min, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: ideal.reduce((a, b) => a + b, 0), minSum: min.reduce((a, b) => a + b, 0),
   };
+}
+
+/** A bar of rests is about half as wide as the music around it. */
+export function sizeEmptyBars(model, sizes, common) {
+  const near = (i, step) => { let k = i + step; while (sizes[k] && sizes[k].empty) k += step; return sizes[k]; };
+  sizes.forEach((s, i) => {
+    if (!s.empty) return;
+    const around = [near(i, -1), near(i, 1)].filter(Boolean).map((b) => b.idealSum + b.lead);
+    const half = around.length ? around.reduce((a, b) => a + b, 0) / around.length / 2 : 0;
+    // Never less than one long note would take, nor swollen beside a cadenza.
+    s.ideal[0] = Math.max(idealWidth(model.bars[i].beats, common), Math.min(12 * SP, half) - s.lead);
+    s.idealSum = s.ideal[0];
+  });
+  return sizes;
 }
 
 /** Width of a run of columns when every spring is scaled by `f`. */
@@ -446,7 +596,7 @@ export function solveStretch(bars, target) {
 export function breakSystems(sizes, available) {
   const n = sizes.length;
   const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? 0 : sizes[i].head);
-  const courtesy = (i) => (sizes[i] ? (sizes[i].keyW ? sizes[i].keyW + 10 : 0) + (sizes[i].timeW ? sizes[i].timeW + 18 : 0) : 0);
+  const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
   cost[0] = 0;

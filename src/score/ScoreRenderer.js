@@ -5,7 +5,7 @@
  */
 import { buildModel } from './model.js';
 import {
-  measureBar, breakSystems, commonValue, clefWidth, keyWidth, timeWidth,
+  measureBar, sizeEmptyBars, breakSystems, commonValue, clefWidth, keyWidth, timeWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import { SystemDrawer } from './drawSystem.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
@@ -45,7 +45,7 @@ export class ScoreRenderer {
     if (this.options.multiMeasureRests) gatherRests(this.model);
     this.needed = undefined;
     this.common = commonValue(this.model);
-    this.sizes = this.model.bars.map((_, i) => measureBar(this.model, i, this.common));
+    this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i, this.common)), this.common);
     this.collectSpanners();
     const depth = this.model.groups.filter((g) => g.type !== 'none').length ? 1 : 0;
     const nested = this.model.groups.some((g) => this.model.groups.some((h) => h !== g && g.type !== 'none' && h.type !== 'none' && g.voiceIds.length < h.voiceIds.length && g.voiceIds.every((v) => h.voiceIds.includes(v))));
@@ -57,7 +57,7 @@ export class ScoreRenderer {
   // ---- widths every system shares ---------------------------------------
 
   clefColumn(bi) {
-    return 12 + Math.max(...this.model.staves.map((s) => clefWidth(s.bars[bi].clef) * s.size)) + 14;
+    return SIG_GAP + Math.max(...this.model.staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
   }
 
   keyColumn(bi) {
@@ -72,9 +72,12 @@ export class ScoreRenderer {
   showsTime(bi) { return Boolean(this.model.bars[bi].time) && !this.model.bars[bi].timeHidden; }
 
   preludeWidth(bi) {
-    const time = this.showsTime(bi) ? timeWidth(this.model.bars[bi]) + 16 : 0;
-    return this.clefColumn(bi) + this.keyColumn(bi) + time + (this.model.bars[bi].repeatStart ? 40 : 0);
+    const signatures = signatureWidth(this.keyColumn(bi), this.showsTime(bi) ? timeWidth(this.model.bars[bi]) : 0);
+    return this.clefColumn(bi) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
   }
+
+  /** Notes stand closer to a bare clef than to a key or time signature. */
+  bareClef(bi) { return !this.keyColumn(bi) && !this.showsTime(bi) && !this.model.bars[bi].repeatStart; }
 
   nameWidth(first) {
     const field = first ? 'name' : 'abbreviation';
@@ -110,10 +113,13 @@ export class ScoreRenderer {
         }
       }
       const openTrill = [];
+      // The stop of a trill line may stand on the note after it. Only a tie carries the trill on to that note.
+      const lastTrilled = (from, stop) => (this.ties.some((t) => t.to === stop) ? stop
+        : entries.filter((e) => e.voice === from.voice && !e.rest && e.at > from.at && e.at < stop.at - 1e-4).pop() || from);
       for (const e of entries) {
         for (const t of [].concat(e.el.trillLine || [])) {
           if (t === 'start') openTrill.push(e);
-          else if (openTrill.length) this.trills.push({ staff, from: openTrill.shift(), to: e });
+          else if (openTrill.length) { const from = openTrill.shift(); this.trills.push({ staff, from, to: lastTrilled(from, e) }); }
         }
       }
       openTrill.forEach((e) => this.trills.push({ staff, from: e, to: null }));
@@ -250,7 +256,7 @@ export class ScoreRenderer {
     if (this.needed === undefined) {
       this.needed = Math.max(...this.sizes.map((s, i) => {
         const next = this.sizes[i + 1];
-        const courtesy = next ? (next.keyW ? next.keyW + 10 : 0) + (next.timeW ? next.timeW + 18 : 0) : 0;
+        const courtesy = next ? signatureWidth(next.keyW, next.timeW) : 0;
         return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy;
       })) + 8;
     }
@@ -300,7 +306,7 @@ export class ScoreRenderer {
     };
     if (title) centre(title, 84, ' class="title"');
     if (subtitle) centre(subtitle, 44, ' class="subtitle"');
-    for (const c of [composer, arranger && `arr. ${arranger}`]) {
+    for (const c of [composer, arranger && (/^\s*arr(\.|\s|ang)/i.test(arranger) ? arranger : `arr. ${arranger}`)]) {
       if (c) { y += 46; parts.push(`<text class="composer" x="${width - 6}" y="${Math.round(y)}" font-size="36" text-anchor="end">${esc(c)}</text>`); }
     }
     return y + 50;

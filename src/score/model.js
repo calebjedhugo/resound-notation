@@ -177,6 +177,7 @@ export function buildModel(input) {
       staves.push(staff);
     }
     if (!staff.name && v.name) staff.name = v.name;
+    if (v.largeTime) staff.largeTime = true;
     if (!staff.abbreviation && v.abbreviation) staff.abbreviation = v.abbreviation;
     const voice = {
       id, staff, slot: staff.voices.length, timeSignature: v.timeSignature !== undefined ? v.timeSignature : song.timeSignature || null, notes: v.notes, ...walkVoice(v),
@@ -283,7 +284,7 @@ export function buildModel(input) {
           id: `${staff.index}.${voice.slot}.${ev.at.toFixed(4)}`,
           ev, el: lead, staff, voice, bar: bi, beat: ev.at - bars[bi].start, at: ev.at, dur: ev.dur,
           rest: pitched.length === 0, hidden, fullMeasure: Boolean(lead.fullMeasure), value: lead.fullMeasure ? valueOf('1/1') : valueOf(lead.length),
-          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: asList(lead.articulation), ornaments: asList(lead.ornament),
+          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: [...new Set(asList(lead.articulation))], ornaments: asList(lead.ornament),
         };
         ev.entry = entry;
         entry.notes = pitched.map((n) => {
@@ -301,15 +302,19 @@ export function buildModel(input) {
         entry.graces = [...asList(lead.grace).map((g) => ({ g })), ...asList(lead.graceAfter).map((g) => ({ g, after: true }))].map(({ g, after }) => ({
           type: g.type || 'appoggiatura',
           after,
+          hidden: [g, ...asList(g.chord)].every((n) => n.hidden),
           value: valueOf(g.length || '1/8'),
           src: g,
           notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
             const p = parsePitchName(n.pitch || n.unpitched);
+            const at = after ? ev.at + ev.dur - 2 * EPS : ev.at;
             return {
-              src: n, staff, pos: p.index - staff.middleAt(ev.at) - staff.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff, pos: p.index - staff.middleAt(at) - staff.ottavaAt(at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));
+        beamGraces(entry.graces.filter((g) => !g.after && !g.hidden));
+        beamGraces(entry.graces.filter((g) => g.after && !g.hidden));
         if (lead.restAt) entry.restPos = parsePitchName(lead.restAt).index - staff.middleAt(ev.at);
         staff.bars[bi].entries.push(entry);
       }
@@ -331,7 +336,7 @@ export function buildModel(input) {
         e.rank = active.indexOf(e.voice.slot);
       }
       if (sb.polyphonic && said) followStatedStems(sb);
-      sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden)) && sb.markers.length === 0;
+      sb.empty = sb.entries.every((e) => e.rest && (e.fullMeasure || e.hidden) && e.graces.every((g) => g.hidden)) && sb.markers.length === 0;
     }
   }
 
@@ -414,6 +419,20 @@ function followStatedStems(sb) {
   }
 }
 
+/** Grace notes beam in the groups the song marks; without marks, all together. */
+function beamGraces(list) {
+  const marked = list.some((g) => g.src.beam);
+  let group = [];
+  const close = () => { const beam = group; if (beam.length > 1) beam.forEach((g) => { g.beam = beam; }); group = []; };
+  for (const g of list) {
+    const joins = g.value.flags > 0 && (!marked || g.src.beam);
+    if (!joins || g.src.beam === 'start') close();
+    if (joins) group.push(g);
+    if (g.src.beam === 'end') close();
+  }
+  close();
+}
+
 /** Beam groups: the song's own `beam` marks, or the meter's default. */
 function beamVoice(voice, bars) {
   const entries = voice.events.map((e) => e.entry);
@@ -486,7 +505,7 @@ function resolveAccidentals(staff, staves) {
     const recall = (of) => { if (!memory.has(of)) memory.set(of, new Map()); return memory.get(of); };
     const seen = [];
     for (const e of sb.entries) {
-      for (const g of e.graces) for (const n of g.notes) if (n.pitch) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
+      for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push([e.beat - (g.after ? -e.dur + EPS : EPS), e, n]);
     }
     for (const from of staves) {
       for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push([e.beat, e, n]);
