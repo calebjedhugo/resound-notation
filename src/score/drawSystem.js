@@ -11,6 +11,7 @@ import {
   GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import { clefParts } from './model.js';
+import { beamLine, stemReach } from './beamLine.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -569,19 +570,9 @@ export class SystemDrawer {
 
   /** Where a stem would end on its own, in staff coordinates. */
   stemEnd(e) {
-    const ys = e.heads.map((h) => h.y);
-    const extra = Math.min(1, Math.max(0, e.value.flags - 2)) * 14; // longer flags carry their own stem
-    const len = (3.5 * SP + extra) * (e.cue ? 0.8 : 1);
-    if (e.stemDown) {
-      const y = Math.max(...ys);
-      let end = y + (y > 40 ? Math.max(2.5 * SP + extra, len - (y - 40) * 0.25) : len);
-      if (e.alone && end < 40) end = 40;
-      return end;
-    }
-    const y = Math.min(...ys);
-    let end = y - (y < 40 ? Math.max(2.5 * SP + extra, len - (40 - y) * 0.25) : len);
-    if (e.alone && end > 40) end = 40;
-    return end;
+    const dir = e.stemDown ? 1 : -1;
+    const head = Math.max(...e.heads.map((h) => (dir * (h.y - 40)) / SP));
+    return 40 + dir * SP * stemReach(head, { flags: e.value.flags, scale: e.scale });
   }
 
   drawStem(s, parts, e) {
@@ -775,22 +766,12 @@ export class SystemDrawer {
     const span = xs[n - 1] - xs[0] || 1;
     const maxFlags = Math.max(...notes.map((e) => e.value.flags));
     const small = notes.every((e) => e.cue) ? 0.75 : 1;
-    let rise = near[n - 1] - near[0];
-    // A middle note beyond the line between the ends keeps the beam level.
-    const inner = near.slice(1, -1);
-    const outer = dir > 0 ? Math.max(near[0], near[n - 1]) : Math.min(near[0], near[n - 1]);
-    if (inner.some((y) => (dir > 0 ? y >= outer : y <= outer)) && n > 2) rise = 0;
-    const cap = Math.min(SP * 1.25, span * 0.18, Math.abs(rise) * 0.5);
-    rise = Math.sign(rise) * cap;
+    const heads = near.map((y) => (dir * (y - 40)) / SP);
+    const [start, end] = beamLine(heads, xs, { down: dir > 0, levels: maxFlags, scale: small }).map((v) => 40 + dir * v * SP);
+    const rise = end - start;
     const at = (x) => rise * ((x - xs[0]) / span);
     const stack = (maxFlags - 1) * (BEAM + BEAM_GAP) * small;
-    const min = (maxFlags >= 3 ? 2.6 : 3) * SP * small + stack * (maxFlags >= 3 ? 1 : 0.55);
-    let y0 = (dir > 0 ? Math.max : Math.min)(...notes.map((e, i) => near[i] + dir * min - at(xs[i])));
-    // Beams reach at least the middle line when the notes sit on ledgers.
-    if (notes[0].alone && toY(notes[0], 0) === 0) {
-      if (dir > 0 && y0 < 40 - Math.min(0, rise)) y0 = 40 - Math.min(0, rise);
-      if (dir < 0 && y0 > 40 - Math.max(0, rise)) y0 = 40 - Math.max(0, rise);
-    }
+    let y0 = start;
     for (const e of rests) {
       const gap = REST_CLEAR + stack + BEAM * small - dir * at(e.x);
       y0 = dir > 0 ? Math.max(y0, e.bottom + gap) : Math.min(y0, e.top - gap);
@@ -922,7 +903,7 @@ export class SystemDrawer {
     const index = down ? c.lower : c.upper;
     const t = this.staves[index];
     const shift = (staff) => (staff.index === index ? 0 : down ? -c.apart : c.apart);
-    t.late.push(this.beamInk(c.notes, down ? 1 : -1, (e, y, h) => (h ? y + shift(h.note.staff) : NaN)).svg);
+    t.late.push(this.beamInk(c.notes, down ? 1 : -1, (e, y, h) => y + shift(h.note.staff)).svg);
     c.notes.forEach((e, i) => {
       const ys = e.heads.map((h) => h.y + shift(h.note.staff));
       if (i) t.sky.add(c.notes[i - 1].stemX, e.stemX, Math.min(c.notes[i - 1].stemTip, e.stemTip), Math.max(c.notes[i - 1].stemTip, e.stemTip));
