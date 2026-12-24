@@ -1074,10 +1074,12 @@ export class SystemDrawer {
     const points = [...items];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
       if (h.from >= this.end - EPS || h.to <= this.start + EPS) continue; // eslint-disable-line no-continue
+      // A hairpin that ends a hair past the barline ends at the barline.
+      if (h.from < this.start - EPS && h.to < this.start + 0.25) continue; // eslint-disable-line no-continue
       const opens = h.from >= this.start - EPS;
-      const closes = h.to <= this.end + EPS;
+      const closes = h.to < this.end + 0.25;
       let x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
-      let x1 = closes ? this.xAt(h.to, true) + (Math.abs(h.to - this.end) < EPS ? -8 : 0) : this.x1 - 6;
+      let x1 = closes ? this.xAt(Math.min(h.to, this.end), true) + (h.to > this.end - EPS ? -8 : 0) : this.x1 - 6;
       for (const p of points) {
         if (p.above !== h.above) continue; // eslint-disable-line no-continue
         if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);

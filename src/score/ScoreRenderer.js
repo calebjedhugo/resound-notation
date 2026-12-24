@@ -286,7 +286,7 @@ export class ScoreRenderer {
   toSvg(song, cssWidth) {
     if (song) this.setSong(song);
     const l = this.layout(cssWidth || this.options.width || 900);
-    return `<svg xmlns="http://www.w3.org/2000/svg" class="notation score" width="${l.width.toFixed(2)}" height="${l.height.toFixed(2)}" viewBox="${l.viewBox}" fill="currentColor" font-family="${FONT_STACK}">${l.body}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="notation score" width="${l.width.toFixed(2)}" height="${l.height.toFixed(2)}" viewBox="${l.viewBox}" fill="currentColor" font-weight="normal" font-style="normal" letter-spacing="0" font-family="${FONT_STACK}">${l.body}</svg>`;
   }
 
   render(song) {
