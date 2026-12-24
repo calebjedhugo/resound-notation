@@ -440,6 +440,8 @@ export class ScoreRenderer {
       for (let i = lo; i < events.length && events[i].at <= to.e.at + EPS && !up; i += 1) { const o = events[i].entry; up = !o.rest && !o.hidden && o.stemDown; }
       if (from.g && !from.g.after && from.e === to.e) up = false;
     }
+    // The same slur listed twice is drawn once; the slur shapes would set the two apart.
+    if (this.slurs.some((q) => q.from.e === e && q.to.e === to.e && q.from.g === from.g && q.to.g === to.g && q.up === up)) return;
     this.slurs.push({ from, to, up, dashed: Boolean(mark.dashed) });
   }
 

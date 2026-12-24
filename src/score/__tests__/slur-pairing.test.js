@@ -87,6 +87,14 @@ describe('slur pairing', () => {
     expect(slursOf(song)).toEqual([]);
   });
 
+  test('one slur listed twice between the same two notes is drawn once', () => {
+    const song = (last) => ({ timeSignature: [4, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: [q('C5', start(1), start(2)), q('D5'), q('E5', stop(1)), last] }] });
+    const twice = song(q('F5'));
+    twice.voices[0].notes[2].slurs.push(stop(2));
+    expect(slursOf(twice)).toEqual([[0, 0, 0, 2]]);
+    expect(slursOf(song(q('F5', stop(2))))).toEqual([[0, 0, 0, 2], [0, 0, 0, 3]]);
+  });
+
   test('a grace note that closes a bar keeps its slur into the next line', () => {
     const last = { ...hiddenRest(), graceAfter: [{ pitch: 'D5', length: '1/8', slurs: start() }] };
     const song = { timeSignature: [4, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: [q('C5'), q('C5'), q('C5'), last, q('C5', stop()), q('C5'), q('C5'), q('C5')] }] };
