@@ -412,7 +412,10 @@ function readPart(partEl, partId, report, grid) {
               chromatic: num(childText(a, 'chromatic')) + 12 * num(childText(a, 'octave-change')),
             };
           } else if (a.name === 'staff-details') {
-            const lines = childText(a, 'staff-lines');
+            // A staff can lose its lines by their number, or by hiding every one of them.
+            const hidden = childrenOf(a, 'line-detail').filter((l) => l.attrs['print-object'] === 'no').length;
+            const stated = childText(a, 'staff-lines');
+            const lines = hidden && hidden >= num(stated, 5) ? 0 : stated;
             if (lines !== undefined) (m.staffLines = m.staffLines || []).push({ beat: pos, staff: staff || 1, lines: num(lines) });
             const size = childText(a, 'staff-size');
             if (size !== undefined && num(size) !== 100) (m.staffSizes = m.staffSizes || []).push({ staff: staff || 1, size: num(size) / 100 });
@@ -747,9 +750,11 @@ export function importMusicXml(xml) {
     const ids = [];
     voiceIdsByPart.set(part.id, ids);
     const first = part.measures[0] || {};
-    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => !n.pitch && !n.unpitched))));
-    if (silent && part.staffCount === 1 && (first.staffLines || []).some((l) => l.lines === 0)) {
-      if ((first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
+    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => n.hidden || (!n.pitch && !n.unpitched)))));
+    const bare = (first.staffLines || []).length > 0 && part.measures.every((m) => (m.staffLines || []).every((l) => l.lines === 0));
+    if (silent && bare && part.staffCount === 1) {
+      const showsTime = part.measures.some((m) => m.times.some((t) => t.print !== 'no'));
+      if (showsTime && (first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
       report.add('empty spacer staff left out', first.where);
       continue;
     }

@@ -105,6 +105,8 @@ export class SystemDrawer {
     this.isFirst = this.first === 0;
     this.isLast = this.last === this.model.bars.length - 1;
     this.used = score.used;
+    // layoutX gives the bars their places.
+    this.bars = this.model.bars.slice(this.first, this.last + 1).map((bar) => ({ bi: bar.index }));
   }
 
   glyph(name, x, y, scale = 1, extra = '') {
@@ -120,13 +122,16 @@ export class SystemDrawer {
     const { model } = this;
     const bars = [];
     for (let i = this.first; i <= this.last; i += 1) bars.push(this.score.sizes[i]);
-    this.preludeW = this.score.preludeWidth(this.first);
+    const staves = this.shown().map((s) => s.staff);
+    this.clefW = this.score.clefColumn(this.first, staves);
+    this.keyW = this.score.keyColumn(this.first, staves);
+    this.preludeW = this.score.preludeWidth(this.first, staves);
     this.nameW = this.score.nameWidth(this.isFirst);
     const x0 = this.nameW;
     this.x0 = x0;
     const courtesy = this.courtesyWidth();
     const fix = bars.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
-    const music = x0 + this.preludeW - (this.score.bareClef(this.first) ? SIG_PAD : 0);
+    const music = x0 + this.preludeW - (this.score.bareClef(this.first, staves) ? SIG_PAD : 0);
     const room = systemWidth - music - courtesy - fix;
     let f = solveStretch(bars, room);
     if (this.isLast) {
@@ -204,16 +209,19 @@ export class SystemDrawer {
   // ---- the system ------------------------------------------------------
 
   draw(systemWidth) {
-    this.layoutX(systemWidth);
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), sky: new Skyline(0, (this.endX + 40) / staff.size), late: [], beams: new Set(), lateRests: [], ledgers: [],
+      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], ledgers: [],
     }));
+    this.hideSilent();
+    this.layoutX(systemWidth);
     this.later = [];
     this.waves = [];
     this.crossBeams = [];
     this.spanners = this.score.spannersIn(this.start, this.end);
-    this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
-    this.hideSilent();
+    this.staves.forEach((s) => {
+      s.sky = new Skyline(0, (this.endX + 40) / s.k);
+      s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80);
+    });
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
@@ -275,9 +283,9 @@ export class SystemDrawer {
     const gap = SIG_GAP / this.k;
     let x = this.x0 + gap;
     this.drawClef(s, sb0.clef, x, 1);
-    x = this.x0 + this.score.clefColumn(this.first) / this.k;
+    x = this.x0 + this.clefW / this.k;
     this.drawKey(s, sb0.keyShown, null, sb0.clef, x + gap);
-    if (this.score.keyColumn(this.first)) x += this.score.keyColumn(this.first) / this.k + gap;
+    if (this.keyW) x += this.keyW / this.k + gap;
     if (sb0.timeShown) this.drawTime(s, sb0.timeShown, x + gap);
     for (const b of this.bars) {
       const sb = staff.bars[b.bi];
@@ -2714,18 +2722,29 @@ export class SystemDrawer {
   /**
    * The staves that carry a large time signature: those the song names, else the
    * first of each bracketed family. A hidden one hands it on within its family.
+   * Two that only stand next to each other because the staves between them are
+   * hidden would read as one column of digits: the upper one speaks for both.
    */
   largeTimeStaves() {
     const families = this.model.groups.filter((g) => g.type === 'bracket')
       .map((g) => this.staves.filter((s) => s.staff.voices.some((v) => g.voiceIds.includes(v.id)))).filter((f) => f.length)
       .filter((f, i, all) => !all.some((o) => o.length > f.length && f.every((s) => o.includes(s))));
     const named = this.staves.filter((s) => s.staff.largeTime);
-    const heirs = (named.length ? named : families.map((f) => f[0])).map((s) => {
+    const shown = this.shown();
+    const heirs = [];
+    let last = null;
+    for (const s of named.length ? named : families.map((f) => f[0])) {
       const family = families.find((f) => f.includes(s)) || [s];
       const at = family.indexOf(s);
-      return [...family.slice(at), ...family.slice(0, at).reverse()].find((o) => !o.hidden);
-    }).filter(Boolean);
-    return heirs.length ? heirs : this.shown().slice(0, 1);
+      const heir = [...family.slice(at), ...family.slice(0, at).reverse()].find((o) => !o.hidden);
+      if (!heir || heirs.includes(heir)) continue; // eslint-disable-line no-continue
+      const pushed = last && last.family === family && shown.indexOf(heir) - shown.indexOf(last.heir) === 1
+        && this.staves.indexOf(s) - this.staves.indexOf(last.s) > 1;
+      if (pushed) continue; // eslint-disable-line no-continue
+      heirs.push(heir);
+      last = { s, heir, family };
+    }
+    return heirs.length ? heirs : shown.slice(0, 1);
   }
 
   /** The staves this system prints; silent ones may be left out. */

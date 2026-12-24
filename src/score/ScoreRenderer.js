@@ -60,23 +60,25 @@ export class ScoreRenderer {
     return this;
   }
 
-  // ---- widths every system shares ---------------------------------------
+  // ---- widths at the start of a system -----------------------------------
+  // Measured from the staves it prints. Which these are is known once its bars
+  // are; before that every staff counts, so that no line gets too full.
 
-  clefColumn(bi) {
-    return SIG_GAP + Math.max(...this.model.staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
+  clefColumn(bi, staves = this.model.staves) {
+    return SIG_GAP + Math.max(...staves.map((s) => clefWidth(s.bars[bi].clef) * s.size));
   }
 
-  keyColumn(bi) {
-    return Math.max(0, ...this.model.staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown))));
+  keyColumn(bi, staves = this.model.staves) {
+    return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, null, s.size))));
   }
 
-  preludeWidth(bi) {
-    const signatures = signatureWidth(this.keyColumn(bi), this.sizes[bi].timeW);
-    return this.clefColumn(bi) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
+  preludeWidth(bi, staves) {
+    const signatures = signatureWidth(this.keyColumn(bi, staves), this.sizes[bi].timeW);
+    return this.clefColumn(bi, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
   }
 
   /** Notes stand closer to a bare clef than to a key or time signature. */
-  bareClef(bi) { return !this.keyColumn(bi) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
+  bareClef(bi, staves) { return !this.keyColumn(bi, staves) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
 
   nameWidth(first) {
     const field = first ? 'name' : 'abbreviation';

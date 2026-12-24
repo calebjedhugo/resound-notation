@@ -357,11 +357,12 @@ export function restGlyph(value) {
   return `rest-${['quarter', ...FLAG_NAMES][Math.min(8, value.flags)]}`;
 }
 
-export function keyWidth(key, from) {
+/** Room for a key signature on a staff of this size. */
+export function keyWidth(key, from, size = 1) {
   const k = getKeySignature(key);
   const n = k.count || (from ? getKeySignature(from).count : 0);
   const unit = (k.count ? k.type : from ? 'natural' : 'none') === 'flat' ? 17.5 : 20;
-  return n ? n * unit + SIG_PAD : 0;
+  return n ? n * unit * size + SIG_PAD : 0;
 }
 
 /** Room for signatures in a row: each stands clear of whatever is before it. */
@@ -595,7 +596,7 @@ export function measureBar(model, bi, common) {
   if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 5 * SP; }
   // Changes printed at the head of the bar.
-  const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from) : 0)));
+  const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from, s.size) : 0)));
   const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
   const head = signatureWidth(keyW, timeW) + (bar.repeatStart ? REPEAT_START : 0);
   // A clef change at a barline prints before it, in the bar that ends there.
