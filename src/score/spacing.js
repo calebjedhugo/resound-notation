@@ -207,19 +207,17 @@ function layoutStack(entries) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
       const o = sounding[k];
-      if (!e.heads.length || !o.heads.length) continue; // eslint-disable-line no-continue
-      const clash = e.heads.some((a) => o.heads.some((b) => a.note.staff === b.note.staff && Math.abs(a.note.pos - b.note.pos) <= 1));
-      const crossing = e.stemDown !== o.stemDown && (() => {
-        const [up, dn] = e.stemDown ? [o, e] : [e, o];
-        return Math.min(...up.heads.map((h) => h.note.pos)) < Math.max(...dn.heads.map((h) => h.note.pos));
-      })();
+      // Only heads on the same staff can meet; a voice may visit the next one.
+      const pairs = e.heads.flatMap((a) => o.heads.filter((b) => a.note.staff === b.note.staff).map((b) => [a, b]));
+      const clash = pairs.some(([a, b]) => Math.abs(a.note.pos - b.note.pos) <= 1);
+      const crossing = e.stemDown !== o.stemDown && pairs.some(([a, b]) => (e.stemDown ? b.note.pos < a.note.pos : a.note.pos < b.note.pos));
       if (!clash && !crossing) continue; // eslint-disable-line no-continue
-      const alike = e.heads.every((a) => o.heads.every((b) => a.note.pos !== b.note.pos || (a.shape === 'black') === (b.shape === 'black')));
+      const alike = pairs.every(([a, b]) => a.note.pos !== b.note.pos || (a.shape === 'black') === (b.shape === 'black'));
       const sameHead = e.value.head === o.value.head || (e.value.stem && o.value.stem && e.value.head === 'black' && o.value.head === 'black');
-      const allShared = e.heads.every((a) => o.heads.every((b) => a.note.pos === b.note.pos || Math.abs(a.note.pos - b.note.pos) > 1));
+      const allShared = pairs.every(([a, b]) => a.note.pos === b.note.pos || Math.abs(a.note.pos - b.note.pos) > 1);
       if (sameHead && alike && allShared && !crossing && e.dots === o.dots && e.stemDown !== o.stemDown) continue; // eslint-disable-line no-continue
-      const shiftRight = Math.max(...o.heads.map((h) => h.dx + h.w)) + o.dx + (crossing && !clash ? 2 : 1);
-      e.dx = Math.max(e.dx, shiftRight - Math.min(...e.heads.map((h) => h.dx)));
+      const shiftRight = Math.max(...pairs.map(([, b]) => b.dx + b.w)) + o.dx + (crossing && !clash ? 2 : 1);
+      e.dx = Math.max(e.dx, shiftRight - Math.min(...pairs.map(([a]) => a.dx)));
     }
   }
   const accidentals = [];
