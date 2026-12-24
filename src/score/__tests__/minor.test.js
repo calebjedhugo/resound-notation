@@ -117,6 +117,7 @@ describe('augmentation dots', () => {
     expect(ties).toHaveLength(3);
     expect(dots).toHaveLength(3);
     expect(ties[1][0]).toBeGreaterThan(dots[0].x1);
+    expect(ties[2][0]).toBeLessThan(dots[0].x0); // the lowest one starts by its head, as from a single note
     for (const [x0, y0, x1, y1, x2, y2, x3, y3] of ties) {
       for (let i = 0; i <= 40; i += 1) {
         const [t, m] = [i / 40, 1 - i / 40];

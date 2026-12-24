@@ -17,6 +17,7 @@ const draw = (song, width = 700, options = {}) => {
   const dy = (el) => { const m = /translate\([^ ,)]+[ ,]+([-\d.]+)\)/.exec(el.closest('.staff')?.getAttribute('transform') || ''); return m ? Number(m[1]) : 0; };
   return [...div.querySelectorAll('.system')].map((sys) => ({
     heads: [...sys.querySelectorAll('.note-head')].map((h) => ({ x: num(h, 'x') + 12, y: num(h, 'y') + dy(h) })).filter((h) => h.x > 12).sort((a, b) => a.x - b.x),
+    stems: [...sys.querySelectorAll('.staff line')].filter((l) => num(l, 'x1') === num(l, 'x2')).map((l) => ({ x: num(l, 'x1'), y0: Math.min(num(l, 'y1'), num(l, 'y2')) + dy(l) })).sort((a, b) => a.x - b.x),
     hairpins: [...sys.querySelectorAll('.hairpin')].map((h) => Math.min(...h.getAttribute('d').match(/-?[\d.]+/g).map(Number).filter((_, i) => i % 2)) + dy(h)),
     slurs: [...sys.querySelectorAll('.slur')].map((p) => {
       const v = p.getAttribute('d').match(/-?[\d.]+/g).map(Number).map((n, i) => (i % 2 ? n + dy(p) : n));
@@ -106,6 +107,23 @@ describe('grace notes', () => {
     expect(s.ya).toBeLessThan(note.y - 20); // the grace's stem tip, well above its head
     expect(Math.abs(s.xz - note.x)).toBeLessThan(6);
     expect(note.y - s.yz).toBeGreaterThan(9);
+  });
+
+  test.each([375, 700, 1000])('it starts at the stem tip however far that is below the note, and clears the head, at %i px', (width) => {
+    for (const [pitch, ...notes] of [['E5', 'D4', 'F4', 'A4'], ['A5', 'C4', 'G4', 'D5'], ['C6', 'B4', 'E5']]) {
+      for (const low of notes) {
+        const [{ slurs: [s], heads, stems }] = draw(one([{ ...q(pitch, { stem: 'down' }), grace: { pitch: low, length: '1/8', ...start('above') }, ...stop }, q('E5'), rest()]), width);
+        const stem = stems[0]; // the grace's
+        expect(s.up).toBe(true);
+        expect(s.xa - stem.x).toBeGreaterThan(0);
+        expect(s.xa - stem.x).toBeLessThan(12);
+        expect(stem.y0 - s.ya).toBeGreaterThan(0);
+        expect(stem.y0 - s.ya).toBeLessThan(20);
+        expect(heads[0].y - s.yz).toBeGreaterThan(18); // as far off the head as other slurs
+        expect(heads[0].y - s.yz).toBeLessThan(30);
+        expect(meetsHead(s, heads)).toBe(false);
+      }
+    }
   });
 
   test('from far below its note a slur above still clears the head', () => {
