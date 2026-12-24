@@ -31,12 +31,15 @@ export class ScoreRenderer {
    *   whole score; past that only its own line shrinks
    * @param {number[]} [options.lineBreaks] - start a line at exactly these bars
    *   (0-based) instead of reflowing; a line that does not fit is shrunk
+   * @param {number} [options.staffGap=120] - least space between the staves of two
+   *   players, in units of 1/20 staff space; marks between them may open it farther
+   * @param {number} [options.braceGap=88] - the same between the staves of one instrument
    * @param {boolean} [options.measureNumbers=true]
    * @param {boolean} [options.title=true] - print title and composer
    */
   constructor(options = {}) {
     this.options = {
-      scale: 1, measureNumbers: true, title: true, multiMeasureRests: false, hideEmptyStaves: false, minScale: 0.75, staffGap: 90, braceGap: 88, systemGap: 90, ...options,
+      scale: 1, measureNumbers: true, title: true, multiMeasureRests: false, hideEmptyStaves: false, minScale: 0.75, staffGap: 120, braceGap: 88, systemGap: 90, ...options,
     };
     this.container = options.container || null;
   }

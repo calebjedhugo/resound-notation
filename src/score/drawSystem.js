@@ -24,6 +24,8 @@ const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
 const CROSS_CLEAR = 0.5 * SP; // from a beam between two staves down to a dynamic
 const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem hanging to such a beam; the second if nothing else fits
 const CROSS_GAP = 8 * SP; // the widest gap two staves open to keep a dynamic between them
+const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
+const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
 // The line that dynamics and hairpins of one staff share.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
 const DYN_CLEAR = SP; // between the line and other ink
@@ -867,7 +869,7 @@ export class SystemDrawer {
       const over = inks.filter(meets(x0, x1, 4));
       if (walls.some(meets(x0, x1, 4)) || over.some((k) => k.stands)) continue; // eslint-disable-line no-continue
       const low = this.staves[beams[0].lower];
-      const floor = Math.min(0, low.sky.topIn(x0, x1)) - 12 - (bottom - top); // the highest the mark's top may lie, from the lower staff
+      const floor = Math.min(0, low.sky.topIn(x0, x1)) - CROSS_FLOOR - (bottom - top); // the highest the mark's top may lie, from the lower staff
       const under = s.sky.bottomIn(x0, x1);
       const need = (stem) => (over.length ? Math.max(...over.map((k) => this.crossLowest(k.c, 0) + stem + k.c.levels * 15)) + CROSS_CLEAR : Math.max(80, under) + 7);
       const stem = CROSS_STEMS.find((v) => need(v) - floor <= 80 + CROSS_GAP);
@@ -1760,10 +1762,11 @@ export class SystemDrawer {
     for (const row of this.textRows(marks, rules)) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row, 'text');
   }
 
-  /** The staves of the braced instrument that a staff belongs to. */
+  /** The staves of the instrument that a staff belongs to. A brace may also join players, who then have a name each. */
   instrument(s) {
     const brace = this.model.groups.find((g) => g.type === 'brace' && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
-    return brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
+    const staves = brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
+    return staves.filter((t) => t.staff.name).length > 1 ? [s] : staves;
   }
 
   /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
@@ -1935,11 +1938,7 @@ export class SystemDrawer {
 
   /** The least distance from one staff to the next. */
   floorBetween(up, s) {
-    const together = this.model.groups.some((g) => {
-      const has = (t) => t.staff.voices.some((v) => g.voiceIds.includes(v.id));
-      return g.type === 'brace' && has(up) && has(s);
-    });
-    return 80 * up.k + (together ? this.options.braceGap : this.options.staffGap);
+    return 80 * up.k + (this.instrument(up).includes(s) ? this.options.braceGap : this.options.staffGap);
   }
 
   placeStaves() {
@@ -1950,15 +1949,17 @@ export class SystemDrawer {
       if (i) {
         const up = shown[i - 1];
         let need = 0;
+        const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
+        const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
         const n = Math.max(up.sky.bottom.length, s.sky.top.length);
         for (let k = 0; k < n; k += 1) {
-          // Skylines are in each staff's own units.
+          // Skylines are in each staff's own units. Ink a little to the side counts as well.
           const x = k * 10 * Math.min(up.k, s.k);
-          const b = up.sky.bottomIn(x / up.k, x / up.k) * up.k;
+          const b = up.sky.bottomIn((x - side) / up.k, (x + side) / up.k) * up.k;
           const t = s.sky.topIn(x / s.k, x / s.k) * s.k;
-          if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + 12);
+          if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + clear);
         }
-        for (const c of this.crossBeams) if (c.lower === s.staff.index && c.upper === up.staff.index) need = Math.max(need, c.apart);
+        for (const c of crossed) need = Math.max(need, c.apart);
         y += Math.max(this.floorBetween(up, s), need);
       }
       s.y = y;
