@@ -12,6 +12,16 @@ export const FU = 0.08; // px per font unit
 
 const prefixed = (prefix, table) => Object.fromEntries(Object.entries(table).map(([k, v]) => [prefix + k, v]));
 
+/** A glyph in another width and height: every pair in its outline is an x and a y. */
+const resized = ({ d, bbox }, kx, ky) => ({
+  d: d.replace(/([-\d.]+) ([-\d.]+)/g, (_, x, y) => `${Math.round(x * kx * 10) / 10} ${Math.round(y * ky * 10) / 10}`),
+  bbox: {
+    xMin: bbox.xMin * kx, yMin: bbox.yMin * ky, xMax: bbox.xMax * kx, yMax: bbox.yMax * ky,
+  },
+});
+/** Parentheses as Finale prints them round an accidental: 0.35 by 1.7 spaces. */
+const signParen = (g) => resized(g, 0.62, 0.86);
+
 export const GLYPHS = {
   noteheadBlack: NOTEHEAD_BLACK_GLYPH,
   noteheadHalf: NOTEHEAD_HALF_GLYPH,
@@ -31,6 +41,10 @@ export const GLYPHS = {
   ...prefixed('time-', TIME_SIG_DIGITS),
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
+  accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),
+  accidentalParensRight: signParen(SCORE_GLYPHS.accidentalParensRight),
+  noteheadParensLeft: SCORE_GLYPHS.accidentalParensLeft,
+  noteheadParensRight: SCORE_GLYPHS.accidentalParensRight,
 };
 
 /** Ink box of a glyph drawn at the origin, in px, y down. */

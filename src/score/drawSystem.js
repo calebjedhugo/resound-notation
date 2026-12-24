@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd, signBox,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -500,15 +500,9 @@ export class SystemDrawer {
       const hx = x + h.dx;
       if (!h.invisible) {
         if (h.accidental) {
-          const a = h.accidental;
-          piece.push(this.glyph(a.glyph, x + a.dx, a.y, sc, ' class="accidental"'));
-          const ab = box(a.glyph);
-          (target ? this.staves[target.index] : s).sky.add(x + a.dx, x + a.dx + ab.x1 * sc, a.y + ab.y0 * sc, a.y + ab.y1 * sc, { accidentalOf: e });
-          if (a.parens) {
-            const p = box('accidentalParensLeft');
-            piece.push(this.glyph('accidentalParensLeft', x + a.dx - p.x1 * sc, a.y, sc), this.glyph('accidentalParensRight', x + a.dx + ab.x1 * sc, a.y, sc));
-            (target ? this.staves[target.index] : s).sky.add(x + a.dx - (p.x1 - p.x0) * sc, x + a.dx + (ab.x1 + box('accidentalParensRight').x1) * sc, a.y + p.y0 * sc, a.y + p.y1 * sc, { accidentalOf: e });
-          }
+          piece.push(this.accidental(h.accidental, x));
+          const b = signBox(h.accidental);
+          (target ? this.staves[target.index] : s).sky.add(x + b.x0, x + b.x1, b.y0, b.y1, { accidentalOf: e });
         }
         const g = box(h.glyph);
         piece.push(this.glyph(h.glyph, hx - g.x0 * sc, h.y, sc, ' class="note-head"'));
@@ -546,10 +540,18 @@ export class SystemDrawer {
     e.bottom = Math.max(...ys) + 10;
   }
 
+  /** An accidental and its parentheses; `x` is the left edge of its column. */
+  accidental(a, x) {
+    const sign = this.glyph(a.glyph, x + a.dx, a.y, a.scale, ' class="accidental"');
+    if (!a.parens) return sign;
+    const { x0, x1 } = signBox(a);
+    return sign + this.glyph('accidentalParensLeft', x + x0, a.y, a.scale) + this.glyph('accidentalParensRight', x + x1 - width('accidentalParensRight') * a.scale, a.y, a.scale);
+  }
+
   /** Parentheses round a head; `x` is the left edge of its column. */
   headParens(p, x) {
     const y = (p.y0 + p.y1) / 2;
-    return this.glyph('accidentalParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('accidentalParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
+    return this.glyph('noteheadParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('noteheadParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
   }
 
   ledger(map, target, p, x, w) {
@@ -658,11 +660,7 @@ export class SystemDrawer {
         const gx = g.absX;
         const led = new Map();
         for (const h of g.heads) {
-          if (h.accidental) parts.push(this.glyph(h.accidental.glyph, gx + h.accidental.dx, h.y, GRACE));
-          if (h.accidental && h.accidental.parens) {
-            const ax = gx + h.accidental.dx;
-            parts.push(this.glyph('accidentalParensLeft', ax - box('accidentalParensLeft').x1 * GRACE, h.y, GRACE), this.glyph('accidentalParensRight', ax + box(h.accidental.glyph).x1 * GRACE, h.y, GRACE));
-          }
+          if (h.accidental) parts.push(this.accidental(h.accidental, gx));
           parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
           if (h.parens) { parts.push(this.headParens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
@@ -1885,7 +1883,7 @@ export class SystemDrawer {
     const level = heads.filter((h) => h.note.staff === n.staff && Math.abs(h.y - y) < SP);
     if (right) return x + Math.max(...level.map((h) => h.dx + h.w), !g && e.dots ? dotsEnd(e) : 0);
     const signs = heads.filter((h) => h.accidental && h.note.staff === n.staff && Math.abs(h.y - y) < 1.6 * SP);
-    return x + Math.min(...level.map((h) => h.dx), ...signs.map((h) => h.accidental.dx - (h.accidental.parens ? 7 : 0)));
+    return x + Math.min(...level.map((h) => h.dx), ...signs.map((h) => signBox(h.accidental).x0));
   }
 
   drawGliss(s, q) {
@@ -2765,6 +2763,6 @@ const FERMATAS = {
 };
 // Symbols that turn up inside text, by SMuFL name.
 const TEXT_GLYPHS = {
-  accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'accidentalParensLeft', noteheadParenthesisRight: 'accidentalParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
+  accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'noteheadParensLeft', noteheadParenthesisRight: 'noteheadParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
 };
 const box_has = (name) => Boolean(GLYPHS[name]); // eslint-disable-line camelcase

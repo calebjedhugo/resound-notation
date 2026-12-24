@@ -57,6 +57,8 @@ const DOT_GAP = 7; // a head, or a flag, to its dot
 const DOT_W = 8;
 export const DOT_PITCH = 19; // from one dot of a note to the next
 const PARENS = 0.85; // round a notehead: 1.7 spaces tall
+const PARENS_AIR = 2; // an accidental to its parentheses
+const SIGN_AIR = 6; // an accidental, or its parentheses, to the head
 const headGlyph = (shape) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
 }[shape]);
@@ -112,8 +114,36 @@ function placeHeads(entry, notes, scale = 1) {
   return heads;
 }
 
-/** Stack accidentals leftward: nearest free column, outer notes first. */
-function placeAccidentals(items, startX) {
+/** The ink of an accidental with its parentheses. `dx`, once it has a place, is the left edge of the sign itself. */
+export function signBox({
+  glyph, scale, parens, y, dx = 0,
+}) {
+  const b = box(glyph);
+  const paren = box('accidentalParensLeft');
+  const [reach, half] = parens ? [paren.x1 + PARENS_AIR, paren.y1] : [0, 0];
+  return {
+    x0: dx + (b.x0 - reach) * scale, x1: dx + (b.x1 + reach) * scale, y0: y + Math.min(b.y0, -half) * scale, y1: y + Math.max(b.y1, half) * scale,
+  };
+}
+
+/** The heads of one voice in boxes, each with the height of its ledger lines. */
+const headBoxes = (entry) => entry.heads.map(({
+  note: { staff, pos }, dx, w, y,
+}) => ({
+  entry,
+  staff,
+  x0: entry.dx + dx,
+  x1: entry.dx + dx + w,
+  y0: Math.min(y - 10 * entry.scale, pos <= -6 ? yOf(-6) : y),
+  y1: Math.max(y + 10 * entry.scale, pos >= 6 ? yOf(6) : y),
+}));
+
+/**
+ * Stack accidentals leftward: nearest free column, outer notes first. `startOf`
+ * tells where the heads begin that a sign must clear whatever their height;
+ * `heads` are others, which it clears only where they stand in its way.
+ */
+function placeAccidentals(items, startOf, heads = []) {
   const sorted = [...items].sort((a, b) => a.y - b.y);
   const order = [];
   for (let lo = 0, hi = sorted.length - 1; lo <= hi; lo += 1, hi -= 1) {
@@ -122,20 +152,18 @@ function placeAccidentals(items, startX) {
   }
   const placed = [];
   for (const it of order) {
-    const b = box(it.glyph);
-    const w = (b.x1 - b.x0) * it.scale + (it.parens ? 14 : 0);
+    const b = signBox({ ...it, dx: 0 });
     const staff = it.note && it.note.staff;
-    let right = startX - 4;
-    for (let tries = 0; tries < 12; tries += 1) {
-      const hit = placed.find((p) => p.staff === staff && right > p.x0 - 3 && right - w < p.x1 + 1
-        && it.y + b.y0 * it.scale < p.y1 - 1 && it.y + b.y1 * it.scale > p.y0 + 1); // eslint-disable-line no-loop-func
-      if (!hit) break;
-      right = hit.x0 - 3;
+    const air = SIGN_AIR * it.scale;
+    const walls = [...heads.filter((h) => h.entry !== it.entry).map((h) => ({ ...h, air })), ...placed].filter((p) => p.staff === staff && b.y0 < p.y1 - 1 && b.y1 > p.y0 + 1);
+    it.dx = startOf(it) - air - b.x1;
+    for (let hit = true; hit;) {
+      hit = walls.find((p) => it.dx + b.x1 > p.x0 - p.air + EPS && it.dx + b.x0 < p.x1 + 1); // eslint-disable-line no-loop-func
+      if (hit) it.dx = hit.x0 - hit.air - b.x1;
     }
-    placed.push({ staff, x0: right - w, x1: right, y0: it.y + b.y0 * it.scale, y1: it.y + b.y1 * it.scale });
-    it.dx = right - (it.parens ? 7 : 0) - b.x1 * it.scale;
+    placed.push({ staff, air: 3, ...signBox(it) });
   }
-  return placed.length ? Math.min(...placed.map((p) => p.x0)) : startX;
+  return Math.min(...placed.map((p) => p.x0));
 }
 
 /**
@@ -145,7 +173,7 @@ function placeAccidentals(items, startX) {
  */
 function placeParens(entry, ink, scale) {
   const list = entry.heads.filter((h) => h.note.src.headParens && !h.invisible).sort((a, b) => a.y - b.y);
-  const glyph = box('accidentalParensLeft');
+  const glyph = box('noteheadParensLeft');
   const half = glyph.y1 * PARENS * scale;
   const pairs = [];
   for (const h of list) {
@@ -209,11 +237,7 @@ function headInk(entry, scale, flagged, dx = 0) {
     ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - 10 * scale, y1: h.y + 10 * scale });
     if (flagged && !entry.stemDown) ink.push({ staff, x0: x, x1: dx + (HEAD_W + 21) * scale, y0: h.y - 70 * scale, y1: h.y - 5 * scale });
     const a = h.accidental;
-    if (a) {
-      const b = box(a.glyph);
-      const own = a.parens ? 7 : 0;
-      ink.push({ staff, x0: dx + a.dx + b.x0 * a.scale - own, x1: dx + a.dx + b.x1 * a.scale + own, y0: a.y + b.y0 * a.scale, y1: a.y + b.y1 * a.scale });
-    }
+    if (a) ink.push({ staff, ...signBox({ ...a, dx: dx + a.dx }) });
   }
   const x = dx + entry.dotX;
   if (entry.dots) entry.dotYs.forEach((y) => ink.push({ staff: entry.heads[0].note.staff, x0: x, x1: x + dotsWidth(entry), y0: y - 4, y1: y + 4 }));
@@ -241,7 +265,7 @@ function graceRun(list, stemDown) {
     const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: h.note.accidentalParens }; return h.accidental; });
     const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER : 0;
     const flag = g.value.flags && !g.beam && !g.stemDown ? GRACE_FLAG : 0;
-    const accLeft = accs.length ? placeAccidentals(accs, 0) : 0;
+    const accLeft = accs.length ? placeAccidentals(accs, () => 0) : 0;
     const pairs = placeParens(g, headInk(g, GRACE, flag > 0), GRACE);
     x += Math.max(ledger, -accLeft, ...pairs.map((p) => -p.x0));
     g.x = x;
@@ -277,10 +301,18 @@ function layoutStack(entries) {
       const clash = pairs.some(([a, b]) => Math.abs(a.note.pos - b.note.pos) <= 1);
       const crossing = e.stemDown !== o.stemDown && pairs.some(([a, b]) => (e.stemDown ? b.note.pos < a.note.pos : a.note.pos < b.note.pos));
       if (!clash && !crossing) continue; // eslint-disable-line no-continue
-      const alike = pairs.every(([a, b]) => a.note.pos !== b.note.pos || (a.shape === 'black') === (b.shape === 'black'));
+      const unisons = pairs.filter(([a, b]) => a.note.pos === b.note.pos);
+      const alike = unisons.every(([a, b]) => (a.shape === 'black') === (b.shape === 'black'));
       const sameHead = e.value.head === o.value.head || (e.value.stem && o.value.stem && e.value.head === 'black' && o.value.head === 'black');
       const allShared = pairs.every(([a, b]) => a.note.pos === b.note.pos || Math.abs(a.note.pos - b.note.pos) > 1);
-      if (sameHead && alike && allShared && !crossing && e.dots === o.dots && e.stemDown !== o.stemDown) continue; // eslint-disable-line no-continue
+      // Opposite stems tell two voices on one head apart. A note stated to have no stem borrows the head of the other.
+      const bare = [e, o].some((n) => n.value.stem && n.el.stem === 'none');
+      const paired = sameHead && alike && e.value.stem && o.value.stem && e.stemDown !== o.stemDown;
+      if (allShared && !crossing && (paired || bare)) {
+        const long = e.dur > o.dur ? 0 : 1;
+        for (const pair of unisons) { const { glyph, shape, w } = pair[long]; Object.assign(pair[1 - long], { glyph, shape, w }); }
+        continue; // eslint-disable-line no-continue
+      }
       const shiftRight = Math.max(...pairs.map(([, b]) => b.dx + b.w)) + o.dx + (crossing && !clash ? 2 : 1);
       e.dx = Math.max(e.dx, shiftRight - Math.min(...pairs.map(([a]) => a.dx)));
     }
@@ -317,7 +349,10 @@ function layoutStack(entries) {
   }
   const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
   if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
-  if (accidentals.length) left = placeAccidentals(accidentals, headLeft);
+  if (accidentals.length) {
+    const chordLeft = ({ entry: e, note }) => Math.min(0, ...e.heads.filter((h) => h.note.staff === note.staff).map((h) => e.dx + h.dx));
+    left = Math.min(left, placeAccidentals(accidentals, chordLeft, sounding.flatMap(headBoxes)));
+  }
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
@@ -426,9 +461,9 @@ function visitedStacks(stacks, entries) {
       const signs = here.filter((h) => h.accidental);
       let left = Math.min(...here.map((h) => h.x));
       if (own && signs.length) {
-        left = placeAccidentals(signs.map((h) => h.accidental), Math.min(left, own.left));
+        left = placeAccidentals(signs.map((h) => h.accidental), () => Math.min(left, own.left));
         signs.forEach((h) => { h.accidental.dx -= h.e.dx; });
-      } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + a.dx + box(a.glyph).x0 * a.scale - (a.parens ? 7 : 0));
+      } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + signBox(a).x0);
       if (own) Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
       else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {} });
     }
