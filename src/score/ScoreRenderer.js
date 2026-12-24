@@ -103,6 +103,7 @@ export class ScoreRenderer {
     this.model = buildModel(song);
     if (this.options.multiMeasureRests) gatherRests(this.model);
     this.pairGlisses();
+    this.pairTrills();
     this.needed = undefined;
     this.common = commonValue(this.model);
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i, this.common)), this.common);
@@ -241,7 +242,6 @@ export class ScoreRenderer {
     const { model } = this;
     this.ties = [];
     this.slurs = [];
-    this.trills = [];
     this.hairpins = [];
     this.lines = [];
     const end = model.bars.reduce((s, b) => s + b.beats, 0);
@@ -279,17 +279,6 @@ export class ScoreRenderer {
           }
         }
       }
-      const openTrill = [];
-      // The stop of a trill line may stand on the note after it. Only a tie carries the trill on to that note.
-      const lastTrilled = (from, stop) => (this.ties.some((t) => t.to === stop && !t.g) ? stop
-        : entries.filter((e) => e.voice === from.voice && !e.rest && e.at > from.at && e.at < stop.at - 1e-4).pop() || from);
-      for (const e of entries) {
-        for (const t of [].concat(e.el.trillLine || [])) {
-          if (t === 'start') openTrill.push(e);
-          else if (openTrill.length) { const from = openTrill.shift(); this.trills.push({ staff, from, to: lastTrilled(from, e) }); }
-        }
-      }
-      openTrill.forEach((e) => this.trills.push({ staff, from: e, to: null }));
       const open = new Map();
       const strayStops = new Map();
       // A hairpin whose stop is missing ends at the next one or the next dynamic.
@@ -316,6 +305,7 @@ export class ScoreRenderer {
       const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);
       for (const [k, h] of open) if (k[0] === 'h') this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
+    for (const t of this.trills) Object.assign(t, this.endTrill(t));
     this.joinLines();
     this.leaveCrossBeams();
     this.hairpins = withoutOverlaps(this.hairpins);
@@ -354,7 +344,7 @@ export class ScoreRenderer {
     return {
       ties: byStaff(this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at),
       slurs: this.slurs.filter((q) => q.from.e.at < end - EPS && q.to.e.at >= start - EPS),
-      trills: byStaff(this.trills, own, (q) => q.from.at, (q) => (q.to || q.from).at + (q.to || q.from).dur),
+      trills: byStaff(this.trills, own, (q) => q.from.at, (q) => q.end),
       glisses: byStaff(this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at),
       hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
       lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
@@ -430,6 +420,59 @@ export class ScoreRenderer {
     for (const staff of this.model.staves.slice(first, last + 1)) {
       for (const e of staff.bars[a.e.bar].entries) if (Math.abs(e.at - roll.at) < EPS) (e.rolls = e.rolls || []).push(roll);
     }
+  }
+
+  /**
+   * Trill lines, by staff. Either end may stand on a rest, often a hidden one that
+   * only holds its place. The line then starts over the note that sounds there, or
+   * over the next one within a beat. A line always begins with "tr", also when the
+   * file does not list the sign. Runs before the bars are measured, because it needs room.
+   */
+  pairTrills() {
+    this.trills = [];
+    for (const staff of this.model.staves) {
+      const entries = staff.bars.flatMap((b) => b.entries).sort((a, b) => a.at - b.at || a.voice.slot - b.voice.slot);
+      const shown = (e) => !e.hidden && !e.rest;
+      const noteAt = (at) => entries.filter((e) => shown(e) && e.at <= at + EPS && e.at + e.dur > at + EPS).pop()
+        || entries.find((e) => shown(e) && e.at > at && e.at <= at + 1 + EPS);
+      const open = [];
+      for (const e of entries) {
+        for (const type of [].concat(e.el.trillLine || [])) {
+          if (type === 'start') {
+            const from = shown(e) ? e : noteAt(e.at);
+            if (from) {
+              open.push({ staff, voice: e.voice, from });
+              from.trillLine = true;
+              if (!from.ornaments.includes('trill')) from.ornaments = [...from.ornaments, 'trill'];
+            }
+          } else {
+            const own = open.filter((t) => t.voice === e.voice).pop() || open[open.length - 1];
+            if (own) { open.splice(open.indexOf(own), 1); this.trills.push({ ...own, stop: e }); }
+          }
+        }
+      }
+      this.trills.push(...open);
+    }
+  }
+
+  /**
+   * The last note under a trill's line and the time where the line ends. That note is
+   * the last one that begins before the stop, or the stop's own note if it is tied on.
+   * Without a stop only ties carry the trill on. No line passes a rest. A
+   * hidden rest that holds the stop, after the last note's time, takes the line on.
+   */
+  endTrill({ from, stop }) {
+    let last = from;
+    let next;
+    for (const { entry: e } of from.voice.events) {
+      if (e.hidden || e.at <= from.at + EPS) continue; // eslint-disable-line no-continue
+      const before = stop && e.at < stop.at - EPS;
+      const tied = (!stop || e === stop) && this.ties.some((t) => t.to === e && !t.g);
+      if (e.rest || !(before || tied)) { next = e; break; }
+      last = e;
+    }
+    const reach = stop && stop.hidden ? Math.min(stop.at + stop.dur, next ? next.at : Infinity) : 0;
+    return { to: last, end: Math.max(last.at + last.dur, reach) };
   }
 
   /** Numbered slurs: every end, by instrument and number, then joined in pairs. */

@@ -1822,8 +1822,7 @@ export class SystemDrawer {
 
   /** Where a trill's line that starts at x0 ends, in whole waves; null if it is not on this line or has no room. */
   trillLine(entries, t, x0) {
-    const last = t.to || t.from;
-    const z = last.at + last.dur;
+    const { to: last, end: z } = t;
     if (z <= this.start + EPS) return null;
     const sign = z <= this.end + EPS && last.signs[0];
     const step = GLYPHS.wiggleTrill.advance * FU;
@@ -1843,7 +1842,8 @@ export class SystemDrawer {
     const atBarline = z > bar.bar.start + bar.bar.beats - EPS;
     const ink = (x, heads) => heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0));
     const graces = (e, after) => e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).flatMap((g) => ink(g.absX, g.heads));
-    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
+    const onset = Math.min(...entries.map((e) => e.at).filter((at) => at > z - EPS));
+    const next = entries.filter((e) => Math.abs(e.at - onset) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
     return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, ...graces(last, true).map((x) => x - gap));
   }
 
