@@ -305,9 +305,7 @@ export class SystemDrawer {
       const stop = b.size.linesStop.get(staff);
       if (!stop) continue; // eslint-disable-line no-continue
       changes.push({ x: b.colX[stop.col] + stop.x, lines: 1 });
-      // At the end of a line only a new key needs the lines of the next bar.
-      const next = staff.bars[b.bi + 1];
-      if (b.bi < this.last || (next && next.keyChange)) changes.push({ x: b.x1, lines: this.linesAt(staff, b.bar.start + b.bar.beats) });
+      if (this.goesOn(staff, b)) changes.push({ x: b.x1, lines: this.linesAt(staff, b.bar.start + b.bar.beats) });
     }
     for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
       const bar = this.bars.find((b) => Math.abs(b.bar.start - c.at) < EPS);
@@ -430,6 +428,12 @@ export class SystemDrawer {
   }
 
   linesAt(staff, at) { return linesOf(staff, at); }
+
+  /** Whether the staff goes on after a bar with the lines of the next one: at the end of a line only where these had stopped and a new key needs them. */
+  goesOn(staff, b) {
+    const next = staff.bars[b.bi + 1];
+    return b.bi < this.last || Boolean(next && next.keyChange && b.size.linesStop.has(staff));
+  }
 
   voiceOut(s, voice) {
     if (!s.voices.has(voice.id)) s.voices.set(voice.id, []);
@@ -2827,11 +2831,10 @@ export class SystemDrawer {
       if (b.bar.repeatEnd) kind = 'final';
       // A part may ask for a look of its own; it breaks the line drawn through.
       const own = (!b.bar.repeatEnd && b.bar.staffBarlines) || {};
-      // Where five lines start again the barline spans them all.
+      // Where five lines go on after it the barline spans them all.
       const looks = staves.map((s) => {
         const look = own[s.staff.key] || kind;
-        const grows = singleAtEnd(s, b.bar) && b.bi < this.last && !single(s, next);
-        return look === 'short' && grows ? 'single' : look;
+        return look === 'short' && this.goesOn(s.staff, b) && this.linesAt(s.staff, next.start) > 1 ? 'single' : look;
       });
       const right = (i) => span(staves[i], looks[i] === 'short' || (singleAtEnd(staves[i], b.bar) && (b.bi === this.last || single(staves[i], next))));
       for (const [a, z] of runs) {

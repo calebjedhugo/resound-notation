@@ -595,6 +595,47 @@ function settleMarkers(partMeasures, measures, fullBeats) {
   partMeasures.forEach((m, mi) => { m.markers = settled[mi]; });
 }
 
+/** An empty staff without lines, there to make room. */
+const isSpacer = (part) => part.staffCount === 1 && ((part.measures[0] || {}).staffLines || []).some((l) => l.lines === 0)
+  && part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => !n.pitch && !n.unpitched))));
+
+/**
+ * One player cannot have two hairpins at once. Of a pair on a staff with one
+ * voice, the one above belongs to the player over it, if that one plays there
+ * without a hairpin: Finale tied it to the staff it was nearer to.
+ */
+function returnHairpins(parts, measures) {
+  const starts = [];
+  measures.reduce((at, m, mi) => { starts[mi] = at; return at + m.beats; }, 0);
+  const hairpins = parts.map((part) => {
+    const open = new Map();
+    const pairs = [];
+    part.measures.forEach((m, mi) => m.markers.filter((k) => k.element.hairpin).sort((p, q) => p.beat - q.beat).forEach((mark) => {
+      const { id, start } = mark.element;
+      const end = { mark, mi, at: starts[mi] + mark.beat };
+      if (start) open.set(id, end);
+      else if (open.has(id)) { pairs.push({ from: open.get(id), to: end }); open.delete(id); }
+    }));
+    return pairs;
+  });
+  const together = (h) => (o) => o !== h && o.from.at < h.to.at - EPS && h.from.at < o.to.at - EPS;
+  const playing = (part, { from, to }) => part.measures.slice(from.mi, to.mi + 1).map((m, i) => [...m.voices.values()]
+    .filter((list) => list.some((e) => e.notes.some((n) => (n.pitch || n.unpitched) && !n.hidden) && starts[from.mi + i] + e.beat < to.at - EPS && starts[from.mi + i] + e.beat + e.dur > from.at + EPS)).length);
+  parts.forEach((part, i) => {
+    const up = parts[i - 1];
+    if (!up || part.staffCount > 1 || up.staffCount > 1) return;
+    for (const h of hairpins[i].filter(({ from }) => from.mark.element.placement === 'above')) {
+      const strays = hairpins[i].some((o) => together(h)(o) && o.from.mark.element.placement !== 'above') && !hairpins[i - 1].some(together(h))
+        && playing(part, h).every((n) => n < 2) && playing(up, h).some((n) => n > 0);
+      if (!strays) continue; // eslint-disable-line no-continue
+      for (const { mark, mi } of [h.from, h.to]) {
+        part.measures[mi].markers = part.measures[mi].markers.filter((k) => k !== mark);
+        up.measures[mi].markers.push({ ...mark, element: { ...mark.element, id: `${mark.element.id}-${part.id}`, placement: 'below' } });
+      }
+    }
+  });
+}
+
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
 function withMarkers(items, markers) {
   const pending = [...markers].sort((a, b) => a.beat - b.beat);
@@ -727,6 +768,7 @@ export function importMusicXml(xml) {
     return { beats, ...rest };
   });
   for (const part of parts) settleMarkers(part.measures, measures, fullBeats);
+  returnHairpins(parts.filter((part) => !isSpacer(part)), measures);
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -736,8 +778,7 @@ export function importMusicXml(xml) {
     const ids = [];
     voiceIdsByPart.set(part.id, ids);
     const first = part.measures[0] || {};
-    const silent = part.measures.every((m) => [...m.voices.values()].every((list) => list.every((e) => e.notes.every((n) => !n.pitch && !n.unpitched))));
-    if (silent && part.staffCount === 1 && (first.staffLines || []).some((l) => l.lines === 0)) {
+    if (isSpacer(part)) {
       if ((first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
       report.add('empty spacer staff left out', first.where);
       continue;

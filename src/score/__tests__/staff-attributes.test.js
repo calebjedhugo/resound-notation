@@ -96,7 +96,7 @@ describe('a percussion staff of one line', () => {
 
 describe('barlines of one part', () => {
   test('a short barline stays with the part that asks for it', () => {
-    const song = songOf([open() + four + barline('short'), four], [open() + four, four]);
+    const song = songOf([open() + four + barline('short'), attributes(lines(1)) + silent], [open() + four, four]);
     [375, 1000].forEach((width) => {
       const [upper, lower] = barlines(draw(song, width, { lineBreaks: [0] }));
       expect(upper[0]).toEqual(SHORT);
@@ -116,7 +116,7 @@ describe('barlines of one part', () => {
   });
 
   test('a short barline breaks the line drawn through a group', () => {
-    const song = songOf([open() + four, four], [open() + four + barline('short'), four], [open() + four, four]);
+    const song = songOf([open() + four, four], [open() + four + barline('short'), attributes(lines(1)) + silent], [open() + four, four]);
     song.staffGroups = [{ type: 'bracket', barlines: true, voiceIds: song.voices.map((v) => v.id) }];
     expect(barlines(draw(song)).map((b) => b[0])).toEqual([FULL, SHORT, FULL]);
   });

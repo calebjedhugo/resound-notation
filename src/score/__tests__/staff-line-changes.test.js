@@ -129,6 +129,8 @@ describe('five lines before a short barline', () => {
     const top = runs(staffOf(system, 'a'), 0);
     expect(top).toHaveLength(2);
     expect(Math.abs(top[1][0] - bars(system)[0].x)).toBeLessThan(2);
+    // The barline spans them, though the file calls it short.
+    expect(bars(system)[0].h).toBeCloseTo(4 * SP, 0);
   });
 
   test('do not start again at the end of a line, unless a new key follows', () => {
@@ -136,6 +138,7 @@ describe('five lines before a short barline', () => {
     expect(runs(staffOf(at(), 'a'), 0)).toHaveLength(1);
     expect(bars(at())[0].h).toBeCloseTo(2 * SP, 0);
     expect(runs(staffOf(at({ keySignature: 'A' }), 'a'), 0)).toHaveLength(2);
+    expect(bars(at({ keySignature: 'A' }))[0].h).toBeCloseTo(4 * SP, 0);
   });
 
   test('stop only on the staff that asks for it, and not in a bar of rest', () => {
