@@ -157,6 +157,12 @@ export function stemDownFor(positions) {
   return hi + lo >= 0;
 }
 
+/** The same for a beam; when its outermost heads balance, the side with more heads decides. */
+function beamStemDown(positions) {
+  if (Math.max(...positions) + Math.min(...positions) !== 0) return stemDownFor(positions);
+  return positions.filter((pos) => pos > 0).length >= positions.filter((pos) => pos < 0).length;
+}
+
 /**
  * @param {Array|Object} input - a song in the shared format (any level)
  * @returns {Object} the score model
@@ -327,6 +333,7 @@ export function buildModel(input) {
   }
 
   staves.forEach((staff) => restoreLines(staff, bars));
+  voices.forEach(shareHeads);
 
   // Voices visible together in a bar push stems apart; alone, stems are free.
   const said = voices.some((v) => v.events.some((ev) => stated(ev.entry)));
@@ -346,8 +353,9 @@ export function buildModel(input) {
     }
   }
 
-  for (const voice of voices) beamVoice(voice, bars);
+  for (const voice of voices) { beamVoice(voice, bars); pairTremolos(voice); }
   for (const staff of staves) resolveAccidentals(staff, staves);
+  voices.forEach(placeVisitors);
   assignStems(voices);
   followCrossedNotes(staves);
 
@@ -356,22 +364,39 @@ export function buildModel(input) {
   };
 }
 
+/** How many lines a staff has at a point in time. */
+export const linesAt = (staff, at) => (staff.lineChanges || []).reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
+
 /**
  * One line cannot show a pitch: notes off that line, in a clef with pitches,
  * bring the five lines back from the first of them to the end of their bar.
  */
 function restoreLines(staff, bars) {
   const changes = staff.lineChanges || [];
-  const linesAt = (at) => changes.reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);
   const added = staff.bars.flatMap((sb, i) => {
     const { start } = bars[i];
-    if (linesAt(start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
+    if (linesAt(staff, start) !== 1 || clefParts(staff.clefAt(start)).base === 'percussion') return [];
     const at = Math.min(...sb.entries.filter((e) => !e.hidden && e.notes.some((n) => n.staff === staff && n.pitch && n.pos !== 0)).map((e) => e.at));
     if (at === Infinity) return [];
     const next = bars[i + 1];
-    return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
+    return [{ at, lines: 5, forNotes: true }, ...(next && linesAt(staff, next.start) === 1 ? [{ at: next.start, lines: 1 }] : [])];
   });
   if (added.length) staff.lineChanges = [...changes, ...added].sort((a, b) => a.at - b.at);
+}
+
+/**
+ * A chord reaches onto another staff and doubles a note there of that staff's
+ * own voice: one head serves both, and it belongs to that voice.
+ */
+function shareHeads(voice) {
+  for (const { entry: e } of voice.events) {
+    const own = e.notes.filter((n) => n.staff === e.staff);
+    if (!e.crossStaff || !own.length) continue; // eslint-disable-line no-continue
+    const same = (n, m) => m.staff === n.staff && m.pos === n.pos && m.alter === n.alter && !m.hidden && (!n.tie || m.tie === n.tie);
+    const doubled = (n) => n.staff.bars[e.bar].entries.some((o) => !o.hidden && Math.abs(o.at - e.at) < EPS && o.value.head === e.value.head && o.dots === e.dots && o.notes.some((m) => same(n, m)));
+    e.notes = e.notes.filter((n) => n.staff === e.staff || !doubled(n));
+    e.crossStaff = e.notes.length > own.length;
+  }
 }
 
 /** The stem direction the song gives a note, if any. */
@@ -495,6 +520,37 @@ function beamVoice(voice, bars) {
 }
 
 /**
+ * Two notes in tremolo share their strokes like the notes of a beam, so they
+ * are one: `e.pair` on both of them, `floats` where there are no stems to join.
+ */
+function pairTremolos(voice) {
+  const entries = voice.events.map((ev) => ev.entry);
+  const half = (e, type) => e && !e.rest && !e.hidden && e.el.tremolo && e.el.tremolo.type === type;
+  const leaveBeam = (e) => {
+    if (!e.beam) return;
+    const { beam } = e;
+    e.beam = undefined;
+    beam.entries = beam.entries.filter((o) => o !== e);
+    if (beam.entries.length > 1) return;
+    beam.entries.forEach((o) => { o.beam = undefined; });
+    voice.beams.splice(voice.beams.indexOf(beam), 1);
+  };
+  entries.forEach((from, i) => {
+    const to = entries[i + 1];
+    if (!half(from, 'start') || !half(to, 'stop')) return;
+    const floats = [from, to].some((e) => !e.value.stem || e.el.stem === 'none');
+    from.pair = { from, to, strokes: from.el.tremolo.strokes, joined: !floats && from.value.head === 'half', floats };
+    to.pair = from.pair;
+    if (from.beam && from.beam === to.beam && !floats) return;
+    [from, to].forEach(leaveBeam);
+    const beam = { entries: [from, to], voice, floats };
+    voice.beams.push(beam);
+    from.beam = beam;
+    to.beam = beam;
+  });
+}
+
+/**
  * Which notes print an accidental: those whose alteration is not the only one
  * in force on their line. A line starts each bar with that of the key; struck
  * notes put their own in its place. A tied-in note prints none, but leaves its
@@ -565,36 +621,65 @@ function followCrossedNotes(staves) {
   }
 }
 
+/**
+ * A note, or a whole beam, printed on another staff keeps to its own hand's
+ * side there: stems up from the staff above, down from the one below. A voice
+ * of that staff sounding with it turns its stems the other way. Only the stems
+ * take sides: marks and ties go as in a single voice.
+ */
+function placeVisitors(voice) {
+  const LATE = 1e-3; // tuplets leave tiny gaps between voices
+  const single = voice.events.filter((ev) => !ev.entry.beam).map((ev) => [ev.entry]);
+  for (const group of [...voice.beams.map((b) => b.entries), ...single]) {
+    const notes = group.filter((e) => !e.rest);
+    const [host, another] = new Set(notes.flatMap((e) => e.notes.map((n) => n.staff)));
+    if (!host || another || host === notes[0].staff) continue; // eslint-disable-line no-continue
+    const side = notes[0].staff.index < host.index ? 'up' : 'down';
+    const meets = (o) => notes.some((e) => o.at < e.at + e.dur - LATE && o.at + o.dur > e.at + LATE);
+    notes.forEach((e) => { e.handSide = side; });
+    host.bars[notes[0].bar].entries.filter((o) => o.alone && !o.rest && !o.hidden && meets(o)).forEach((o) => { o.handSide = opposite(side); });
+  }
+}
+
+/** The side a note's stem takes for its voice, or null where its pitch decides. */
+const voiceSide = (e) => e.handSide || (e.forced && !e.alone ? e.forced : null);
+
+/** A chord's lowest and highest head, each counted on its own staff. */
+const outerPositions = (e) => [e.notes[0].pos, e.notes[e.notes.length - 1].pos];
+
 function assignStems(voices) {
   for (const voice of voices) {
     for (const { entry: e } of voice.events) {
+      e.split = e.crossStaff && e.notes.some((n) => n.staff !== e.notes[0].staff);
       if (e.rest || !e.value.stem || e.el.stem === 'none') continue; // eslint-disable-line no-continue
       if (e.beam) continue; // eslint-disable-line no-continue
-      e.stemDown = e.el.stem === 'up' || e.el.stem === 'down' ? e.el.stem === 'down'
-        : e.forced && !e.alone ? e.forced === 'down' : stemDownFor(e.notes.map((n) => n.pos));
+      const side = stated(e) || voiceSide(e);
+      e.stemDown = side ? side === 'down' : stemDownFor(outerPositions(e));
     }
     for (const b of voice.beams) {
       const notes = b.entries.filter((e) => !e.rest);
       const first = notes[0];
       if (!first) continue; // eslint-disable-line no-continue
       b.cross = notes.some((e) => e.crossStaff) && new Set(notes.flatMap((e) => e.notes.map((n) => n.staff.index))).size > 1;
+      const upper = Math.min(...notes.flatMap((e) => e.notes.map((n) => n.staff.index)));
+      const hangs = (e) => e.notes[0].staff.index === upper;
       // One chord on both staves leaves no room between them: the beam goes
       // outside, on the side of the staff that holds more of its notes.
-      b.split = b.cross && notes.some((e) => new Set(e.notes.map((n) => n.staff)).size > 1);
-      const asked = notes.find((e) => e.el.stem === 'up' || e.el.stem === 'down');
-      const down = asked ? asked.el.stem === 'down'
-        : notes.some((e) => e.forced && !e.alone) ? first.forced === 'down'
-          : stemDownFor(notes.flatMap((e) => e.notes.map((n) => n.pos)));
-      b.stemDown = down;
-      notes.forEach((e) => {
-        // A beam between staves: upper-staff notes hang down, lower ones reach up.
-        if (b.split) { const top = Math.min(...notes.map((x) => x.notes[0].staff.index)); e.stemDown = notes.filter((x) => x.notes[0].staff.index !== top || x.notes.some((n) => n.staff !== x.notes[0].staff)).length * 2 >= notes.length; return; }
-        e.stemDown = b.cross ? e.notes[0].staff.index === Math.min(...notes.map((x) => x.notes[0].staff.index)) : down;
-      });
+      b.split = b.cross && notes.some((e) => e.split);
+      const side = notes.map(stated).find(Boolean) || (!b.cross && notes.map(voiceSide).find(Boolean));
+      if (side) b.stemDown = side === 'down';
+      else if (b.cross && !b.split) b.stemDown = first.staff.index > upper; // its hand's side, as for visitors
+      else if (b.split) b.stemDown = notes.filter(hangs).length * 2 <= notes.length;
+      else b.stemDown = beamStemDown(notes.flatMap((e) => e.notes.map((n) => n.pos)));
+      // A beam between staves: upper-staff notes hang down, lower ones reach up.
+      notes.forEach((e) => { e.stemDown = b.cross && !b.split ? hangs(e) : b.stemDown; });
     }
-    // Stemless notes still need a side for ties and articulations.
+    // Stemless notes still need a side for ties, articulations and tremolos.
+    // On a staff of one line the strokes stand above.
     for (const { entry: e } of voice.events) {
-      if (e.stemDown === undefined && !e.rest) e.stemDown = e.forced && !e.alone ? e.forced === 'down' : stemDownFor(e.notes.map((n) => n.pos));
+      if (e.stemDown !== undefined || e.rest) continue; // eslint-disable-line no-continue
+      const side = voiceSide(e) || (e.el.tremolo && !e.el.tremolo.type && linesAt(e.staff, e.at) === 1 ? 'up' : null);
+      e.stemDown = side ? side === 'down' : stemDownFor(outerPositions(e));
     }
   }
 }

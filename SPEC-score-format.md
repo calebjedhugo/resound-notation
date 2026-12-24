@@ -28,12 +28,12 @@ Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size
 | `beats` | sounding length in quarters, when it differs from what is written |
 | `fullMeasure`, `hidden`, `cue` | whole-bar rest, invisible, small note |
 | `staffShift` | staves down (+) or up (-) from the voice's own; every chord member carries its own |
-| `beam` | `'start' \| 'continue' \| 'end'`; `beamBreak: n` keeps n - 1 beams |
+| `beam` | `'start' \| 'continue' \| 'end'`; `beamBreak: n` keeps n - 1 beams; `beamHook: 'forward' \| 'backward'` is the side of a lone short note's hook. Grace notes take them too |
 | `slurs` | `{ id, type: 'start' \| 'stop', dashed? }` or an array |
 | `tie`, `letRing`, `gliss { id, type, line }` | per notehead |
 | `accidental` | `'show' \| 'courtesy' \| 'parenthesized'` |
 | `articulation` | also `breath`, `caesura`, `portato`, `upBow`, `downBow`, `snapPizzicato`, `harmonic`, `open`, `stopped` |
-| `tremolo` | stroke count, or `{ strokes, type }` between two notes |
+| `tremolo` | stroke count, `'buzz'` (a z on the stem), or `{ strokes, type }` between two notes |
 | `ornament`, `ornamentAccidental`, `trillLine`, `arpeggio` | |
 | `grace`, `graceAfter` | arrays of `{ pitch, length, type, chord?, slurs? }` |
 | `notehead`, `stem`, `dynamics`, `lyric` | |

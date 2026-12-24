@@ -90,6 +90,24 @@ describe('slurs under a beam between two staves', () => {
     }
   });
 
+  test.each([['A3', 'G4', 'E4'], ['G3', 'G4', 'E4']])('from %s under %s its start moves by 3 spaces at most, where that clears the notes', (bass, ...upper) => {
+    for (const width of [400, 560, 700, 1100]) {
+      const run = (...p) => p.map((x, i) => s16(x, i ? (i === p.length - 1 ? 'end' : 'continue') : 'start'));
+      const group = [s16(bass, 'start', { ...low, ...start('above') }), ...upper.map((p) => s16(p, 'continue')), s16('C4', 'end', stop)];
+      const song = piano([...group, ...run('F4', 'G4', 'A4', 'B4'), ...run('G4', 'F4', 'A4', 'B4', 'A4', 'B4')], [rest(), rest('1/4'), rest('1/8')]);
+      // A full line: at their natural distances sixteenths stand too close for 3 spaces to be enough.
+      const [{ slurs: [s], heads }] = draw({ ...song, timeSignature: [7, 8] }, width, { lineBreaks: [0] });
+      const next = heads.filter((h) => h.x < s.xz + 12).slice(1);
+      expect(s.up).toBe(true);
+      expect(next).toHaveLength(3);
+      expect(meetsHead(s, heads)).toBe(false);
+      for (const h of next) {
+        const near = s.points.reduce((a, b) => (Math.abs(b[0] - h.x) < Math.abs(a[0] - h.x) ? b : a));
+        expect(h.y - near[1]).toBeGreaterThan(12);
+      }
+    }
+  });
+
   test('a hairpin stays clear of a slur under notes that moved to the lower staff', () => {
     const song = piano([
       s16('C5', 'start'), s16('E2', 'continue', { ...low, ...start('below') }), s16('F2', 'continue', low), s16('E2', 'end', { ...low, ...stop }), rest('1/4'), rest(),

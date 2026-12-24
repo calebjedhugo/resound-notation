@@ -110,7 +110,7 @@ describe('a rest with a given position', () => {
 
   test('beside a stem alone it moves right and keeps its height', () => {
     const high = ['A3', 'A3', 'A3'].map((p) => note(p, 1, 'quarter', 1, 'up')).join('');
-    const { rests, stems } = render(rest('F3') + high, note('A4', 2, 'half', 2, 'down') + note('A4', 2, 'half', 2, 'down'), 900);
+    const { rests, stems } = render(rest('A3') + high, note('A4', 2, 'half', 2, 'down') + note('A4', 2, 'half', 2, 'down'), 900);
     const down = stems.reduce((a, b) => (b.x < a.x ? b : a));
     expect(down.bottom).toBeGreaterThan(rests[0].top);
     expect(rests[0].x0).toBeGreaterThan(down.x + 3);

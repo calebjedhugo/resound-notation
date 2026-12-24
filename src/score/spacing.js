@@ -8,7 +8,8 @@
 import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
-import { clefParts } from './model.js';
+import { clefParts, stemDownFor } from './model.js';
+import { tremoloSign, PAIR_ROOM } from './tremolo.js';
 import { getKeySignature } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
@@ -53,6 +54,7 @@ const LONG_NOTE = 0.6; // a bar with one long note, of the mean bar as long as i
 const LEDGER = 7;
 const LEDGER_LEAST = 3;
 const MARK = 8; // barline to a ledger line, dynamic or fermata
+const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
 export const REPEAT_START = 30; // an opening repeat's lines and dots
@@ -89,7 +91,7 @@ export function headFor(note, value) {
   const open = shape !== 'black';
   switch (note.head) {
     case 'x': case 'cross': return { glyph: { black: 'noteheadX', half: 'noteheadXHalf' }[shape] || 'noteheadXWhole' };
-    case 'circle-x': return { glyph: { black: 'noteheadCircleX', half: 'noteheadCircleXHalf' }[shape] || 'noteheadCircleXWhole' };
+    case 'circle-x': return { glyph: 'noteheadCircleX', round: true };
     case 'diamond': case 'triangle': return { glyph: open ? 'noteheadDiamondWhite' : 'noteheadDiamondBlack' };
     case 'slash': return { glyph: 'noteheadSlashHorizontalEnds' };
     case 'none': return { glyph: 'noteheadBlack', invisible: true };
@@ -99,22 +101,35 @@ export function headFor(note, value) {
 
 export const yOf = (pos) => 40 - pos * (SP / 2);
 
-/** Heads of one chord: seconds sit on opposite sides of the stem. */
+/** The parts of a list that lie on each staff, the upper staff first. */
+function byStaff(list, noteOf) {
+  const staves = [...new Set(list.map((x) => noteOf(x).staff))].sort((a, b) => a.index - b.index);
+  return staves.length > 1 ? staves.map((staff) => list.filter((x) => noteOf(x).staff === staff)) : [list];
+}
+
+/**
+ * Heads of one chord, from the foot of its stem to the tip. Seconds sit on
+ * opposite sides of the stem, on each staff by itself.
+ */
 function placeHeads(entry, notes, scale = 1) {
-  const down = entry.stemDown;
-  const ordered = down ? [...notes].sort((a, b) => b.pos - a.pos) : [...notes].sort((a, b) => a.pos - b.pos);
-  let prev = null;
-  let displaced = false;
-  const heads = ordered.map((n) => {
-    const h = headFor(n, entry.value);
-    const w = width(h.glyph) * scale;
-    displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
-    prev = n.pos;
-    return {
-      note: n, shape: headShape(n, entry.value), ...h, w, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
-    };
-  });
-  return heads;
+  const parts = byStaff(notes, (n) => n);
+  // Without a stem the parts on two staves are two chords, unless a second voice fixes the side.
+  const apart = parts.length > 1 && !entry.value.stem && !(entry.forced && !entry.alone);
+  const place = (part) => {
+    const down = apart ? stemDownFor(part.map((n) => n.pos)) : entry.stemDown;
+    let prev = null;
+    let displaced = false;
+    return [...part].sort((a, b) => (down ? b.pos - a.pos : a.pos - b.pos)).map((n) => {
+      const h = headFor(n, entry.value);
+      const w = width(h.glyph) * scale;
+      displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
+      prev = n.pos;
+      return {
+        note: n, shape: headShape(n, entry.value), ...h, w, r: h.round ? w / 2 : 10, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
+      };
+    });
+  };
+  return (entry.stemDown ? parts : parts.reverse()).flatMap(place);
 }
 
 /** The ink of an accidental with its parentheses. `dx`, once it has a place, is the left edge of the sign itself. */
@@ -131,14 +146,14 @@ export function signBox({
 
 /** The heads of one voice in boxes, each with the height of its ledger lines. */
 const headBoxes = (entry) => entry.heads.map(({
-  note: { staff, pos }, dx, w, y,
+  note: { staff, pos }, dx, w, y, r, round,
 }) => ({
   entry,
   staff,
   x0: entry.dx + dx,
   x1: entry.dx + dx + w,
-  y0: Math.min(y - 10 * entry.scale, pos <= -6 ? yOf(-6) : y),
-  y1: Math.max(y + 10 * entry.scale, pos >= 6 ? yOf(6) : y),
+  y0: Math.min(y - (round ? r : 10 * entry.scale), pos <= -6 ? yOf(-6) : y),
+  y1: Math.max(y + (round ? r : 10 * entry.scale), pos >= 6 ? yOf(6) : y),
 }));
 
 /**
@@ -224,7 +239,7 @@ export const dotsEnd = (e) => e.dotX + dotsWidth(e) + 3;
 
 /** The dots stand in one column, right of their own heads and flag and of any other voice's head on their way. */
 function dotColumn(e, sounding) {
-  let edge = Math.max(...e.heads.map((h) => h.dx + h.w), hasFlag(e) && !e.stemDown ? (HEAD_W + FLAG_W) * e.scale : 0);
+  let edge = Math.max(...e.heads.map((h) => h.dx + h.w), hasFlag(e) && !e.stemDown ? e.headW + FLAG_W * e.scale : 0);
   const others = sounding.filter((o) => o !== e).flatMap((o) => o.heads.filter((h) => !h.invisible && levelWithDot(h, e)).map((h) => ({ x: o.dx - e.dx + h.dx, w: h.w })));
   for (const { x, w } of others.sort((a, b) => a.x - b.x)) if (x < edge + DOT_GAP + dotsWidth(e)) edge = Math.max(edge, x + w);
   return edge + DOT_GAP;
@@ -237,13 +252,13 @@ function headInk(entry, scale, flagged, dx = 0) {
     const { staff, pos } = h.note;
     const x = dx + h.dx;
     const over = Math.abs(pos) >= 6 && staff.lines === 5 ? 7 * scale : 0;
-    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - 10 * scale, y1: h.y + 10 * scale });
+    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - (h.round ? h.r : 10 * scale), y1: h.y + (h.round ? h.r : 10 * scale) });
     if (flagged && !entry.stemDown) ink.push({ staff, x0: x, x1: dx + (HEAD_W + 21) * scale, y0: h.y - 70 * scale, y1: h.y - 5 * scale });
     const a = h.accidental;
     if (a) ink.push({ staff, ...signBox({ ...a, dx: dx + a.dx }) });
   }
   const x = dx + entry.dotX;
-  if (entry.dots) entry.dotYs.forEach((y) => ink.push({ staff: entry.heads[0].note.staff, x0: x, x1: x + dotsWidth(entry), y0: y - 4, y1: y + 4 }));
+  if (entry.dots) entry.dotsAt.forEach(({ staff, y }) => ink.push({ staff, x0: x, x1: x + dotsWidth(entry), y0: y - 4, y1: y + 4 }));
   return ink;
 }
 
@@ -258,6 +273,11 @@ function stubSide(e) {
   if (i === 0 && notes.length > 1 && breaks(e, notes[1])) return 1;
   return i > 0 && i === notes.length - 1 && breaks(notes[i - 1], e) ? -1 : 0;
 }
+/** Whether a note's beam goes on in the next bar, which may stand in the next line. */
+const leavesBar = (e) => {
+  const next = e.beam && e.beam.entries[e.beam.entries.indexOf(e) + 1];
+  return Boolean(next) && next.bar > e.bar;
+};
 
 /** Lay a run of grace notes out from x = 0. The width ends where the next ink may start. */
 function graceRun(list, stemDown) {
@@ -288,6 +308,8 @@ function layoutStack(entries) {
   sounding.forEach((e) => {
     e.scale = e.cue ? 0.75 : 1;
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
+    // What the stem and the marks line up with: an ordinary head, or a round one.
+    e.headW = Math.max(HEAD_W * e.scale, ...e.heads.filter((h) => h.round).map((h) => h.w));
     e.dx = 0;
     e.dotPlaces = e.dots ? dotPlaces(e) : [];
   });
@@ -350,6 +372,7 @@ function layoutStack(entries) {
       ledgers[side] = [Math.min(a, x0), Math.max(b, x1), Math.min(give, (LEDGER - LEDGER_LEAST) * e.scale)];
     }
   }
+  for (const e of sounding) if (leavesBar(e)) markR = Math.max(markR, e.dx + HEAD_W * e.scale + BEAM_END);
   const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
   if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
   if (accidentals.length) {
@@ -360,7 +383,7 @@ function layoutStack(entries) {
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
     e.dotX = dotColumn(e, sounding);
-    e.dotYs = e.dotPlaces.map((d) => yOf(d.pos));
+    e.dotsAt = e.dotPlaces.map(({ staff, pos }) => ({ staff, y: yOf(pos) }));
   }
   right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + dotsEnd(e)));
   right = Math.max(right, ...sounding.filter((e) => [].concat(e.el.trillLine).includes('start')).map((e) => e.dx + TRILL_W));
@@ -373,9 +396,9 @@ function layoutStack(entries) {
     }
   }
   for (const e of sounding) {
-    if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : HEAD_W) + 22 * e.scale);
+    if (hasFlag(e)) right = Math.max(right, e.dx + (e.stemDown ? 0 : Math.max(HEAD_W, e.headW)) + 22 * e.scale);
     const stub = stubSide(e);
-    const stem = e.dx + (e.stemDown ? 0 : HEAD_W * e.scale);
+    const stem = e.dx + (e.stemDown ? 0 : e.headW);
     if (stub > 0) right = Math.max(right, stem + FLAG_W * e.scale);
     if (stub < 0) left = Math.min(left, stem - FLAG_W * e.scale);
   }
@@ -404,6 +427,13 @@ function layoutStack(entries) {
       right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0));
     }
   }
+  for (const e of sounding) {
+    const sign = e.value.stem && e.el.stem !== 'none' && tremoloSign(e);
+    if (sign && e.stemDown) left = Math.min(left, e.dx - sign.wide);
+    else if (sign) right = Math.max(right, e.dx + e.headW + sign.wide);
+  }
+  // Strokes that float between two chords also leave room for a tie at the first one.
+  for (const e of sounding) if (e.pair) e.room = [left, right + tieRoom(e)];
   let textL = 0;
   let textR = 0;
   for (const e of entries) {
@@ -420,6 +450,11 @@ function layoutStack(entries) {
   };
 }
 
+/** Whether a tie of this note lies beside it: on the stem's side, within a chord, or to nothing. */
+const tiesBeside = (e) => e.notes.some((n) => n.src.letRing) || e.heads.length > 1 || (Boolean(e.forced) && !e.alone);
+const startsTie = (e) => e.notes.some((n) => n.tie === 'start' || n.tie === 'continue' || n.src.letRing);
+const tieRoom = (e) => (startsTie(e) ? (tiesBeside(e) ? TIE_ROOM_BESIDE : TIE_ROOM) : 0);
+
 /**
  * Room for the ties that start in a bar, as needs from column to column. A tie
  * over the heads passes dots and accidentals; one beside its note, on the
@@ -428,17 +463,17 @@ function layoutStack(entries) {
 function tieNeeds(entries, list, index) {
   const needs = [];
   for (const e of entries.filter((o) => !o.rest && !o.hidden)) {
+    if (!startsTie(e)) continue; // eslint-disable-line no-continue
     const rings = e.notes.some((n) => n.src.letRing);
-    if (!rings && !e.notes.some((n) => n.tie === 'start' || n.tie === 'continue')) continue; // eslint-disable-line no-continue
     const { size } = e.staff;
-    const beside = rings || e.heads.length > 1 || (Boolean(e.forced) && !e.alone);
+    const beside = tiesBeside(e);
     const key = Math.round(e.beat * 4096);
     const end = Math.round((e.beat + e.dur - LATE) * 4096);
     const next = list.find((s) => (rings ? s.key > key : s.key >= end) && s.key < Infinity);
     const heads = Math.max(...e.heads.map((h) => h.dx + h.w));
-    const flag = hasFlag(e) && !e.stemDown ? HEAD_W + 22 * e.scale : 0;
+    const flag = hasFlag(e) && !e.stemDown ? Math.max(HEAD_W, e.headW) + 22 * e.scale : 0;
     const dots = e.dots ? dotsEnd(e) : 0;
-    const from = e.dx + (beside ? Math.max(heads, flag, dots) + TIE_ROOM_BESIDE : heads + TIE_ROOM);
+    const from = e.dx + (beside ? Math.max(heads, flag, dots) : heads) + tieRoom(e);
     const room = next ? (from - (beside ? next.left : next.headLeft)) * size + 5 : from * size + TAIL;
     needs.push([index.get(key), index.get(next ? next.key : Infinity), room, 0]);
   }
@@ -572,8 +607,7 @@ export function measureBar(model, bi) {
       if (before.length && e.hidden) closing.push({ e, list, graces: before, beat: e.beat });
       e.signs = [];
       // Two notes in tremolo are one sound: its breath comes after both.
-      const pair = e.el.tremolo && e.el.tremolo.type === 'start' && sb.entries.find((o) => o.voice === e.voice && o.beat > e.beat && o.el.tremolo && o.el.tremolo.type === 'stop');
-      const { beat: start, dur } = pair || e;
+      const { beat: start, dur } = e.pair && e.pair.to.bar === bi ? e.pair.to : e;
       for (const kind of Object.keys(SIGNS)) {
         const beat = start + dur;
         if (e.hidden || !e.articulations.includes(kind)) continue; // eslint-disable-line no-continue
@@ -680,6 +714,16 @@ export function measureBar(model, bi) {
     // Past the end of the bar the next one adds its own lead.
     else if (a) needs.push([index.get(a.key), Math.min(n, index.get(a.key) + 1), a.right * a.size + room, 0]);
   }
+  for (const staff of model.staves) {
+    for (const e of staff.bars[bi].entries) {
+      if (!e.pair || e !== e.pair.from) continue; // eslint-disable-line no-continue
+      const { to, floats } = e.pair;
+      const stem = (o) => o.dx + (o.stemDown ? 0 : o.headW);
+      const [i, j] = [e, to].map((o) => (o.bar === bi ? index.get(Math.round(o.beat * 4096)) : n));
+      const next = to.bar !== bi ? 0 : floats ? to.room[0] : stem(to);
+      needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + PAIR_ROOM) * staff.size, 0]);
+    }
+  }
   for (const list of staffStacks) {
     list.forEach((s, k) => {
       const i = index.get(s.key);
@@ -751,7 +795,7 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, keyW, timeW, barlineW, empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min, rise, even }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, keyW, timeW, barlineW, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min, rise, even }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 
@@ -897,6 +941,7 @@ export function breakSystems(sizes, available) {
       const r = room / ideal;
       let bad = r >= 1 ? (r - 1) ** 2 : 4 * (1 - r) ** 2;
       if (!fits) bad += 50;
+      if (sizes[j].goesOn) bad += 100; // two notes in tremolo stay in one line
       // A hole at the end is worse than two loose lines, and the wider the worse.
       if (j === n - 1 && stretched(sizes.slice(i), LOOSEST) < room) bad = r;
       const c = cost[i] + bad + 0.02;

@@ -5,7 +5,7 @@ import {
   CLEF_GLYPHS, REST_GLYPHS, TIME_SIG_DIGITS, FLAG_GLYPHS, BRACE_GLYPH, BRACKET_TOP_GLYPH,
   BRACKET_BOTTOM_GLYPH, OTTAVA_GLYPHS,
 } from '../assets/glyphs.js';
-import { SCORE_GLYPHS } from '../assets/scoreGlyphs.js';
+import { SCORE_GLYPHS, DRAWN_GLYPHS } from '../assets/scoreGlyphs.js';
 
 export const SP = 20;
 export const FU = 0.08; // px per font unit
@@ -46,6 +46,7 @@ export const GLYPHS = {
   ...prefixed('time-', TIME_SIG_DIGITS),
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
+  ...DRAWN_GLYPHS,
   ...SHAPES,
   accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),
   accidentalParensRight: signParen(SCORE_GLYPHS.accidentalParensRight),
@@ -97,7 +98,7 @@ export class Skyline {
     return [lo, hi];
   }
 
-  /** `tag` says what some ink is: { voice } for a slur or tie, { markOf: entry } for an articulation, { accidentalOf: entry }. */
+  /** `tag` says what some ink is: { voice } for a slur or tie, { markOf: entry } for an articulation, { accidentalOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
     this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
