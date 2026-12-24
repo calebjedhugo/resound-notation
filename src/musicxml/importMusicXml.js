@@ -37,6 +37,26 @@ const BAR_STYLES = {
   'heavy-heavy': 'heavyHeavy', heavy: 'heavy', dashed: 'dashed', dotted: 'dotted',
   none: 'none', short: 'short', tick: 'tick', regular: 'single',
 };
+// What the letters of a symbol font show: a SMuFL name and its size, in texts whose
+// 2-space type goes with symbols of normal size. A music font is 4 spaces tall there.
+const NORMAL = 0.5;
+const SMALL = 0.65 * NORMAL; // the sharp or flat beside a trill
+const METRONOME = NORMAL / 0.7; // texts draw these notes smaller than other symbols
+const MAESTRO = {
+  '#': ['accidentalSharp', NORMAL], b: ['accidentalFlat', NORMAL], n: ['accidentalNatural', NORMAL],
+  I: ['accidentalSharp', SMALL], i: ['accidentalFlat', SMALL],
+  h: ['metNoteHalfUp', METRONOME], q: ['metNoteQuarterUp', METRONOME], e: ['metNote8thUp', METRONOME],
+  x: ['metNote16thUp', METRONOME], '.': ['metAugmentationDot', METRONOME], '%': ['segno', METRONOME],
+  '*': ['keyboardPedalUp', NORMAL],
+};
+const SYMBOL_FONTS = {
+  maestro: MAESTRO,
+  'maestro wide': MAESTRO,
+  petrucci: MAESTRO,
+  jazz: MAESTRO,
+  webdings: { 5: ['arrowheadBlackUp', 1], 6: ['arrowheadBlackDown', 1] },
+};
+const STAFF_DISTANCE = 80; // tenths between two staves of one part, where the file gives none
 // Looks one part may have alone; double and final barlines belong to the whole score.
 const OWN_BARLINES = new Set(['none', 'short', 'tick', 'dashed', 'dotted']);
 // Page geometry, playback hints and bookkeeping: safe to skip without a gap.
@@ -45,7 +65,7 @@ const NOTE_KNOWN = new Set([
   'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'staff', 'beam',
   'notations', 'lyric', 'play', 'footnote', 'level',
 ]);
-const MEASURE_SKIPPED = new Set(['print', 'sound', 'bookmark', 'link', 'grouping']);
+const MEASURE_SKIPPED = new Set(['sound', 'bookmark', 'link', 'grouping']);
 const EPS = 1e-6;
 const ROUNDING = 1e-3; // beats: how far rounded tuplet durations stray from the written ones
 // Finale writes an <offset> as a signed 22-bit number of divisions; a longer one wraps round.
@@ -261,6 +281,30 @@ function nestTuplets(items, report) {
   return root.notes;
 }
 
+/** One <words> or <symbol> as runs of text and symbols. */
+function readRuns(d, report, where) {
+  const { attrs } = d;
+  const size = attrs['font-size'] ? Number(attrs['font-size']) / pointsPerSpace : undefined;
+  const run = (content, scale = 1) => ({
+    ...content,
+    ...(attrs['font-style'] === 'italic' ? { italic: true } : {}),
+    ...(attrs['font-weight'] === 'bold' ? { bold: true } : {}),
+    ...(size ? { size: Math.round(size * scale * 100) / 100 } : {}),
+    ...(attrs.enclosure && attrs.enclosure !== 'none' ? { enclosure: attrs.enclosure } : {}),
+  });
+  if (d.name === 'symbol') return [run({ glyph: d.text.trim() })];
+  const font = (attrs['font-family'] || '').split(',')[0].trim();
+  const symbols = SYMBOL_FONTS[font.toLowerCase()];
+  if (!symbols) return [run({ text: d.text })];
+  // Spaces and parentheses are the same in every font.
+  return (d.text.match(/[\s()]+|[^\s()]/gu) || []).flatMap((c) => {
+    if (/[\s()]/.test(c)) return [run({ text: c })];
+    if (symbols[c]) return [run({ glyph: symbols[c][0] }, symbols[c][1])];
+    report.add(`character "${c}" in the font ${font}`, where);
+    return [];
+  });
+}
+
 function readDirection(el, report, where) {
   const out = [];
   const placement = el.attrs.placement;
@@ -278,18 +322,13 @@ function readDirection(el, report, where) {
   for (const dt of childrenOf(el, 'direction-type')) {
     for (const d of dt.children) {
       const { type, number = '1' } = d.attrs;
-      if (d.name === 'symbol' && /^keyboardPedal(Ped|Up)$/.test(d.text.trim())) {
-        flushText();
-        out.push({ pedal: d.text.trim() === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
-        continue;
-      }
       if (d.name === 'words' || d.name === 'symbol') {
-        const run = d.name === 'symbol' ? { glyph: d.text.trim() } : { text: d.text };
-        if (d.attrs['font-style'] === 'italic') run.italic = true;
-        if (d.attrs['font-weight'] === 'bold') run.bold = true;
-        if (d.attrs['font-size']) run.size = Math.round((Number(d.attrs['font-size']) / pointsPerSpace) * 100) / 100;
-        if (d.attrs.enclosure && d.attrs.enclosure !== 'none') run.enclosure = d.attrs.enclosure;
-        (runs = runs || []).push(run);
+        for (const run of readRuns(d, report, where)) {
+          if (/^keyboardPedal(Ped|Up)$/.test(run.glyph)) {
+            flushText();
+            out.push({ pedal: run.glyph === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
+          } else (runs = runs || []).push(run);
+        }
         continue;
       }
       flushText();
@@ -340,13 +379,34 @@ function readDirection(el, report, where) {
   return out;
 }
 
+/** The room over each staff but the first of its part, in tenths, as a layout element states it. */
+const staffDistances = (el) => (el ? childrenOf(el, 'staff-layout') : [])
+  .filter((l) => childText(l, 'staff-distance') !== undefined)
+  .map((l) => [num(l.attrs.number, 1), num(childText(l, 'staff-distance'))]);
+
+/** The staff a direction stands under: a text may be written for the upper staff of its part, but placed below the lower one. */
+function staffUnder(el, staffCount, distances) {
+  let staff = num(childText(el, 'staff'), 1);
+  if (el.attrs.placement === 'above') return staff;
+  const placed = childrenOf(el, 'direction-type').flatMap((t) => t.children)
+    .find((d) => (d.name === 'words' || d.name === 'symbol') && d.attrs['default-y'] !== undefined);
+  let y = placed ? num(placed.attrs['default-y']) : 0;
+  for (; staff < staffCount; staff += 1) {
+    const next = 40 + (distances.get(staff + 1) ?? STAFF_DISTANCE);
+    if (y >= -next - 40) break;
+    y += next;
+  }
+  return staff;
+}
+
 const staffIdOf = (partId, staff) => `${partId}-${staff}`;
 
 /** One part's measures: timed entries and directions per staff, in beats. */
-function readPart(partEl, partId, report, grid) {
+function readPart(partEl, partId, report, grid, distances) {
   let divisions = 1;
   let staffCount = 1;
   let transpose = null;
+  let spread = new Map(distances);
   const measures = partEl.children.filter((c) => c.name === 'measure').map((mEl, mi) => {
     const where = `${partId} m${mEl.attrs.number || mi + 1}`;
     const m = {
@@ -428,10 +488,16 @@ function readPart(partEl, partId, report, grid) {
         closeGraces();
       } else if (el.name === 'forward') {
         pos += num(childText(el, 'duration')) / divisions; last = null;
+      } else if (el.name === 'print') {
+        // A layout holds for its own system; the next one starts from the defaults again.
+        const fresh = el.attrs['new-system'] === 'yes' || el.attrs['new-page'] === 'yes';
+        spread = new Map([...(fresh ? distances : spread), ...staffDistances(el)]);
       } else if (el.name === 'direction') {
         const beat = pos + num(childText(el, 'offset')) / divisions;
-        const staff = num(childText(el, 'staff'), 1);
+        const staff = staffUnder(el, staffCount, spread);
+        const moved = staff !== num(childText(el, 'staff'), 1);
         for (const element of readDirection(el, report, where)) {
+          if (moved) element.placement = 'below';
           const mark = { beat, staff, element, wrap: OFFSET_RANGE / divisions };
           m.markers.push(mark);
           sinceNote.push(mark);
@@ -646,6 +712,19 @@ function settleMarkers(partMeasures, measures, fullBeats) {
   partMeasures.forEach((m, mi) => { m.markers = settled[mi]; });
 }
 
+/** An accidental written as a text of its own at a trill is that of the trill. */
+function joinTrillAccidentals(m) {
+  const entries = [...m.voices.values()].flat();
+  m.markers = m.markers.filter(({ beat, staff, element }) => {
+    const [run, more] = Array.isArray(element.text) ? element.text.filter((r) => r.glyph || r.text.trim()) : [];
+    const [, name] = (run && !more && /^accidental(Sharp|Flat|Natural)$/.exec(run.glyph)) || [];
+    const trilled = name && entries.find((e) => e.staff === staff && Math.abs(e.beat - beat) < EPS
+      && !e.props.ornamentAccidental && [].concat(e.props.ornament).includes('trill'));
+    if (trilled) trilled.props.ornamentAccidental = name.toLowerCase();
+    return !trilled;
+  });
+}
+
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
 function withMarkers(items, markers) {
   const pending = [...markers].sort((a, b) => a.beat - b.beat);
@@ -722,7 +801,8 @@ export function importMusicXml(xml) {
       braceName: name ? clean(name.text) : '',
     });
   }
-  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid) }));
+  const distances = staffDistances(child(root, 'defaults'));
+  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid, distances) }));
 
   // The measure grid: a full bar, or its content where the bar is short or long.
   const meters = readMeters(parts, grid.length);
@@ -742,7 +822,10 @@ export function importMusicXml(xml) {
     fullBeats.push(Math.max(beats, nominal));
     return { beats, ...rest };
   });
-  for (const part of parts) settleMarkers(part.measures, measures, fullBeats);
+  for (const part of parts) {
+    settleMarkers(part.measures, measures, fullBeats);
+    part.measures.forEach(joinTrillAccidentals);
+  }
 
   const voices = [];
   const voiceIdsByPart = new Map();

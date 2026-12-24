@@ -35,6 +35,7 @@ const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
 const TRILL = 'ornamentTrill';
+const TRILL_NOTE = 0.65; // size of the accidental beside it
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
@@ -1797,8 +1798,15 @@ export class SystemDrawer {
       const x0 = cx + (box(TRILL).x1 - box(TRILL).x0) / 2 + 4;
       const line_ = lines.find((t) => t.from === e);
       const x1 = line_ ? this.trillLine(all, line_, x0) : null;
-      const base = this.putOrnament(s, TRILL, cx, true, x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity);
-      this.drawOrnamentAccidental(s, e, cx);
+      const sign = trillAccidental(e, cx);
+      const base = this.putOrnament(s, TRILL, cx, true, Math.min(
+        x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity,
+        sign ? Math.min(-6, s.sky.topIn(sign.x0, sign.x1) - 4) - sign.y1 : Infinity,
+      ));
+      if (sign) {
+        s.out.push(this.glyph(sign.name, sign.x, base + sign.y, TRILL_NOTE, ' class="ornament"'));
+        s.sky.add(sign.x0, sign.x1, base + sign.y0, base + sign.y1);
+      }
       if (x1) this.drawTrillLine(s, x0, x1, base - 10);
     }
     for (const t of lines) if (t.from.at < this.end - EPS && t.from.sys !== this) {
@@ -1852,7 +1860,7 @@ export class SystemDrawer {
     const atBarline = z > bar.bar.start + bar.bar.beats - EPS;
     const ink = (x, heads) => heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0));
     const graces = (e, after) => e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).flatMap((g) => ink(g.absX, g.heads));
-    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [e.x - 14] : [])]);
+    const next = entries.filter((e) => Math.abs(e.at - z) < EPS).flatMap((e) => [...ink(e.x, e.heads || []), ...graces(e, false), ...(e.ornaments.length || e.articulations.includes('fermata') ? [trillAccidental(e, e.x + (HEAD_W * e.scale) / 2)?.x0 ?? e.x - 14] : [])]);
     return Math.min(atBarline ? bar.contentEnd - 4 : Math.min(this.xAt(z), ...next) - gap, ...graces(last, true).map((x) => x - gap));
   }
 
@@ -2267,8 +2275,9 @@ export class SystemDrawer {
           const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
           const y = /^(accidental|flat|sharp|natural|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
-          parts.push(this.glyph(name, x - b.x0 * k, y, k));
-          x += (b.x1 - b.x0) * k + 4;
+          const pad = /^arrowhead/.test(name) ? size * 0.156 : 0; // clear on both sides, on top of the space the text has
+          parts.push(this.glyph(name, x + pad - b.x0 * k, y, k));
+          x += (b.x1 - b.x0) * k + (2 * pad || 4);
           top = Math.max(top, -(b.y0 * k + y));
         }
         continue; // eslint-disable-line no-continue
@@ -2800,3 +2809,17 @@ const TEXT_GLYPHS = {
   accidentalFlat: 'flat', accidentalSharp: 'sharp', accidentalNatural: 'natural', noteheadDiamondHalfWide: 'noteheadDiamondWhite', noteheadParenthesisLeft: 'accidentalParensLeft', noteheadParenthesisRight: 'accidentalParensRight', articStaccatoAbove: 'staccatoAbove', articTenutoAbove: 'tenutoAbove',
 };
 const box_has = (name) => Boolean(GLYPHS[name]); // eslint-disable-line camelcase
+
+/** The accidental of a trill whose sign is centred on cx: small, before the sign and level with its middle. Heights count from the sign's baseline. */
+function trillAccidental(e, cx) {
+  const name = e.ornaments.includes('trill') && e.el.ornamentAccidental;
+  if (!name || !box_has(name)) return null;
+  const tr = box(TRILL);
+  const b = box(name);
+  const x1 = cx - (tr.x1 - tr.x0) / 2 - 0.4 * SP;
+  const x = x1 - b.x1 * TRILL_NOTE;
+  const y = (tr.y0 + tr.y1 - (b.y0 + b.y1) * TRILL_NOTE) / 2;
+  return {
+    name, x, y, x0: x + b.x0 * TRILL_NOTE, x1, y0: y + b.y0 * TRILL_NOTE, y1: y + b.y1 * TRILL_NOTE,
+  };
+}
