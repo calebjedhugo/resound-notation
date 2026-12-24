@@ -31,6 +31,9 @@ const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
 const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
+const HARMONIC = 'noteheadDiamondWhite';
+const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
+const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const LYRIC = 34;
 const r1 = (v) => Math.round(v * 100) / 100;
@@ -175,6 +178,7 @@ export class SystemDrawer {
     this.staves.forEach((s) => { s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80); });
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
+    this.staves.forEach((s) => this.attachMarks(s));
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTies(s);
@@ -186,6 +190,7 @@ export class SystemDrawer {
       this.useStaff(s);
       this.drawTuplets(s);
       this.drawOrnaments(s);
+      this.drawStringNames(s);
       this.drawOttavas(s);
       this.drawLyrics(s);
       this.drawDynamics(s);
@@ -877,6 +882,69 @@ export class SystemDrawer {
     return list;
   }
 
+  /**
+   * Harmonic diamonds and the letters of strings come as text at a beat, but
+   * belong to the note there: the highest one, or the lowest if they are
+   * written below. The rest of the text is left to drawTexts.
+   */
+  attachMarks(s) {
+    const outer = (e, below) => e.heads.reduce((a, b) => ((below ? b.y > a.y : b.y < a.y) ? b : a));
+    s.attached = new Set();
+    s.stringNames = new Map();
+    const entries = this.staffEntries(s).filter((e) => !e.rest && e.heads.length);
+    entries.forEach((e) => { e.harmonic = null; });
+    for (const m of this.markers(s, (el) => el.text !== undefined && !el.system)) {
+      const runs = this.runsOf(m.el);
+      const harmonic = runs.length === 1 && /^noteheadDiamond/.test(runs[0].glyph || '');
+      if (!harmonic && !(runs.length === 1 && /^\s*[A-EG]\s*$/.test(runs[0].text || ''))) continue; // eslint-disable-line no-continue
+      const below = m.el.placement === 'below';
+      const height = (e) => outer(e, below).y * (below ? -1 : 1);
+      const [e] = entries.filter((o) => Math.abs(o.at - m.at) < EPS).sort((a, b) => height(a) - height(b));
+      if (!e) continue; // eslint-disable-line no-continue
+      s.attached.add(m);
+      const head = outer(e, below);
+      const cx = e.x + head.dx + head.w / 2;
+      if (harmonic) e.harmonic = { above: !below, cx, w: head.w }; else s.stringNames.set(m, { e, cx });
+    }
+  }
+
+  /**
+   * String letters, before the dynamics so that these stay outside: centred
+   * on their note, below the staff in one row, above it each close to its
+   * note. Two letters of one note stand in a column.
+   */
+  drawStringNames(s) {
+    const columns = new Map();
+    for (const [m, { e, cx }] of s.stringNames) {
+      const above = m.el.placement !== 'below';
+      const key = `${above}${e.at}`;
+      if (!columns.has(key)) columns.set(key, { above, cx, items: [] });
+      const [run] = this.runsOf(m.el);
+      const item = this.textItem([{ ...run, text: run.text.trim() }]);
+      columns.get(key).items.push({ ...item, h: item.h - 7 });
+    }
+    const all = [...columns.values()];
+    for (const c of all) {
+      const w = Math.max(...c.items.map((i) => i.w)) / 2;
+      c.y = c.above ? Math.min(0, s.sky.topIn(c.cx - w, c.cx + w)) - NAME_GAP : Math.max(80, s.sky.bottomIn(c.cx - w, c.cx + w)) + NAME_GAP;
+    }
+    const low = all.filter((c) => !c.above).sort((a, b) => a.y - b.y);
+    if (low.length) {
+      const usual = low[Math.floor((low.length - 1) / 2)].y;
+      const row = Math.max(...low.filter((c) => c.y <= usual + NAME_DROP).map((c) => c.y));
+      low.forEach((c) => { c.y = Math.max(c.y, row); });
+    }
+    for (const { cx, items, above, y } of all) {
+      let at = y;
+      for (const { w, h, svg } of items) {
+        const base = above ? at : at + h;
+        s.out.push(`<g class="string-name" transform="translate(${r1(cx - w / 2)} ${r1(base)})">${svg}</g>`);
+        s.sky.add(cx - w / 2, cx + w / 2, base - h, base);
+        at = above ? base - h - NAME_GAP : base + NAME_GAP;
+      }
+    }
+  }
+
   drawTies(s) {
     for (const t of this.spanners.ties.get(s.staff) || []) {
       const a = t.from.at >= this.start - EPS && t.from.at < this.end - EPS;
@@ -895,8 +963,9 @@ export class SystemDrawer {
         up = note.pos > mid || (note.pos === mid && src.stemDown);
       } else up = src.stemDown;
       const headAt = (e, n) => { const h = e.heads.find((q) => q.note === n); return h ? e.x + h.dx : e.x; };
-      const single = chord.length === 1;
-      const inset = single ? HEAD_W * 0.55 : HEAD_W + 3;
+      // Beside a harmonic's diamond a tie starts and ends at the side of the head.
+      const single = chord.length === 1 && ![t.from, t.to].some((e) => e && e.harmonic);
+      const inset = single ? HEAD_W * 0.55 : (t.from.harmonic ? t.from.harmonic.w : HEAD_W) + 3;
       let xa = a ? headAt(t.from, t.note) + inset : this.x0 + this.preludeW - 14;
       let xz = z ? headAt(t.to, t.toNote) + (single ? HEAD_W * 0.45 : -3) : this.x1 - 4;
       if (!t.to) {
@@ -924,42 +993,58 @@ export class SystemDrawer {
   /**
    * All marks of a note in one stack: dot or line nearest, then the accent.
    * Dots and lines alone may sit in a space of the staff; a stack with an
-   * accent stands wholly outside it. `afterSlurs` picks the stacks that go
-   * outside a slur ending on their note.
+   * accent or a harmonic's diamond stands wholly outside it. The diamond goes
+   * over dots and lines, under an accent, and a slur meets it at its side.
+   * `afterSlurs` picks the stacks that go outside a slur ending on their note.
    */
   drawArticulations(s, afterSlurs) {
     const NAMES = {
       staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
     };
-    const order = ['staccato', 'staccatissimo', 'tenuto', 'accent', 'marcato'];
+    const order = ['staccato', 'staccatissimo', 'tenuto', 'harmonic', 'accent', 'marcato'];
     for (const e of this.staffEntries(s)) {
       const list = e.articulations.flatMap((a) => NAMES[a] || []);
+      const { harmonic } = e;
+      if (harmonic) list.push('harmonic');
       if (!list.length || e.rest) continue; // eslint-disable-line no-continue
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
       // A beam between two staves leaves only the notehead side free.
       const poly = e.forced && !e.alone && !(e.beam && e.beam.cross);
       const marcato = list.includes('marcato');
       const lifted = marcato && !poly && !e.stemDown && !(e.beam && e.beam.cross); // marcato prefers above, even past a stem
-      const above = lifted || (poly ? e.forced === 'up' : e.stemDown);
+      const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : lifted || (poly ? e.forced === 'up' : e.stemDown);
       const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
-      const dotted = marcato && list.includes('staccato');
-      const strong = list.some((a) => a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
+      const dotted = marcato && !harmonic && list.includes('staccato');
+      const strong = list.some((a) => a === 'harmonic' || a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
       // With two spaces free inside the staff a slur starts at the note, under the stack; else outside it.
       const room = stemSide || (above ? e.top >= 2 * SP : e.bottom <= 2 * SP);
-      if (afterSlurs !== (strong && room && this.slurEnds(e, above))) continue; // eslint-disable-line no-continue
+      if (afterSlurs !== (strong && !harmonic && room && this.slurEnds(e, above))) continue; // eslint-disable-line no-continue
       // A chord on two staves carries its marks on the staff at that end.
       const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
       const split = near.length && near.length < e.heads.length;
-      const cx = e.x + (HEAD_W * e.scale) / 2;
+      const cx = harmonic ? harmonic.cx : e.x + (HEAD_W * e.scale) / 2;
       const dir = above ? -1 : 1;
-      const mx = stemSide && !lifted ? e.stemX : cx;
+      const mx = stemSide && !lifted && !harmonic ? e.stemX : cx;
       let y = above ? e.top : e.bottom;
       if (split) y = above ? Math.min(...near) - 10 : Math.max(...near) + 10;
       if (stemSide) y = above ? Math.min(e.stemTip, e.top) : Math.max(e.stemTip, e.bottom);
       if (strong) y = above ? Math.min(y, t.sky.topIn(mx - 9, mx + 9)) : Math.max(y, t.sky.bottomIn(mx - 9, mx + 9));
       let gap = strong || dotted ? 0.4 * SP : 5;
-      for (const a of list) {
+      e.diamond = null;
+      list.forEach((a, i) => {
+        if (a === 'harmonic') {
+          const b = box(HARMONIC);
+          const w = (b.x1 - b.x0) / 2;
+          const mid = y + dir * (0.4 * SP + b.y1);
+          t.late.push(this.glyph(HARMONIC, mx - w, mid, 1, ' class="harmonic"'));
+          y = mid + dir * b.y1;
+          // A little narrower than it is: ties and slurs start right beside it.
+          t.sky.add(mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1);
+          if (i === list.length - 1) e.diamond = { above, y: mid, x: mx, w };
+          gap = 0.4 * SP;
+          return;
+        }
         const name = `${a}${above ? 'Above' : 'Below'}`;
         const b = box(name);
         const h = b.y1 - b.y0;
@@ -977,7 +1062,7 @@ export class SystemDrawer {
         y = at + dir * h;
         t.sky.add(mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y));
         if (strong) gap = 0.15 * SP;
-      }
+      });
       if (afterSlurs) continue; // eslint-disable-line no-continue
       if (above) e.top = Math.min(e.top, y); else e.bottom = Math.max(e.bottom, y);
     }
@@ -993,6 +1078,7 @@ export class SystemDrawer {
     const { e, g } = end;
     if (g) return { x: g.absX + (HEAD_W * GRACE) / 2, y: up ? g.top - 6 : g.bottom + 6 };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
+    if (e.diamond && e.diamond.above === up) return { x: e.diamond.x + (isStart ? 1 : -1) * (e.diamond.w + 4), y: e.diamond.y };
     const stemThere = e.value.stem && e.stemTip !== undefined && (up ? !e.stemDown : e.stemDown);
     if (stemThere) {
       if (e.beam || e.value.flags) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + (up ? -7 : 7) };
@@ -1131,7 +1217,7 @@ export class SystemDrawer {
     const all = [...entries];
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
     for (const e of all) {
-      const cx = e.x + (e.rest ? 12 : (HEAD_W * e.scale) / 2);
+      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : (HEAD_W * e.scale) / 2);
       const below = e.forced === 'down' && !e.alone;
       const put = (name, above = !below, scale = 1) => {
         const b = box(name);
@@ -1448,6 +1534,7 @@ export class SystemDrawer {
   drawTexts(s) {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !el.system)) {
+      if (s.attached.has(m)) continue; // eslint-disable-line no-continue
       const { el } = m;
       const runs = el.text !== undefined ? this.runsOf(el) : [{ text: String(el.expression || el.tempoChange), italic: true }];
       const above = el.placement ? el.placement !== 'below' : el.expression === undefined;
