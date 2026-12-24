@@ -40,6 +40,9 @@ const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
+const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
+const PEDAL = 0.8; // size of the pedal signs
+const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
@@ -203,11 +206,15 @@ export class SystemDrawer {
       this.drawTuplets(s);
       this.drawOrnaments(s);
       this.drawStringNames(s);
-      this.drawOttavas(s);
+      this.drawOttavas(s, true);
       this.drawLyrics(s);
+      // Under a keyboard staff the octave line goes below the dynamics, under any other staff it stays next to the notes.
+      const keys = this.instrument(s).length > 1;
+      if (!keys) this.drawOttavas(s, false);
       this.drawDynamics(s);
-      this.drawPedals(s);
+      if (keys) this.drawOttavas(s, false);
       this.drawTexts(s);
+      this.drawPedals(s);
     });
     this.hideSilent();
     const top = this.shown()[0];
@@ -1325,17 +1332,24 @@ export class SystemDrawer {
     });
   }
 
-  drawOttavas(s) {
+  drawOttavas(s, above) {
+    const items = [];
     for (const o of s.staff.ottavas) {
-      if (o.start >= this.end - EPS || o.end <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const above = o.type.endsWith('a');
+      if (o.type.endsWith('a') !== above || o.start >= this.end - EPS || o.end <= this.start + EPS) continue; // eslint-disable-line no-continue
       const x0 = o.start >= this.start - EPS ? this.xAt(o.start) - 4 : this.x0 + this.preludeW - 12;
       // The line reaches the last note under it, not the note after.
       const ends = o.end <= this.end + EPS;
       let lastX = x0 + 60;
       for (const e of this.staffEntries(s)) if (e.at < Math.min(o.end, this.end) - EPS && e.at >= o.start - EPS) lastX = Math.max(lastX, e.x + HEAD_W + 4);
       const x1 = ends ? lastX : this.x1 - 6;
-      const [y0, y1] = this.outside(s, x0, x1, above, 30, 8, 14);
+      items.push({ o, x0, x1, ends });
+    }
+    // Lines below the staff share one height: 26 is that of the figure, the line lies 4 above its foot.
+    const under = (x0, x1) => Math.max(80, s.sky.bottomIn(x0, x1)) + ROW_GAP;
+    const foot = above ? 0 : Math.max(...items.map(({ x0, x1, ends }) => Math.max(under(x0, x0 + 62) + 28, under(x0, x1) + 4, ends ? under(x1 - 4, x1 + 4) + 18 : 0)));
+    for (const { o, x0, x1, ends } of items) {
+      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, 14) : [foot - 28, foot];
+      if (!above) { s.sky.add(x0, x0 + 62, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (ends) s.sky.add(x1 - 2, x1 + 2, y1 - 18, y1); }
       const name = above ? 'ottavaAlta' : 'ottavaBassaVb';
       const label = o.type.startsWith('8') ? this.glyph(name, x0, y1 - 1, 0.8) : `<text x="${r1(x0)}" y="${r1(y1)}" font-size="30" font-style="italic">${o.type}</text>`;
       const ly = above ? y0 + 6 : y1 - 4;
@@ -1520,6 +1534,7 @@ export class SystemDrawer {
       return row;
     });
     for (const { line: row } of rows) if (row.length) this.dynamicLine(s, row);
+    s.dynamicBase = Math.max(0, ...rows[1].line.map((it) => it.mid + 8));
     items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
     for (const it of rows.flatMap((r) => r.over)) {
       if (it.done) continue; // eslint-disable-line no-continue
@@ -1697,8 +1712,7 @@ export class SystemDrawer {
     s.sky.add(t.x, t.x1, y - 3, y + 3);
   }
 
-  drawRow(s, row, name, floor, pad) {
-    const base = this.placeRow(s, row, floor, pad);
+  drawRow(s, row, name, floor, pad, base = this.placeRow(s, row, floor, pad)) {
     for (const t of row) {
       if (t.item) {
         s.out.push(`<g class="${name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
@@ -1734,24 +1748,94 @@ export class SystemDrawer {
     }
     marks.push(...(s.guestTexts || []));
     marks.sort((p, q) => p.x - q.x);
-    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
-    for (const row of this.textRows(marks, rules)) this.drawRow(s, row, 'text');
+    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    // Words about the pedal, with their dashes, wait for its row.
+    const staves = this.instrument(s);
+    const lowest = staves.length > 1 && staves[staves.length - 1] === s;
+    const pedalled = (t) => {
+      const m = t.item ? t.m : t.l.word;
+      return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
+    };
+    s.pedalWords = [];
+    for (const row of this.textRows(marks, rules)) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row, 'text');
   }
 
-  drawPedals(s) {
-    // One line of pedalling, under the lowest staff of the instrument.
+  /** The staves of the braced instrument that a staff belongs to. */
+  instrument(s) {
     const brace = this.model.groups.find((g) => g.type === 'brace' && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
-    const mine = brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
+    return brace ? this.staves.filter((t) => t.staff.voices.some((v) => brace.voiceIds.includes(v.id))) : [s];
+  }
+
+  /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
+  isPedal(s, l) {
+    return !l.above && !l.system && l.dash === 'solid' && l.begin === 'up' && l.end === 'up' && this.instrument(s).length > 1;
+  }
+
+  /**
+   * One row of pedalling, signs, brackets and words, under the lowest staff of
+   * the instrument. It lies outside all other marks there, and never nearer the
+   * staff than the dynamics, which it stands beside where it finds room.
+   */
+  drawPedals(s) {
+    const mine = this.instrument(s);
     if (mine[mine.length - 1] !== s) return;
-    for (const m of mine.flatMap((t) => this.markers(t, (el) => el.pedal !== undefined))) {
-      const name = { start: 'keyboardPedalPed', stop: 'keyboardPedalUp' }[m.el.pedal];
-      if (!name) continue; // eslint-disable-line no-continue
-      const b = box(name);
-      const k = 0.8;
-      const x = this.xAt(m.at);
-      const [y0] = this.outside(s, x, x + b.x1 * k, false, (b.y1 - b.y0) * k);
-      s.out.push(this.glyph(name, x, y0 - b.y0 * k, k, ' class="pedal"'));
+    const signs = mine.flatMap((t) => this.markers(t, (el) => el.pedal === 'start' || el.pedal === 'stop'))
+      .map(({ at, el }) => ({ at, x: this.xAt(at), stop: el.pedal === 'stop', name: el.pedal === 'stop' ? 'keyboardPedalUp' : 'keyboardPedalPed' }))
+      .sort((a, b) => (Math.abs(a.at - b.at) < EPS ? b.stop - a.stop : a.at - b.at));
+    signs.forEach((g) => { g.w = width(g.name) * PEDAL; });
+    // Signs side by side: a release gives way to the left, then the next sign to the right.
+    signs.forEach((g, i) => { const next = signs[i + 1]; if (g.stop && next) g.x = Math.max(g.x - 1.5 * SP, Math.min(g.x, next.x - g.w - PEDAL_GAP)); });
+    let end = -Infinity;
+    for (const g of signs) { g.x = Math.max(g.x, end); end = g.x + g.w + PEDAL_GAP; }
+    end = this.endX + PEDAL_GAP;
+    for (const g of [...signs].reverse()) { g.x = Math.min(g.x, end - PEDAL_GAP - g.w); end = g.x; }
+    const spans = mine.flatMap((t) => (this.spanners.lines.get(t.staff) || []).filter((l) => this.isPedal(t, l) && l.from < this.end - EPS && l.to > this.start + EPS))
+      .sort((a, b) => a.from - b.from).map((l) => this.ruleSpan(l));
+    const taken = [...spans];
+    const words = s.pedalWords.filter((row) => this.fitPedalWords(row, signs, taken) || this.drawRow(s, row, 'text'));
+    // Brackets stop short of each other and of the signs.
+    const rules = [];
+    spans.forEach((r, i) => {
+      let { x } = r;
+      const piece = (x1, last) => { if (x1 - x >= SP) rules.push({ ...r, x, x1, opens: r.opens && !rules.some((q) => q.l === r.l), closes: r.closes && last }); };
+      const x1 = Math.max(x + SP, Math.min(r.x1, spans[i + 1] ? spans[i + 1].x - PEDAL_GAP : Infinity));
+      for (const g of signs.filter((q) => q.x < x1 + PEDAL_GAP && q.x + q.w > x - PEDAL_GAP)) {
+        piece(g.x - PEDAL_GAP, g.x + g.w + PEDAL_GAP + SP > x1);
+        x = Math.max(x, g.x + g.w + PEDAL_GAP);
+      }
+      piece(x1, true);
+    });
+    const items = [
+      ...signs.map((g) => ({ x0: g.x - PEDAL_GAP, x1: g.x + g.w + PEDAL_GAP, h: -box(g.name).y0 * PEDAL })),
+      ...rules.flatMap((r) => [{ x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
+    ];
+    if (!items.length && !words.length) return;
+    const y = Math.max(s.dynamicBase || 0, 88 + DYN_LINE, ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
+    for (const g of signs) {
+      s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
+      s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y);
     }
+    for (const r of rules) this.drawRule(s, r, y + RULE_RISE);
+    for (const row of words) this.drawRow(s, row, 'text', 0, 0, y);
+  }
+
+  /** Words stand behind the sign they would touch. False if the row of pedalling has no room for them. */
+  fitPedalWords(row, signs, taken) {
+    const [word, ...more] = row.filter((t) => t.item);
+    const dashes = row.find((t) => !t.item);
+    let by = 0;
+    if (word) for (const g of signs) if (g.x < word.x1 + by + PEDAL_GAP && g.x + g.w + PEDAL_GAP > word.x + by) by = g.x + g.w + PEDAL_GAP - word.x;
+    const x = word ? word.x + by : dashes.x;
+    const x1 = Math.max(...row.map((t) => t.x1 + (t.item ? by : 0)));
+    if (by > 5 * SP || (word && word.x1 + by > this.endX) || (by && more.length) || taken.some((t) => t.x < x1 + PEDAL_GAP && t.x1 > x - PEDAL_GAP)) return false;
+    if (word) { word.x += by; word.x1 += by; }
+    if (dashes) {
+      if (word) dashes.x = Math.max(dashes.x, word.x1 + RULE_GAP);
+      for (const g of signs) if (g.x + g.w > dashes.x) dashes.x1 = Math.min(dashes.x1, g.x - PEDAL_GAP);
+      if (dashes.x1 - dashes.x < SP) row.splice(row.indexOf(dashes), 1);
+    }
+    taken.push({ x, x1 });
+    return row.length > 0;
   }
 
   drawLyrics(s) {
