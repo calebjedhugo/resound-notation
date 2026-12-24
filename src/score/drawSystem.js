@@ -185,7 +185,10 @@ export class SystemDrawer {
     const { staff } = s;
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
-    for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) changes.push({ x: this.xAt(c.at) - 6, lines: c.lines });
+    for (const c of staff.lineChanges || []) if (c.at > this.start + EPS && c.at < this.end - EPS) {
+      const bar = this.bars.find((b) => Math.abs(b.bar.start - c.at) < EPS);
+      changes.push({ x: bar ? bar.x0 : this.xAt(c.at) - 6, lines: c.lines });
+    }
     const d = changes.map((c, i) => {
       const to = i + 1 < changes.length ? changes[i + 1].x : this.endX;
       const ys = c.lines === 1 ? [40] : Array.from({ length: c.lines }, (_, k) => k * SP);
@@ -197,7 +200,7 @@ export class SystemDrawer {
     let x = this.x0 + 12;
     this.drawClef(s, sb0.clef, x, 1);
     x = this.x0 + this.score.clefColumn(this.first) / this.k;
-    this.drawKey(s, sb0.key, null, sb0.clef, x);
+    this.drawKey(s, sb0.keyShown, null, sb0.clef, x);
     x += this.score.keyColumn(this.first) / this.k;
     if (this.score.showsTime(this.first)) this.drawTime(s, this.score.timeInForce(this.first), x + 4);
     for (const b of this.bars) {
@@ -333,7 +336,7 @@ export class SystemDrawer {
     if (e.fullMeasure) {
       if (sb.polyphonic && e.rank > 0) return;
       const mid = (b.x0 + (b.bi === this.first ? 0 : b.size.head / this.k) + b.x1 - b.size.tail / this.k) / 2;
-      const y = 20 + (sb.polyphonic ? -SP : 0);
+      const y = (this.linesAt(e.staff, e.at) === 1 ? 40 : 20) + (sb.polyphonic ? -SP : 0);
       const g = e.dur > 6 && b.bar.time && b.bar.time[0] / b.bar.time[1] >= 2 ? 'rest-whole' : 'rest-whole';
       out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
       s.sky.add(mid - 12, mid + 12, y, y + 12);
@@ -343,7 +346,7 @@ export class SystemDrawer {
     const x = this.entryX(e);
     e.x = x;
     const g = restGlyph(e.value);
-    let y = { 'rest-whole': 20 }[g] || 40;
+    let y = g === 'rest-whole' && this.linesAt(e.staff, e.at) !== 1 ? 20 : 40;
     // Voices that rest together share one rest, in the middle.
     const alike = sb.entries.filter((o) => o.rest && !o.hidden && !o.fullMeasure && Math.abs(o.at - e.at) < EPS && o.restPos === undefined && Math.abs(o.dur - e.dur) < EPS);
     const shared = e.restPos === undefined && alike.length > 1 && !sb.entries.some((o) => !o.rest && !o.hidden && o.at < e.at + e.dur - EPS && o.at + o.dur > e.at + EPS);
@@ -1410,7 +1413,6 @@ export class SystemDrawer {
       case 'heavy': return v(-THICK / 2, THICK);
       case 'dashed': return v(-THIN / 2, THIN, ' stroke-dasharray="10 6"');
       case 'dotted': return v(-THIN / 2, THIN, ' stroke-dasharray="3 6"');
-      case 'short': return line(x, y0 + SP, x, y1 - SP, THIN);
       case 'tick': return line(x, y0 - 10, x, y0 + 10, THIN);
       default: return v(-THIN / 2, THIN);
     }
@@ -1420,7 +1422,10 @@ export class SystemDrawer {
     const out = [];
     const staves = this.shown();
     const n = staves.length;
-    const span = (s) => (s.staff.lines === 1 ? [s.y + 20 * s.k, s.y + 60 * s.k] : [s.y, s.y + 80 * s.k]);
+    // A single line has a barline of two spaces about it; so has a short barline.
+    const two = (s) => [s.y + 20 * s.k, s.y + 60 * s.k];
+    const span = (s, one) => (one ? two(s) : [s.y, s.y + 80 * s.k]);
+    const single = (s, bar) => this.linesAt(s.staff, bar.start) === 1;
     // Runs of staves whose barlines are drawn through.
     const joined = new Array(n).fill(false);
     for (const g of this.model.groups) {
@@ -1430,17 +1435,30 @@ export class SystemDrawer {
     }
     const runs = [];
     for (let i = 0; i < n; i += 1) { const a = i; while (joined[i]) i += 1; runs.push([a, i]); }
-    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0])[0], this.x0 + THIN / 2, span(staves[n - 1])[1], THIN, ' class="system-barline"'));
+    if (n > 1) out.push(line(this.x0 + THIN / 2, span(staves[0], single(staves[0], this))[0], this.x0 + THIN / 2, span(staves[n - 1], single(staves[n - 1], this))[1], THIN, ' class="system-barline"'));
     for (const b of this.bars) {
       const next = this.model.bars[b.bi + 1];
       let kind = b.bar.barline || (b.bi === this.model.bars.length - 1 ? 'final' : 'single');
       if (kind === 'single' && next && next.barlineLeft) kind = next.barlineLeft;
       if (b.bar.repeatEnd) kind = 'final';
+      // A part may ask for a look of its own; it breaks the line drawn through.
+      const own = (!b.bar.repeatEnd && b.bar.staffBarlines) || {};
+      // Where five lines start again the barline spans them all.
+      const looks = staves.map((s) => {
+        const look = own[s.staff.key] || kind;
+        const grows = single(s, b.bar) && b.bi < this.last && !single(s, next);
+        return look === 'short' && grows ? 'single' : look;
+      });
+      const right = (i) => span(staves[i], looks[i] === 'short' || (single(staves[i], b.bar) && (b.bi === this.last || single(staves[i], next))));
       for (const [a, z] of runs) {
-        const y0 = span(staves[a])[0];
-        const y1 = span(staves[z])[1];
-        out.push(this.barline(b.x1, kind, y0, y1));
+        for (let i = a; i <= z; i += 1) {
+          const from = i;
+          while (i < z && looks[i] !== 'short' && looks[i + 1] === looks[from]) i += 1;
+          out.push(this.barline(b.x1, looks[from], right(from)[0], right(i)[1]));
+        }
         if (b.bar.repeatStart) {
+          const y0 = right(a)[0];
+          const y1 = right(z)[1];
           const x = b.bi === this.first ? b.x0 - 34 : b.x0;
           out.push(line(x + THICK / 2 - THIN, y0, x + THICK / 2 - THIN, y1, THICK), line(x + 16, y0, x + 16, y1, THIN));
         }

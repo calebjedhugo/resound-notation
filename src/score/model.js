@@ -171,7 +171,7 @@ export function buildModel(input) {
     let staff = byKey.get(key);
     if (!staff) {
       staff = {
-        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, bars: [],
+        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', keyHidden: Boolean(v.keyHidden), lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, bars: [],
       };
       byKey.set(key, staff);
       staves.push(staff);
@@ -221,7 +221,7 @@ export function buildModel(input) {
           el, beat: Math.min(m.at - bars[bi].start, bars[bi].beats), at: m.at, bar: bi, staff, voice,
         };
         if (el.clef) clefs.push({ at: m.at, clef: el.clef });
-        else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature });
+        else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature, shown: el.hidden ? 'C' : el.keySignature, hidden: Boolean(el.hidden) });
         else if (el.staffLines !== undefined) (staff.lineChanges = staff.lineChanges || []).push({ at: m.at, lines: el.staffLines });
         else if (el.ottava) {
           if (el.ottava === 'stop') { if (openOttava) { openOttava.end = m.at; openOttava = null; } }
@@ -240,22 +240,34 @@ export function buildModel(input) {
     };
     staff.clefAt = lookup(clefs, 'clef', staff.clef);
     staff.keyAt = lookup(keys, 'key', staff.keySignature);
+    // A hidden key rules the accidentals but prints nothing.
+    const shownKeyAt = lookup(keys, 'shown', staff.keyHidden ? 'C' : staff.keySignature);
+    const keyHiddenAt = lookup(keys, 'hidden', staff.keyHidden);
+    const linesAt = lookup(staff.lineChanges || [], 'lines', staff.lines);
+    // A percussion clef reads like a treble clef, counted from the bottom line:
+    // E4 is the bottom line of a staff of any size, so the only line of one.
+    staff.middleAt = (at) => {
+      const { base, middle } = clefParts(staff.clefAt(at));
+      const lines = linesAt(at);
+      return base === 'percussion' && lines > 0 && lines < 5 ? middle - (lines === 1 ? 4 : 10 - 2 * lines) : middle;
+    };
     staff.ottavas = ottavas;
     staff.ottavaAt = (at) => {
       const o = ottavas.find((x) => x.start <= at + EPS && at < x.end - EPS);
       return o ? OCTAVE_SUFFIX[o.type] || 0 : 0;
     };
     let prevClef = staff.clef;
-    let prevKey = staff.keySignature;
+    let prevKey = staff.keyHidden ? 'C' : staff.keySignature;
     staff.bars.forEach((sb, i) => {
       sb.clef = staff.clefAt(bars[i].start);
       sb.key = staff.keyAt(bars[i].start);
       if (sb.clef !== prevClef) sb.clefBefore = sb.clef;
-      if (sb.key !== prevKey) { sb.keyChange = { from: prevKey, to: sb.key }; bars[i].hasKeyChange = true; }
+      sb.keyShown = shownKeyAt(bars[i].start);
+      if (sb.keyShown !== prevKey && !keyHiddenAt(bars[i].start)) { sb.keyChange = { from: prevKey, to: sb.keyShown }; bars[i].hasKeyChange = true; }
       const end = bars[i].start + bars[i].beats;
       for (const c of clefs) if (c.at > bars[i].start + EPS && c.at < end - EPS) sb.clefChanges.push({ beat: c.at - bars[i].start, clef: c.clef });
       prevClef = staff.clefAt(end - 2 * EPS);
-      prevKey = sb.key;
+      prevKey = sb.keyShown;
     });
   }
 
@@ -280,8 +292,7 @@ export function buildModel(input) {
           if (n.position !== undefined) note.pos = n.position - 5;
           else {
             const p = parsePitchName(n.pitch || n.unpitched);
-            const { middle } = clefParts(target.clefAt(ev.at));
-            note.pos = p.index - middle - (n.pitch ? target.ottavaAt(ev.at) : 0);
+            note.pos = p.index - target.middleAt(ev.at) - (n.pitch ? target.ottavaAt(ev.at) : 0);
             if (n.pitch) Object.assign(note, { step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch });
           }
           return note;
@@ -295,11 +306,11 @@ export function buildModel(input) {
           notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
             const p = parsePitchName(n.pitch || n.unpitched);
             return {
-              src: n, staff, pos: p.index - clefParts(staff.clefAt(ev.at)).middle - staff.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff, pos: p.index - staff.middleAt(ev.at) - staff.ottavaAt(ev.at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));
-        if (lead.restAt) entry.restPos = parsePitchName(lead.restAt).index - clefParts(staff.clefAt(ev.at)).middle;
+        if (lead.restAt) entry.restPos = parsePitchName(lead.restAt).index - staff.middleAt(ev.at);
         staff.bars[bi].entries.push(entry);
       }
     }

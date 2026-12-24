@@ -37,6 +37,8 @@ const BAR_STYLES = {
   'heavy-heavy': 'heavyHeavy', heavy: 'heavy', dashed: 'dashed', dotted: 'dotted',
   none: 'none', short: 'short', tick: 'tick', regular: 'single',
 };
+// Looks one part may have alone; double and final barlines belong to the whole score.
+const OWN_BARLINES = new Set(['none', 'short', 'tick', 'dashed', 'dotted']);
 // Page geometry, playback hints and bookkeeping: safe to skip without a gap.
 const NOTE_KNOWN = new Set([
   'grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'voice',
@@ -421,7 +423,7 @@ function readPart(partEl, partId, report, grid) {
         if (repeat) {
           if (repeat.attrs.direction === 'forward') g.repeatStart = true;
           else { g.repeatEnd = true; if (repeat.attrs.times) g.times = num(repeat.attrs.times); }
-        } else if (style === 'none' && !left) g.noBarline = (g.noBarline || 0) + 1;
+        } else if (OWN_BARLINES.has(BAR_STYLES[style]) && !left) m.barline = BAR_STYLES[style];
         else if (style && !left) g.barline = BAR_STYLES[style] || 'single';
         else if (style && left && BAR_STYLES[style] !== 'single') g.barlineLeft = BAR_STYLES[style];
         const ending = child(el, 'ending');
@@ -664,10 +666,12 @@ export function importMusicXml(xml) {
   // The measure grid: a full bar, or its content where the bar is short or long.
   let time = null;
   const fullBeats = [];
-  const measures = grid.map((g) => {
+  const measures = grid.map((g, mi) => {
     if (g.time) time = g.time;
-    const { contentBeats, timeShown, noBarline, ...rest } = g;
-    if (noBarline >= parts.length) rest.barline = 'none';
+    const { contentBeats, timeShown, ...rest } = g;
+    // One look in every part is the bar's own; else only the parts that ask have it.
+    const looks = parts.map((p) => p.measures[mi] && p.measures[mi].barline);
+    if (looks[0] && looks.every((l) => l === looks[0])) rest.barline = looks[0];
     if (rest.time && !timeShown) rest.timeHidden = true;
     const nominal = time ? time[0] * (4 / time[1]) : contentBeats;
     const beats = contentBeats > EPS ? contentBeats : nominal;
@@ -709,6 +713,7 @@ export function importMusicXml(xml) {
       const slotNotes = names.map(() => []);
       part.measures.forEach((m, mi) => {
         const { beats } = measures[mi];
+        if (m.barline && m.barline !== measures[mi].barline) (measures[mi].staffBarlines = measures[mi].staffBarlines || {})[staffId] = m.barline;
         // Finale writes tremolos out as a voice of invisible notes for playback.
         for (const v of names) {
           const list = m.voices.get(v);
@@ -751,6 +756,7 @@ export function importMusicXml(xml) {
               opening = {
                 clef: (clefs.find((c) => c.beat < EPS) || {}).clef,
                 keySignature: (keys.find((k) => k.beat < EPS) || {}).key,
+                keyHidden: (keys.find((k) => k.beat < EPS) || {}).hidden,
                 lines: ((m.staffLines || []).find((l) => l.staff === staff && l.beat < EPS) || {}).lines,
                 size: ((m.staffSizes || []).find((l) => l.staff === staff) || {}).size,
               };
@@ -758,7 +764,7 @@ export function importMusicXml(xml) {
             const later = (x) => mi > 0 || x.beat > EPS;
             stream = withMarkers(items, [
               ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
-              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key } })),
+              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.hidden ? { hidden: true } : {}) } })),
               ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
               ...m.markers.filter((x) => x.staff === staff),
             ]);
@@ -774,6 +780,7 @@ export function importMusicXml(xml) {
           staff: staffId,
           clef: opening.clef || 'treble',
           keySignature: opening.keySignature || 'C',
+          ...(opening.keyHidden ? { keyHidden: true } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.name ? { name: meta.name } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.abbreviation ? { abbreviation: meta.abbreviation } : {}),
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),

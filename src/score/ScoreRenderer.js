@@ -61,7 +61,7 @@ export class ScoreRenderer {
   }
 
   keyColumn(bi) {
-    return Math.max(0, ...this.model.staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].key))));
+    return Math.max(0, ...this.model.staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown))));
   }
 
   timeInForce(bi) {
@@ -383,12 +383,12 @@ function gatherRests(model) {
   for (let i = 0; i < bars.length; i += 1) {
     const plain = (k) => staves.every((s) => s.bars[k].empty);
     const joins = (k) => plain(k) && !bars[k].time && !bars[k].hasKeyChange && !bars[k].repeatStart && !bars[k].endings
-      && !staves.some((s) => s.bars[k].clefBefore) && (!bars[k - 1].barline || bars[k - 1].barline === 'single') && !bars[k - 1].repeatEnd;
+      && !staves.some((s) => s.bars[k].clefBefore) && !bars[k - 1].staffBarlines && (!bars[k - 1].barline || bars[k - 1].barline === 'single') && !bars[k - 1].repeatEnd;
     let j = i;
     if (plain(i)) while (j + 1 < bars.length && joins(j + 1)) j += 1;
     if (j > i) {
       const total = bars.slice(i, j + 1).reduce((a, b) => a + b.beats, 0);
-      bars[i] = { ...bars[i], beats: total, rests: j - i + 1, barline: bars[j].barline, repeatEnd: bars[j].repeatEnd };
+      bars[i] = { ...bars[i], beats: total, rests: j - i + 1, barline: bars[j].barline, staffBarlines: bars[j].staffBarlines, repeatEnd: bars[j].repeatEnd };
     }
     keep.push(i);
     i = j;
