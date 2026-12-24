@@ -45,6 +45,9 @@ export function placeSigns(groups, staves) {
 export const BRACE_WIDTH = BRACE - BRACE_GAP;
 /** Between the signs and the names of the instruments. */
 export const LABEL_GAP = 0.9 * SP;
+/** Type of the names, also beside a small or an enlarged staff, and how far their baseline lies under the middle of the staff. */
+export const LABEL_SIZE = 2.33 * SP;
+export const LABEL_DROP = 0.4 * SP;
 
 export const hookOf = (short) => (short ? SHORT_HOOK : HOOK);
 

@@ -10,10 +10,14 @@ import {
 import {
   SystemDrawer, CHANGE, wordsOf, wordsAbove, levelWord,
 } from './drawSystem.js';
-import { placeSigns, groupSpans, LABEL_GAP } from './brackets.js';
+import {
+  placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
+} from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
 const EPS = 1e-4;
+const FACE_SLACK = 1.09; // the face that shows the names may run wider than Times
+const NAMES_SHARE = 0.25; // of a line's width, the most that full names may take
 export const FONT_STACK = "'Times New Roman', Times, 'Liberation Serif', serif";
 // 1.75 mm to a staff space at 96 dpi, as in NotationRenderer.
 const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
@@ -88,10 +92,15 @@ export class ScoreRenderer {
   /** Notes stand closer to a bare clef than to a key or time signature. */
   bareClef(bi) { return !this.keyColumn(bi) && !this.showsTime(bi) && !this.model.bars[bi].repeatStart; }
 
+  /** What a staff or group is called on the first line, where a narrow window may shorten it, and on the others. */
+  nameOf({ name, abbreviation }, first) {
+    return first && !(this.shortNames && name && abbreviation) ? name : abbreviation;
+  }
+
   nameWidth(first) {
-    const field = first ? 'name' : 'abbreviation';
-    const names = [...this.model.staves, ...this.model.groups].map((s) => s[field]).filter(Boolean);
-    return this.bracketWidth + (names.length ? 1.04 * Math.max(...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, 32) * 1.05)) + LABEL_GAP + 4 : 0);
+    const names = [...this.model.staves, ...this.model.groups].map((s) => this.nameOf(s, first)).filter(Boolean);
+    const widest = Math.max(0, ...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, LABEL_SIZE)));
+    return this.bracketWidth + (widest && widest * FACE_SLACK + LABEL_GAP);
   }
 
   // ---- spanners ------------------------------------------------------------
@@ -450,6 +459,14 @@ export class ScoreRenderer {
 
   // ---- layout ----------------------------------------------------------------
 
+  /** The least width of a line that holds only this bar. */
+  barNeeds(i) {
+    const s = this.sizes[i];
+    const next = this.sizes[i + 1];
+    const courtesy = next ? signatureWidth(next.keyW, next.timeW) : 0;
+    return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy + 8;
+  }
+
   /**
    * @param {number} cssWidth
    * @returns {{ width:number, height:number, viewBox:string, body:string, systems:Array }}
@@ -458,14 +475,11 @@ export class ScoreRenderer {
     const k = this.options.scale * BASE_SCALE;
     // A bar wider than the window makes the whole score a little smaller; past
     // that, only the line that holds it shrinks (see layoutAt).
-    if (this.needed === undefined) {
-      this.needed = Math.max(...this.sizes.map((s, i) => {
-        const next = this.sizes[i + 1];
-        const courtesy = next ? signatureWidth(next.keyW, next.timeW) : 0;
-        return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy;
-      })) + 8;
-    }
-    const fit = Math.min(k, Math.max(this.options.minScale * k, cssWidth / this.needed));
+    if (this.needed === undefined) this.needed = Math.max(0, ...this.sizes.slice(1).map((_, i) => this.barNeeds(i + 1)));
+    // Before that, the names on the first line are shortened; also where they would take much of a narrow line.
+    this.shortNames = false;
+    this.shortNames = this.barNeeds(0) > cssWidth / k || this.nameWidth(true) > (cssWidth / k) * NAMES_SHARE;
+    const fit = Math.min(k, Math.max(this.options.minScale * k, cssWidth / Math.max(this.needed, this.barNeeds(0))));
     return this.layoutAt(cssWidth / fit, fit);
   }
 

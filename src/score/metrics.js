@@ -48,7 +48,14 @@ const set = (chars, w) => { for (const c of chars) EM[c] = w; };
 set('bdghknopquvxy0123456789$', 0.5); set('acez', 0.444); set('fr-()[]', 0.333); set('ijlt/\\', 0.278);
 set('s?', 0.4); set('m', 0.778); set('w', 0.722); set('ADGHKNOQUVXY', 0.722); set('BCR', 0.667);
 set('ELTZ', 0.611); set('FPS', 0.556); set('I', 0.333); set('J', 0.389); set('M', 0.889); set('W', 0.944);
-set(' .,', 0.25); set(':;!', 0.29); set("'’‘", 0.25); set('"“”', 0.42); set('=+<>', 0.564); set('–', 0.5); set('—', 1); set('♭♮♯', 0.6);
+set(' .,', 0.25); set(':;!', 0.29); set("'’‘", 0.25); set('"“”', 0.42); set('=+<>', 0.564); set('–', 0.5); set('—', 1); set('|', 0.2); set('&', 0.778); set('%', 0.833);
+/** Flats, sharps and naturals in a text are music signs, drawn as large as the music at four staff spaces of type. */
+export const SIGNS = { '♭': 'flat', '♮': 'natural', '♯': 'sharp' };
+export const signScale = (size) => size / (4 * SP);
+/** Between a letter and the sign after it, and the height of a capital, in em. */
+export const LETTER_GAP = 0.06;
+export const CAPITAL = 0.66;
+for (const [c, glyph] of Object.entries(SIGNS)) EM[c] = LETTER_GAP + width(glyph) * signScale(1);
 
 export function textWidth(text, size, style = {}) {
   let w = 0;

@@ -5,13 +5,13 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  SP, FU, GLYPHS, box, width, textWidth, Skyline,
+  SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
   GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, solveStretch, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
 } from './spacing.js';
 import {
-  groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP,
+  groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
 } from './brackets.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -59,6 +59,7 @@ const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
+const DESCENT = 7; // what a line of text keeps free under its baseline
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
@@ -70,6 +71,7 @@ export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 const r1 = (v) => Math.round(v * 100) / 100;
+const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const line = (x1, y1, x2, y2, w, extra = '') => `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="currentColor" stroke-width="${r1(w)}"${extra}/>`;
 /** Dashes for a line of this length, fitted so that it begins and ends with a whole one. */
@@ -2264,20 +2266,57 @@ export class SystemDrawer {
     return { h: top + 15, side: 8, svg: `${parts.join('')}<rect x="-7" y="${r1(-top - 6)}" width="${r1(w + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>` };
   }
 
+  /**
+   * A flat, sharp or natural in a text, its ink from `x` on: half way up the
+   * capitals beside it, but no lower than their descenders reach.
+   */
+  sign(name, x, y, size, letters = size) {
+    const k = Math.round(signScale(size) * 1000) / 1000;
+    const b = box(name);
+    const rise = Math.max((CAPITAL * letters + (b.y0 + b.y1) * k) / 2, b.y1 * k - DESCENT);
+    return { svg: this.glyph(name, x - b.x0 * k, y - rise, k), top: rise - b.y0 * k };
+  }
+
+  /** Letters from `x` on, with the signs among them. With `end` their right edges keep their places in any face. */
+  letters(text, x, y, size, { attrs = '', end = false, ...style } = {}) {
+    let at = x;
+    return text.split(SIGNED).filter(Boolean).map((part) => {
+      const from = at;
+      at += textWidth(part, size, style);
+      if (SIGNS[part]) return this.sign(SIGNS[part], from + LETTER_GAP * size, y, size).svg;
+      return `<text${attrs} x="${r1(end ? at : from)}" y="${r1(y)}" font-size="${r1(size)}"${end ? ' text-anchor="end"' : ''}${style.italic ? ' font-style="italic"' : ''}${style.bold ? ' font-weight="bold"' : ''} xml:space="preserve">${esc(part)}</text>`;
+    }).join('');
+  }
+
   textLine(runs) {
     let x = 0;
     const parts = [];
     let top = 0;
     let enclosure = false;
-    for (const r of runs) {
-      const size = Math.max(22, Math.min(52, (r.size || 1.75) * SP));
+    const nameOf = (r) => TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
+    const isSign = (r) => Boolean(r && r.glyph) && Object.values(SIGNS).includes(nameOf(r));
+    const sizeOf = (r, most = 52) => Math.max(22, Math.min(most, (r.size || 1.75) * SP));
+    // A sign with a blank of its own before it stands at its letter all the same.
+    const inked = runs.filter((r, i) => r.glyph || r.text.trim() || !isSign(runs[i + 1]));
+    const words = inked.find((r) => !r.glyph && r.text.trim());
+    for (const r of inked) {
+      const size = sizeOf(r);
+      if (isSign(r)) {
+        const own = sizeOf(r, 4 * SP);
+        const from = x && x + LETTER_GAP * own;
+        const sign = this.sign(nameOf(r), from, 0, own, words && sizeOf(words));
+        parts.push(sign.svg);
+        x = from + width(nameOf(r)) * signScale(own);
+        top = Math.max(top, sign.top);
+        continue; // eslint-disable-line no-continue
+      }
       top = Math.max(top, size * 0.72);
       if (r.glyph) {
-        const name = TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
+        const name = nameOf(r);
         if (GLYPHS[name]) {
           const k = size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
-          const y = /^(accidental|flat|sharp|natural|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
+          const y = /^(accidental|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
           parts.push(this.glyph(name, x - b.x0 * k, y, k));
           x += (b.x1 - b.x0) * k + 4;
           top = Math.max(top, -(b.y0 * k + y));
@@ -2286,7 +2325,7 @@ export class SystemDrawer {
       }
       const text = r.text.replace(/\s+/g, ' ');
       if (r.enclosure) enclosure = true;
-      parts.push(`<text x="${r1(x)}" y="0" font-size="${r1(size)}"${r.italic ? ' font-style="italic"' : ''}${r.bold ? ' font-weight="bold"' : ''} xml:space="preserve">${esc(text)}</text>`);
+      parts.push(this.letters(text, x, 0, size, { italic: r.italic, bold: r.bold }));
       x += textWidth(text, size, r);
     }
     return { w: x, ...this.boxed(parts, x, top, enclosure) };
@@ -2738,11 +2777,11 @@ export class SystemDrawer {
     const label = (text, y) => {
       if (!text) return;
       const rows = text.split('\n');
-      rows.forEach((row, i) => out.push(`<text class="instrument-name" x="${r1(right)}" y="${r1(y + 10 + (i - (rows.length - 1) / 2) * 34)}" font-size="32" text-anchor="end">${esc(row)}</text>`));
+      rows.forEach((row, i) => out.push(this.letters(row, right - textWidth(row, LABEL_SIZE), y + LABEL_DROP + (i - (rows.length - 1) / 2) * LABEL_SIZE, LABEL_SIZE, { attrs: ' class="instrument-name"', end: true })));
     };
-    for (const s of staves) label(this.isFirst ? s.staff.name : s.staff.abbreviation, s.y + 40 * s.k);
+    for (const s of staves) label(this.score.nameOf(s.staff, this.isFirst), s.y + 40 * s.k);
     for (const span of groupSpans(this.model.groups, staves.map((s) => s.staff))) {
-      if (span.g.type !== 'none' || span.g.instrument) label(this.isFirst ? span.g.name : span.g.abbreviation, (ends(span)[0] + ends(span)[1]) / 2);
+      if (span.g.type !== 'none' || span.g.instrument) label(this.score.nameOf(span.g, this.isFirst), (ends(span)[0] + ends(span)[1]) / 2);
     }
     return out.join('');
   }
