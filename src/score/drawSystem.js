@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, DOT_PITCH, dotsWidth, dotsEnd,
 } from './spacing.js';
 import { clefParts } from './model.js';
 import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
@@ -458,7 +458,7 @@ export class SystemDrawer {
     if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, THIN));
     const bx = box(g);
     s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
-    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * 11, y + (g === 'rest-whole' ? 10 : -10)));
+    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * DOT_PITCH, y + (g === 'rest-whole' ? 10 : -10)));
     e.top = y + bx.y0;
     e.bottom = y + bx.y1;
   }
@@ -535,7 +535,7 @@ export class SystemDrawer {
     if (e.dots) {
       e.dotYs.forEach((y) => {
         for (let i = 0; i < e.dots; i += 1) {
-          const dot = this.glyph('dot', x + e.dotX + i * 11 * sc, y, sc, ' class="augmentation-dot"');
+          const dot = this.glyph('dot', x + e.dotX + i * DOT_PITCH * sc, y, sc, ' class="augmentation-dot"');
           if (e.crossStaff) this.onStaff(e.notes[0].staff.index, dot, x, x, y, y); else parts.push(dot);
         }
       });
@@ -1133,7 +1133,7 @@ export class SystemDrawer {
       let x = middle + (beside ? 17 : 7);
       if (stem !== null && stem > x - 8) x = stem + 16;
       if (stem !== null && e.value.flags && !e.beam) x = Math.max(x, stem + 26 * e.scale);
-      if (inner) x = Math.max(...near.map((h) => e.x + h.dx + h.w + 16), e.dots ? e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 24 : 0);
+      if (inner) x = Math.max(...near.map((h) => e.x + h.dx + h.w + 16), e.dots ? e.x + e.dotX + (e.dots - 1) * DOT_PITCH * e.scale + 24 : 0);
       return x;
     }
     let x = inner ? Math.min(...near.map((h) => e.x + h.dx - 14)) : middle - (beside ? 17 : 6);
@@ -1436,7 +1436,7 @@ export class SystemDrawer {
   /** Does a slur whose end has moved meet the dots of its first note, or the accidentals of its last? */
   meetsOwn(shape, e, isStart, off) {
     const ink = isStart
-      ? (e.dots ? e.dotYs.map((y) => [e.x + e.dotX, e.x + e.dotX + (e.dots - 1) * 11 * e.scale + 8, y - 4, y + 4]) : [])
+      ? (e.dots ? e.dotYs.map((y) => [e.x + e.dotX, e.x + e.dotX + dotsWidth(e), y - 4, y + 4]) : [])
       : e.heads.filter((h) => h.accidental).flatMap((h) => signInk(h.accidental.glyph, e.x + h.accidental.dx, h.y, e.scale));
     return this.slurPoints(...shape).some(([x, y]) => ink.some(([x0, x1, y0, y1]) => x > x0 - 5 && x < x1 + 5 && y - off > y0 - 5 && y - off < y1 + 5));
   }
@@ -1883,7 +1883,7 @@ export class SystemDrawer {
     const x = g ? g.absX : e.x;
     const y = yOf(n.pos);
     const level = heads.filter((h) => h.note.staff === n.staff && Math.abs(h.y - y) < SP);
-    if (right) return x + Math.max(...level.map((h) => h.dx + h.w), !g && e.dots ? e.dotX + e.dots * 11 : 0);
+    if (right) return x + Math.max(...level.map((h) => h.dx + h.w), !g && e.dots ? dotsEnd(e) : 0);
     const signs = heads.filter((h) => h.accidental && h.note.staff === n.staff && Math.abs(h.y - y) < 1.6 * SP);
     return x + Math.min(...level.map((h) => h.dx), ...signs.map((h) => h.accidental.dx - (h.accidental.parens ? 7 : 0)));
   }

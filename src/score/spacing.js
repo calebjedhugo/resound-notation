@@ -53,6 +53,9 @@ const MARK = 8; // barline to a ledger line, dynamic or fermata
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
 export const REPEAT_START = 30; // an opening repeat's lines and dots
+const DOT_GAP = 7; // a head, or a flag, to its dot
+const DOT_W = 8;
+export const DOT_PITCH = 19; // from one dot of a note to the next
 const PARENS = 0.85; // round a notehead: 1.7 spaces tall
 const headGlyph = (shape) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
@@ -163,6 +166,39 @@ function placeParens(entry, ink, scale) {
   return pairs;
 }
 
+/**
+ * The places of a chord's dots, one for each space. A head on a line has its
+ * dot above, or below in the lower of two voices where its stem goes down.
+ */
+function dotPlaces(entry) {
+  const below = entry.stemDown && entry.forced === 'down' && !entry.alone;
+  const places = [];
+  for (const { note: { staff, pos } } of [...entry.heads].sort((a, b) => b.note.pos - a.note.pos)) {
+    const taken = (p) => places.some((d) => d.staff === staff && d.pos === p);
+    const own = pos % 2 === 0 ? pos + (below ? -1 : 1) : pos;
+    if (!taken(own)) places.push({ staff, pos: own });
+    else if (!taken(own - 2)) places.push({ staff, pos: own - 2 });
+  }
+  return places;
+}
+
+/** Does a head of one entry stand level with a dot of the other? */
+const levelWithDot = (head, entry) => entry.dotPlaces.some((d) => d.staff === head.note.staff && Math.abs(d.pos - head.note.pos) <= 1);
+
+/** From the left edge of a note's first dot to the right edge of its last. */
+export const dotsWidth = (e) => (DOT_W + (e.dots - 1) * DOT_PITCH) * e.scale;
+
+/** Where the ink after a note's dots may start. */
+export const dotsEnd = (e) => e.dotX + dotsWidth(e) + 3;
+
+/** The dots stand in one column, right of their own heads and flag and of any other voice's head on their way. */
+function dotColumn(e, sounding) {
+  let edge = Math.max(...e.heads.map((h) => h.dx + h.w), hasFlag(e) && !e.stemDown ? (HEAD_W + FLAG_W) * e.scale : 0);
+  const others = sounding.filter((o) => o !== e).flatMap((o) => o.heads.filter((h) => !h.invisible && levelWithDot(h, e)).map((h) => ({ x: o.dx - e.dx + h.dx, w: h.w })));
+  for (const { x, w } of others.sort((a, b) => a.x - b.x)) if (x < edge + DOT_GAP + dotsWidth(e)) edge = Math.max(edge, x + w);
+  return edge + DOT_GAP;
+}
+
 /** The ink of an entry's heads, with their accidentals, dots, ledger lines and flag. */
 function headInk(entry, scale, flagged, dx = 0) {
   const ink = [];
@@ -180,7 +216,7 @@ function headInk(entry, scale, flagged, dx = 0) {
     }
   }
   const x = dx + entry.dotX;
-  if (entry.dots) entry.dotYs.forEach((y) => ink.push({ staff: entry.heads[0].note.staff, x0: x, x1: x + 8 * scale + (entry.dots - 1) * 11 * scale, y0: y - 4, y1: y + 4 }));
+  if (entry.dots) entry.dotYs.forEach((y) => ink.push({ staff: entry.heads[0].note.staff, x0: x, x1: x + dotsWidth(entry), y0: y - 4, y1: y + 4 }));
   return ink;
 }
 
@@ -226,9 +262,12 @@ function layoutStack(entries) {
     e.scale = e.cue ? 0.75 : 1;
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
     e.dx = 0;
+    e.dotPlaces = e.dots ? dotPlaces(e) : [];
   });
   // Two voices on one beat: share a unison head, else step the stem-down one aside.
   sounding.sort((a, b) => Number(a.stemDown) - Number(b.stemDown));
+  // But a dotted head goes right of an undotted one that would part it from its dot.
+  if (sounding.length === 2 && sounding[0].dots && !sounding[1].dots && sounding[1].heads.some((h) => levelWithDot(h, sounding[0]))) sounding.reverse();
   for (let i = 1; i < sounding.length; i += 1) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
@@ -282,17 +321,10 @@ function layoutStack(entries) {
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
-    const flag = e.value.flags && !e.beam && !e.stemDown && e.value.stem && e.el.stem !== 'none';
-    e.dotX = Math.max(right - e.dx, flag ? (HEAD_W + FLAG_W) * e.scale : 0) + 7;
-    const taken = new Set();
-    e.dotYs = [...e.heads].sort((a, b) => b.note.pos - a.note.pos).map((h) => {
-      let p = h.note.pos % 2 === 0 ? h.note.pos + (e.forced === 'down' && !e.alone ? -1 : 1) : h.note.pos;
-      if (taken.has(p)) p -= 2;
-      taken.add(p);
-      return yOf(p);
-    });
+    e.dotX = dotColumn(e, sounding);
+    e.dotYs = e.dotPlaces.map((d) => yOf(d.pos));
   }
-  right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + e.dotX + e.dots * 11));
+  right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + dotsEnd(e)));
   right = Math.max(right, ...sounding.filter((e) => [].concat(e.el.trillLine).includes('start')).map((e) => e.dx + TRILL_W));
   if (sounding.some((e) => e.heads.some((h) => h.note.src.headParens))) {
     const ink = sounding.flatMap((e) => headInk(e, e.scale, hasFlag(e), e.dx));
@@ -331,7 +363,7 @@ function layoutStack(entries) {
     if (e.rest && !e.hidden && !e.fullMeasure) {
       e.dx = 0;
       const g = restGlyph(e.value);
-      right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? 7 + e.dots * 11 : 0));
+      right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0));
     }
   }
   let textL = 0;
@@ -367,7 +399,7 @@ function tieNeeds(entries, list, index) {
     const next = list.find((s) => (rings ? s.key > key : s.key >= end) && s.key < Infinity);
     const heads = Math.max(...e.heads.map((h) => h.dx + h.w));
     const flag = hasFlag(e) && !e.stemDown ? HEAD_W + 22 * e.scale : 0;
-    const dots = e.dots ? e.dotX + e.dots * 11 : 0;
+    const dots = e.dots ? dotsEnd(e) : 0;
     const from = e.dx + (beside ? Math.max(heads, flag, dots) + TIE_ROOM_BESIDE : heads + TIE_ROOM);
     const room = next ? (from - (beside ? next.left : next.headLeft)) * size + 5 : from * size + TAIL;
     needs.push([index.get(key), index.get(next ? next.key : Infinity), room, 0]);
