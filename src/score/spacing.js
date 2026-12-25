@@ -352,6 +352,8 @@ function layoutStack(entries) {
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
     // What the stem and the marks line up with: an ordinary head, or a round one.
     e.headW = Math.max(HEAD_W * e.scale, ...e.heads.filter((h) => h.round).map((h) => h.w));
+    // Marks and slurs stand over the middle of the real head, however wide, of a note without a stem.
+    e.axis = Math.max(e.headW, ...(e.value.stem ? [] : e.heads.map((h) => h.w))) / 2;
     e.dx = 0;
     e.dotPlaces = e.dots ? dotPlaces(e) : [];
   });
@@ -493,7 +495,7 @@ function wideMark(e) {
   const accent = e.articulations.includes('accent');
   if (!accent && !e.articulations.some((a) => a === 'tenuto' || a === 'portato')) return null;
   const half = width(accent ? 'accentAbove' : 'tenutoAbove') / 2;
-  const cx = e.dx + e.headW / 2;
+  const cx = e.dx + e.axis;
   return { voice: e.voice, x0: cx - half, x1: cx + half, level: accent ? 'accent' : e.heads.map((h) => h.note.pos).join() };
 }
 

@@ -68,8 +68,15 @@ const MARKS = {
 const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
 const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
 const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
+const MARK_GAP = 0.4 * SP; // from a note or the staff to a stack with an accent
 /** What such a stack needs outside the staff, with the air on both sides of it. */
-const stackRoom = (list) => 0.4 * SP + list.reduce((h, a) => h + box(`${a}Above`).y1 - box(`${a}Above`).y0 + 0.15 * SP, 0) + 0.15 * SP;
+const stackRoom = (list) => MARK_GAP + list.reduce((h, a) => h + box(`${a}Above`).y1 - box(`${a}Above`).y0 + 0.15 * SP, 0) + 0.15 * SP;
+/** The same to a dot or tenuto alone outside the staff: at the head, at a head that touches the staff's edge, and at a stem or beam. */
+const LONE_GAP = {
+  staccato: { head: 0.6 * SP, edge: 0.6 * SP, stem: 0.75 * SP, beam: 0.6 * SP },
+  tenuto: { head: 0.45 * SP, edge: 0.55 * SP, stem: 0.75 * SP, beam: 0.65 * SP },
+};
+const LONE_TIED = 0.2 * SP; // more, where a tie begins under a tenuto
 const LATE = 1e-3; // tuplets leave tiny gaps between voices
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
@@ -77,6 +84,7 @@ const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands un
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
 const STACK_SLOPE = 0.7; // the steepest way out from under them
 const STACK_LEFT = 1.5 * SP; // what must be left of a slur that makes way for such marks
+const OVER_MARK = 0.35 * SP; // from a dot or tenuto on a beam to the tip of a slur
 const SLUR_THICK = 6.65; // between the control points of a slur's two edges
 const GRACE_SLUR = 4.8; // the same for the small slur of a grace note
 const TIE_THICK = 5; // and for a tie
@@ -300,7 +308,7 @@ export class SystemDrawer {
 
   draw(systemWidth) {
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], floating: [], ledgers: [],
+      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], floating: [], ledgers: [], ties: [],
     }));
     this.hideSilent();
     this.layoutX(systemWidth);
@@ -1399,8 +1407,9 @@ export class SystemDrawer {
       for (let i = 0; i < 8; i += 1) {
         const [[x0, y0], [x1, y1]] = [at(i / 8), at((i + 1) / 8)];
         const top = ya + d * Math.max(y0, y1);
-        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice });
+        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, tie: true });
       }
+      target.ties.push(Array.from({ length: 41 }, (_, i) => at(i / 40)).map(([x, y]) => [x, ya + d * y]));
     }
   }
 
@@ -1586,6 +1595,7 @@ export class SystemDrawer {
    * Dots and lines alone may sit in a space of the staff; a stack with an
    * accent or a harmonic's diamond stands wholly outside it. The diamond goes
    * over dots and lines, under an accent, and a slur meets it at its side.
+   * It steps over a tie only as far as that would cross it.
    * A slur that ends on the note stays there, under a stack with an accent. With
    * two spaces free in the staff the stack is drawn after it (`afterSlurs`); with
    * less it keeps its place, and drawSlurs moves the slur's end clear of `e.stack`.
@@ -1595,7 +1605,7 @@ export class SystemDrawer {
     for (const e of this.staffEntries(s)) {
       const list = stackOf(e);
       const { harmonic } = e;
-      if (!afterSlurs) { e.stack = null; e.accented = null; }
+      if (!afterSlurs) { e.stack = null; e.accented = null; e.diamond = null; }
       if (harmonic) list.push('harmonic');
       if (!list.length || e.rest) continue; // eslint-disable-line no-continue
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
@@ -1614,7 +1624,7 @@ export class SystemDrawer {
       const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
       const split = near.length && near.length < e.heads.length;
-      const cx = harmonic ? harmonic.cx : e.x + e.headW / 2;
+      const cx = harmonic ? harmonic.cx : e.x + e.axis;
       const dir = above ? -1 : 1;
       const mx = stemSide && !lifted && !harmonic ? e.stemX : cx;
       let y = above ? e.top : e.bottom;
@@ -1628,24 +1638,20 @@ export class SystemDrawer {
         if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
         else y = above ? Math.min(from, t.sky.reach(...ink)) : Math.max(from, t.sky.reach(...ink));
       }
-      let gap = strong || dotted ? 0.4 * SP : 5;
-      e.diamond = null;
-      if (slurs.length && !afterSlurs) e.stack = { above, edge: above ? e.top : e.bottom, marks: [] };
-      list.forEach((a, i) => {
+      const tied = above ? e.tieAbove : e.tieBelow;
+      let gap = strong || dotted ? MARK_GAP : SP / 4;
+      const marks = list.map((a, i) => {
         if (a === 'harmonic') {
           const b = box(HARMONIC);
           const w = (b.x1 - b.x0) / 2;
-          const mid = y + dir * (0.4 * SP + b.y1);
-          t.late.push(this.glyph(HARMONIC, mx - w, mid, 1, ' class="harmonic"'));
+          const mid = y + dir * (MARK_GAP + b.y1);
           y = mid + dir * b.y1;
+          gap = MARK_GAP;
           // A little narrower than it is: ties and slurs start right beside it.
-          t.sky.add(mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1, { markOf: e });
-          if (i === list.length - 1) e.diamond = { above, y: mid, x: mx, w };
-          gap = 0.4 * SP;
-          return;
+          return { name: a, glyph: HARMONIC, x: mx - w, y: mid, ink: [mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1] };
         }
-        const name = `${a}${above ? 'Above' : 'Below'}`;
-        const b = box(name);
+        const glyph = `${a}${above ? 'Above' : 'Below'}`;
+        const b = box(glyph);
         const h = b.y1 - b.y0;
         let at = y + dir * gap;
         let x = mx - (b.x0 + b.x1) / 2;
@@ -1655,22 +1661,34 @@ export class SystemDrawer {
         // a line of the staff or a ledger line: from C4 up in the space over the lowest line.
         else if (!strong) {
           const inside = at > -4 && at < 84;
-          const tied = !inside && (above ? e.tieAbove : e.tieBelow) ? 6 : 0; // over the end of a tie
           if (inside || (above ? at >= 84 : at <= -4)) {
             let c = at + dir * (h / 2);
             c = dir < 0 ? Math.floor((c - 10) / SP) * SP + 10 : Math.ceil((c - 10) / SP) * SP + 10;
-            at = dir * Math.max(dir * (c - dir * (h / 2)), tied ? dir * at + tied : -Infinity);
-          } else at += dir * tied;
+            at = dir * Math.max(dir * (c - dir * (h / 2)), tied && !inside ? dir * at + 6 : -Infinity); // over the end of a tie
+          } else if (!i) {
+            const gaps = LONE_GAP[a];
+            const atEdge = Math.abs(y - (above ? 0 : 80)) < 1;
+            at = y + dir * (stemSide ? (e.beam ? gaps.beam : gaps.stem) : tied && a === 'tenuto' ? gaps.head + LONE_TIED : atEdge ? gaps.edge : gaps.head);
+          }
         }
-        t.late.push(this.glyph(name, x, at, 1, ' class="articulation"'));
         y = at + dir * h;
-        const ink = [mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y)];
-        t.sky.add(...ink, { markOf: e });
-        if (e.stack) e.stack.marks.push({ name: a, ink });
         if (strong) gap = 0.15 * SP;
+        return { name: a, glyph, x, y: at, ink: [mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y)] };
       });
+      const ties = strong || !(y > -4 && y < 84) ? t.ties.filter((k) => k[0][0] < mx + SP && k[k.length - 1][0] > mx - SP) : [];
+      const out = dir * this.wayOut(ties, { above, marks });
+      for (const m of marks) {
+        m.y += out;
+        m.ink[2] += out;
+        m.ink[3] += out;
+        t.late.push(this.glyph(m.glyph, m.x, m.y, 1, ` class="${m.name === 'harmonic' ? 'harmonic' : 'articulation'}"`));
+        t.sky.add(...m.ink, { markOf: e });
+      }
       if (afterSlurs) continue; // eslint-disable-line no-continue
-      if (above) e.top = Math.min(e.top, y); else e.bottom = Math.max(e.bottom, y);
+      const last = marks[marks.length - 1];
+      if (last.name === 'harmonic') e.diamond = { above, y: last.y, x: mx, w: mx - last.x };
+      if (slurs.length) e.stack = { above, edge: above ? e.top : e.bottom, marks };
+      if (above) e.top = Math.min(e.top, y + out); else e.bottom = Math.max(e.bottom, y + out);
     }
   }
 
@@ -1737,13 +1755,14 @@ export class SystemDrawer {
       const beam = e.beam ? e.beam.entries.filter((o) => o.stemTip !== undefined && !o.hidden) : [];
       const over = beam.length > 1 ? e !== beam[isStart ? beam.length - 1 : 0] : isStart && e.value.flags;
       // Over a beam or a flag; else beside the stem, on the side the slur goes.
-      if (over || (e.beam && e.beam.cross)) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + d * (e.beam && e.beam.cross ? 7 : SLUR_GAP) };
+      if (e.beam && e.beam.cross) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + d * 7 };
       const head = up ? e.top : e.bottom;
+      if (over) return { x: e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * e.stemTip + SLUR_GAP, d * head + OVER_MARK) };
       const y = d * Math.max(d * head + SLUR_GAP, Math.min(d * head + 41, d * e.stemTip - 18));
       const strokes = e.tremoloInk ? e.tremoloInk[1] - e.stemX + 4 : 0;
       return { x: e.stemX + (isStart ? Math.max(12, strokes) : -Math.max(up ? 9 : 13, strokes)), y, beside: true };
     }
-    return { x: e.x + e.headW / 2, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
+    return { x: e.x + e.axis, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
   }
 
   /** The stack with an accent under which a slur ends on this note. */
@@ -1792,7 +1811,7 @@ export class SystemDrawer {
         // Down to a note far outside the first one it would run steeply along the accent.
         if (stacks[0] && d * (other[1] - one[1]) > STACK_SLOPE * (other[0] - one[0])) break;
         const { shape, ink } = bend(one, other, stacks.filter(Boolean));
-        const hit = stacks.map((stack, i) => Boolean(stack) && this.meets(shape, stack, off(ends[i])));
+        const hit = stacks.map((stack, i) => Boolean(stack) && this.meets(this.slurPoints(...shape), stack, off(ends[i])));
         if (!hit.includes(true)) {
           if (this.slurClean(shape, ink, one, other, this.plainBow(from, to)) && !meetsHead(shape) && !stacks.some((stack, i) => shift[i] && this.meetsOwn(shape, ends[i].e, !i, off(ends[i])))) return shape;
           break;
@@ -1822,16 +1841,21 @@ export class SystemDrawer {
     return this.slurPoints(...shape).some(([x, y]) => ink.some(([x0, x1, y0, y1]) => x > x0 - 5 && x < x1 + 5 && y - off > y0 - 5 && y - off < y1 + 5));
   }
 
-  /** Does the slur meet these marks? Under an accent's closed end there is room. */
-  meets(shape, stack, off) {
-    const d = stack.above ? -1 : 1;
-    const points = this.slurPoints(...shape);
-    return stack.marks.some(({ name, ink: [x0, x1, y0, y1] }) => points.some(([x, y]) => {
+  /** Does a curve meet these marks, moved out by `out`? Under an accent's closed end there is room. */
+  meets(points, { above, marks }, off = 0, out = 0) {
+    const d = above ? -1 : 1;
+    return marks.some(({ name, ink: [x0, x1, y0, y1] }) => points.some(([x, y]) => {
       if (x < x0 - STACK_CLEAR || x > x1 + STACK_CLEAR) return false;
       const slant = name === 'accent' ? Math.max(0, Math.min(1, (x - x0) / (x1 - x0))) * 0.4 * (y1 - y0) : 0;
-      const [near, far] = stack.above ? [y1 - slant, y0] : [y0 + slant, y1];
-      return d * (y - off - near) > -STACK_CLEAR && d * (y - off - far) < STACK_CLEAR;
+      const [near, far] = above ? [y1 - slant, y0] : [y0 + slant, y1];
+      return d * (y - off - near) > out - STACK_CLEAR && d * (y - off - far) < out + STACK_CLEAR;
     }));
+  }
+
+  /** How far these marks move out to clear the ties there. Far only over the tie of another voice. */
+  wayOut(ties, stack) {
+    for (let out = 0; out < 5 * SP; out += 1) if (!this.meets(ties.flat(), stack, 0, out)) return out;
+    return 0;
   }
 
   /** The tip of a slur never lies on a staff line. */
@@ -1842,7 +1866,7 @@ export class SystemDrawer {
 
   /** Ends of a slur from a grace note to the note it leads to: from head to head, or from the stem tip above. */
   graceAnchors(A, Z, { e: from, g }, { e }, up) {
-    const mid = e.x + e.headW / 2;
+    const mid = e.x + e.axis;
     if (up) {
       Object.assign(Z, { x: mid, y: this.offLine(this.noteEdge(e, up) - SLUR_GAP, up), beside: false, stack: this.stackAt(e, up) });
       if (g.tip === undefined || g.stemDown) return;
@@ -2209,7 +2233,7 @@ export class SystemDrawer {
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
     const held = new Set();
     for (const e of all) {
-      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : e.headW / 2);
+      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : e.axis);
       const below = e.forced === 'down' && !e.alone;
       const put = (name, above = !below) => this.putOrnament(s, name, cx, above);
       for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
@@ -2225,7 +2249,7 @@ export class SystemDrawer {
     // Trills go over fermatas. The sign and its line stand level, clear of all that is under either.
     const lines = this.spanners.trills.get(s.staff) || [];
     for (const e of entries) if (e.ornaments.includes('trill')) {
-      const cx = e.harmonic ? e.harmonic.cx : e.x + e.headW / 2;
+      const cx = e.harmonic ? e.harmonic.cx : e.x + e.axis;
       const x0 = cx + (box(TRILL).x1 - box(TRILL).x0) / 2 + 4;
       const line_ = lines.find((t) => t.from === e);
       const x1 = line_ ? this.trillLine(all, line_, x0) : null;

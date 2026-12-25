@@ -102,7 +102,7 @@ export class Skyline {
     return [lo, hi];
   }
 
-  /** `tag` says what some ink is: { voice } for a slur or tie, { markOf: entry } for an articulation, { accidentalOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
+  /** `tag` says what some ink is: { voice } for a slur or tie, { tie: true } for the latter, { markOf: entry } for an articulation, { accidentalOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
     this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
@@ -126,9 +126,9 @@ export class Skyline {
     return v;
   }
 
-  /** What stands over or under x0..x1, seen by note `e`: not what is beside it, see `reach`. */
+  /** What stands over or under x0..x1, seen by note `e`: no ties, nor what is beside the note, see `reach`. */
   over(x0, x1, e) {
-    return this.boxes.filter((b) => b.x0 < x1 && b.x1 > x0 && b.accidentalOf !== e && !(b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6));
+    return this.boxes.filter((b) => b.x0 < x1 && b.x1 > x0 && b.accidentalOf !== e && !b.tie && !(b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6));
   }
 
   /**

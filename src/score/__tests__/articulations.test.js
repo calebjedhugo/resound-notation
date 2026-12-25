@@ -188,7 +188,7 @@ describe('accents, slurs and ties', () => {
     for (const pitch of ['F4', 'B4', 'E5', 'F5', 'A5']) {
       const { marks, ties } = draw(song(voice([q(pitch, { articulation: 'accent', tie: 'start' }), q(pitch, { tie: 'stop' }), q('B4'), q('B4')])), width);
       expect(ties).toHaveLength(1);
-      expect(crosses(ties[0], marks[0])).toBe(false);
+      expect(cuts(ties[0], marks[0])).toBe(false);
     }
   });
 });
