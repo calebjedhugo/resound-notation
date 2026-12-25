@@ -1848,6 +1848,57 @@ export class SystemDrawer {
     return ink;
   }
 
+  /**
+   * A slur that runs into heads of another voice takes the most similar bow that
+   * clears them, up to `top` high, and their stems too if it can. If there is none
+   * it stays as it is: its own voice comes first.
+   */
+  passBy(q, s, shape, from, to, top) {
+    const [a, z, up, h1, h2] = shape;
+    const d = up ? -1 : 1;
+    const voices = [q.from.e.voice, q.to.e.voice];
+    const others = this.staffEntries(s).filter((e) => e.heads && !voices.includes(e.voice) && e.x < z[0] && e.x + 2 * e.headW > a[0]);
+    const onBeat = (e) => [q.from, q.to].some((o) => Math.abs(o.e.at - e.at) < EPS);
+    const heads = others.flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).map((h) => [e.x + h.dx, e.x + h.dx + h.w, h.y - 9, h.y + 9, onBeat(e)]));
+    const stems = others.filter((e) => e.stemTip !== undefined && !e.crossStaff).map((e) => [e.stemX, e.stemX, Math.min(e.top, e.stemTip), Math.max(e.bottom, e.stemTip)]);
+    const meets = (points, boxes) => points.some(([x, y]) => boxes.some(([x0, x1, y0, y1]) => x > x0 - 3 && x < x1 + 3 && y > y0 - 3 && y < y1 + 3));
+    const hit = top ? heads.filter((h) => meets(this.slurPoints(...shape), [h])) : [];
+    if (!hit.length) return shape;
+    // A note wholly beyond the line between the ends stays outside the slur.
+    const chord = (x) => a[1] + (z[1] - a[1]) * ((x - a[0]) / Math.max(1, z[0] - a[0]));
+    for (const h of heads) {
+      const level = chord((h[0] + h[1]) / 2);
+      if (up && h[3] < level) h[2] = -Infinity;
+      if (!up && h[2] > level) h[3] = Infinity;
+    }
+    const ink = this.slurInk(q, s, up, a, z, false, []);
+    const free = ([p, r, , ...h], boxes) => {
+      const points = this.slurPoints(p, r, up, ...h);
+      return !meets(points, boxes) && !points.some(([x, y]) => {
+        const near = Math.min(x - a[0], z[0] - x);
+        const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
+        return near >= 9 && Number.isFinite(edge) && d * (edge - y) > -Math.min(6, Math.max(4, near * 0.4));
+      });
+    };
+    const least = 0.6 * Math.min(h1, h2, this.plainBow(a, z));
+    const bows = (by) => {
+      const steps = Array.from({ length: Math.floor((top - least) / by) + 1 }, (_, i) => least + by * i);
+      return steps.flatMap((k1) => steps.filter((k2) => Math.min(k1, k2) >= 0.35 * Math.max(k1, k2)).map((k2) => [k1, k2]));
+    };
+    const cost = ([p, r, , k1, k2]) => Math.abs(k1 - h1) + Math.abs(k2 - h2) + 3 * d * (p[1] - a[1] + r[1] - z[1]);
+    const best = (list, boxes) => {
+      const sorted = list.sort((p, r) => cost(p) - cost(r));
+      return sorted.find((it) => free(it, [...boxes, ...stems])) || sorted.find((it) => free(it, boxes));
+    };
+    const bow = best(bows(4).map((h) => [a, z, up, ...h]), heads);
+    if (bow) return bow;
+    // The ends move only if no bow does it, no more than for any other voice, and
+    // never round a note on their own beat: the slur would seem to belong to that.
+    if (hit.every((h) => h[4])) return shape;
+    const moves = ([, y], home) => Array.from({ length: 5 }, (_, i) => 5 * i).filter((v) => !v || v + d * (y - home[1]) <= 2 * SP);
+    return best(bows(8).flatMap((h) => moves(a, from).flatMap((da) => moves(z, to).map((dz) => [[a[0], a[1] + d * da], [z[0], z[1] + d * dz], up, ...h]))), heads.filter((h) => !h[4])) || shape;
+  }
+
   /** Points of a slur's outer edge. */
   slurPoints(from, to, up, h1, h2) {
     const [x1, y1, x2, y2] = this.bow(from, to, up, h1, h2);
@@ -2002,7 +2053,8 @@ export class SystemDrawer {
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
         };
-        const shape = this.underStacks(q, { s, from, to, A, Z, off, bend, climbs: small }) || bend(from, to, []).shape;
+        const under = this.underStacks(q, { s, from, to, A, Z, off, bend, climbs: small });
+        const shape = under || this.passBy(q, s, bend(from, to, []).shape, from, to, cross ? 0 : top);
         const svg = this.slurPath(...shape, q.dashed, grace ? GRACE_SLUR : SLUR_THICK);
         if (wait) { this.overlay.push(svg); return; }
         s.late.push(svg);

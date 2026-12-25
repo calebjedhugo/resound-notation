@@ -102,6 +102,25 @@ describe('slur shape', () => {
     expect(slur.bow).toBeLessThan(20);
   });
 
+  test.each([375, 1000])('it flattens under a note of the other voice that hangs low over it (%i px)', (width) => {
+    const song = one([{ length: '1/4', hidden: true }, q('A5', { stem: 'up' }), { length: '1/2', hidden: true }], { id: 'a', staff: 's' });
+    const down = (pitch, extra) => q(pitch, { stem: 'down', ...extra });
+    song.voices.push({ id: 'b', staff: 's', clef: 'treble', keySignature: 'C', notes: [down('A4', start('above')), down('D4'), down('B4'), down('D5', stop)] });
+    const { heads, slurs: [slur] } = draw(song, width);
+    const own = heads.filter((h) => h.y > 0);
+    expect(meets(slur, heads)).toBe(false);
+    expect(Math.abs(slur.ya - own[0].y)).toBeLessThan(24);
+    expect(Math.abs(slur.yz - own[3].y)).toBeLessThan(24);
+  });
+
+  test.each([190, 200, 215])('on a crowded line it rises to its last note before it meets the chord of the other voice (%i px)', (width) => {
+    const nine = { tuplet: [9, 8], length: '1/1', notes: ['C6', 'F5', 'A5', 'B5', 'E6', 'D6', 'C6', 'F5', 'A5'].map((pitch, i) => ({ pitch, length: '1/8', stem: 'up', ...(i === 0 ? start('below') : i === 5 ? stop : {}) })) };
+    const song = one([nine], { id: 'a', staff: 's' });
+    song.voices.push({ id: 'b', staff: 's', clef: 'treble', keySignature: 'C', notes: [{ length: '1/2', hidden: true }, { ...q('D5', { stem: 'down' }), chord: ['B4'] }, { ...q('D5', { stem: 'down' }), chord: ['B4'] }] });
+    const { heads, slurs: [slur] } = draw(song, width);
+    expect(meets(slur, heads)).toBe(false);
+  });
+
   test.each([375, 1000])('no slur meets a head or a stem between its ends (%i px)', (width) => {
     const tunes = [['C4', 'C6', 'D4', 'C4'], ['A5', 'C4', 'G5', 'A5'], ['E4', 'E4', 'G5', 'E4'], ['F5', 'E5', 'D4', 'F5']];
     for (const side of ['above', 'below']) {
