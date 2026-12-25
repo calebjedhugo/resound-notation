@@ -18,6 +18,7 @@ const draw = (song, width = 700, options = {}) => {
   const num = (el, a) => Number(el.getAttribute(a));
   return [...div.querySelectorAll('.system')].map((sys) => ({
     heads: [...sys.querySelectorAll('.note-head')].map((h) => ({ x: num(h, 'x') + 12, y: num(h, 'y') })).sort((a, b) => a.x - b.x || a.y - b.y),
+    stems: [...sys.querySelectorAll('.note-stem')].map((l) => ({ x: num(l, 'x1'), y0: Math.min(num(l, 'y1'), num(l, 'y2')), y1: Math.max(num(l, 'y1'), num(l, 'y2')) })),
     slurs: [...sys.querySelectorAll('.slur')].map((p) => {
       const v = p.getAttribute('d').match(/-?[\d.]+/g).map(Number);
       const at = (t) => [0, 1].map((k) => (1 - t) ** 3 * v[k] + 3 * (1 - t) ** 2 * t * v[2 + k] + 3 * (1 - t) * t * t * v[4 + k] + t ** 3 * v[6 + k]);
@@ -65,5 +66,15 @@ describe('a slur beside the other voice', () => {
     expect(half.yz - own.y).toBeLessThan(26);
     expect(half.ya).toBeLessThan(92);
     expect(meets(half, heads.filter((h) => h !== own))).toBe(false);
+  });
+
+  test.each([375, 1000])('a slur over the lower note leaves the dotted chord at its left, so that it does not cross the stem (%i px)', (width) => {
+    const upper = [['F4', 'Bb4'].map((pitch) => up(pitch, '1/2', { dotted: 1 })), up('C5')];
+    const lower = (extra) => [down('E4', '1/4', extra), down('D4', '1/4', extra ? stop : {}), down('C4', '1/2')];
+    const [{ heads, stems, slurs: [slur] }] = draw(two(upper, lower(start('above'))), width);
+    expect(slur.points.some(([x, y], i, all) => i > 0 && stems.some((t) => t.x > all[i - 1][0] && t.x <= x && y > t.y0 && y < t.y1))).toBe(false);
+    expect(heads[0].y).toBeLessThan(80);
+    const [plain] = draw(two(upper, lower()), width);
+    expect(plain.heads[0].y).toBe(80); // without it the dots stand clear at the right
   });
 });

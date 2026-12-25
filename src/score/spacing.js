@@ -244,6 +244,9 @@ function dotPlaces(entry) {
 /** Does a head of one entry stand level with a dot of the other? */
 const levelWithDot = (head, entry) => entry.dotPlaces.some((d) => d.staff === head.note.staff && Math.abs(d.pos - head.note.pos) <= 1);
 
+/** Does a slur over the notes lead on from here? */
+const slurredOver = (e) => [].concat(e.el.slurs || []).some((q) => q.type === 'start' && q.side === 'above');
+
 /** From the left edge of a note's first dot to the right edge of its last. */
 export const dotsWidth = (e) => (DOT_W + (e.dots - 1) * DOT_PITCH) * e.scale;
 
@@ -357,8 +360,9 @@ function layoutStack(entries) {
   });
   // Two voices on one beat: share a unison head, else step the stem-down one aside.
   sounding.sort((a, b) => Number(a.stemDown) - Number(b.stemDown));
-  // But a dotted head goes right of an undotted one that would part it from its dot.
-  if (sounding.length === 2 && sounding[0].dots && !sounding[1].dots && sounding[1].heads.some((h) => levelWithDot(h, sounding[0]))) sounding.reverse();
+  // But a dotted head goes right of an undotted one that would part it from its dot,
+  // unless a slur over that one would have to cross its stem.
+  if (sounding.length === 2 && sounding[0].dots && !sounding[1].dots && !slurredOver(sounding[1]) && sounding[1].heads.some((h) => levelWithDot(h, sounding[0]))) sounding.reverse();
   for (let i = 1; i < sounding.length; i += 1) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
