@@ -68,6 +68,7 @@ const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands un
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
 const STACK_SLOPE = 0.7; // the steepest way out from under them
 const STACK_LEFT = 1.5 * SP; // what must be left of a slur that makes way for such marks
+const [NEST_NEAR, NEST_FAR] = [0.25 * SP, 0.6 * SP]; // from a tie to a slur that shares a note with it: there, and far from it
 const SLUR_THICK = 6.65; // between the control points of a slur's two edges
 const GRACE_SLUR = 4.8; // the same for the small slur of a grace note
 const TIE_THICK = 5; // and for a tie
@@ -1402,7 +1403,7 @@ export class SystemDrawer {
       for (let i = 0; i < 8; i += 1) {
         const [[x0, y0], [x1, y1]] = [at(i / 8), at((i + 1) / 8)];
         const top = ya + d * Math.max(y0, y1);
-        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, at: src.at });
+        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, at: src.at, tie: t, rim: [ya + d * y0, ya + d * y1] });
       }
     }
   }
@@ -1948,9 +1949,13 @@ export class SystemDrawer {
   /**
    * Ink an ordinary slur has to clear: that of its own voice, and with `others`
    * all else on the staff that does not lie wholly beyond the slur. Never the staff lines.
+   * `ties` in it are those that leave its first note or reach its last: it lies closer to them.
    */
   slurInk(q, s, up, [xa, ya], [xz, yz], others, stacks) {
     const ink = this.crossInk(q, s, 2);
+    const shares = ({ from, to, g }) => (from === q.from.e && !g === !q.from.g) || (to === q.to.e && !q.to.g);
+    // Between a tie and two marks, a tenuto under an accent say, there is no way for a slur.
+    const filled = stacks.some((k) => k.marks && k.marks.length > 1);
     const signs = []; // already there, by their real shape
     const graces = [];
     const own = (e) => stacks.find((k) => k === e.stack || k === e.diamond);
@@ -1977,7 +1982,11 @@ export class SystemDrawer {
       const chord = ya + (yz - ya) * (((b.x0 + b.x1) / 2 - xa) / Math.max(1, xz - xa));
       if (!this.ownInk(q, b.markOf || b) && !(others && (up ? b.y1 > chord : b.y0 < chord))) continue; // eslint-disable-line no-continue
       const give = meeting(b) ? (up ? SP / 2 : -SP / 2) : 0;
-      ink.add(b.x0, b.x1, b.y0 + give, b.y1 + give);
+      if (!b.tie || filled) { ink.add(b.x0, b.x1, b.y0 + give, b.y1 + give); continue; } // eslint-disable-line no-continue
+      if (shares(b.tie)) ink.ties = ink.ties || new Skyline(0, this.endX + 40, 2);
+      const n = Math.ceil((b.x1 - b.x0) / 4);
+      const [x, y] = [(i) => b.x0 + (b.x1 - b.x0) * (i / n), (i) => b.rim[0] + (b.rim[1] - b.rim[0]) * (i / n)];
+      for (let i = 0; i < n; i += 1) for (const sky of shares(b.tie) ? [ink, ink.ties] : [ink]) sky.add(x(i), x(i + 1), Math.min(y(i), y(i + 1)), Math.max(y(i), y(i + 1)));
     }
     return ink;
   }
@@ -2107,7 +2116,10 @@ export class SystemDrawer {
         const near = Math.min(x - a[0], z[0] - x);
         if (near < 9) continue; // eslint-disable-line no-continue
         const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
-        const over = d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4));
+        const tied = ink.ties && edge === (up ? ink.ties.topIn(x - 4, x + 4) : ink.ties.bottomIn(x - 4, x + 4));
+        const over = tied
+          ? d * ((up ? ink.ties.topIn(x, x) : ink.ties.bottomIn(x, x)) - y) + Math.min(pads[p], NEST_FAR, NEST_NEAR + near * 0.1)
+          : d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4));
         if (over > hit) [hit, at] = [over, t];
       }
       return [hit, at];
