@@ -29,11 +29,12 @@ const signParen = (g) => resized(g, 0.62, 0.86);
 
 /** Marks in the sizes of the composer's engraving, in staff spaces: Bravura's are smaller, but its tenuto is longer and thicker. */
 const MARK_SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42] };
-const marks = Object.fromEntries(Object.entries(MARK_SIZES).flatMap(([mark, [w, h]]) => ['Above', 'Below'].map((side) => {
-  const glyph = ARTICULATION_GLYPHS[mark + side];
+const COMMA = [0.73, 1.31]; // the breath mark, as they have it
+const sized = (glyph, [w, h]) => {
   const b = glyph.bbox;
-  return [mark + side, resized(glyph, (w * SP) / FU / (b.xMax - b.xMin), (h * SP) / FU / (b.yMax - b.yMin))];
-})));
+  return resized(glyph, (w * SP) / FU / (b.xMax - b.xMin), (h * SP) / FU / (b.yMax - b.yMin));
+};
+const marks = Object.fromEntries(Object.entries(MARK_SIZES).flatMap(([mark, size]) => ['Above', 'Below'].map((side) => [mark + side, sized(ARTICULATION_GLYPHS[mark + side], size)])));
 
 export const GLYPHS = {
   noteheadBlack: NOTEHEAD_BLACK_GLYPH,
@@ -57,6 +58,7 @@ export const GLYPHS = {
   ...SHAPES,
   accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),
   accidentalParensRight: signParen(SCORE_GLYPHS.accidentalParensRight),
+  breathMarkComma: sized(SCORE_GLYPHS.breathMarkComma, COMMA),
   keyboardPedalUp: resized(SCORE_GLYPHS.keyboardPedalUp, 1.2, 1.2), // beside the sign Ped as large as Finale prints it
   noteheadParensLeft: SCORE_GLYPHS.accidentalParensLeft,
   noteheadParensRight: SCORE_GLYPHS.accidentalParensRight,

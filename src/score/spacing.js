@@ -35,6 +35,20 @@ const SIGNS = {
   breath: { glyph: 'breathMarkComma', next: 12, bar: 20 },
   caesura: { glyph: 'caesura', next: 12, bar: 12 },
 };
+const BREATH_AWAY = 2 * SP; // from a breath mark to the next ink, where there is much room
+
+/**
+ * Where a breath mark or caesura stands. A breath mark with room to spare stands in
+ * the middle between its note and what follows, but no farther than two spaces from
+ * the latter, and a full space if its note leaves so much.
+ */
+export function signX(sign, colX, end) {
+  const x = (colX[sign.col] ?? end) + sign.x;
+  if (!sign.after) return x;
+  const { next } = SIGNS.breath;
+  const free = x + next - colX[sign.after.col] - sign.after.x;
+  return x + next - Math.min(BREATH_AWAY, Math.max(free / 2, Math.min(SP, free - SIGN_GAP)));
+}
 const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead, or the stub of a beam
 const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
 // The natural distance from a quarter to the next note, and its growth when the
@@ -722,13 +736,17 @@ export function measureBar(model, bi) {
     let from = Math.min(next.left, next.ledgerL);
     if (sign) {
       if (next.fermata) from = Math.min(from, (HEAD_W - width('fermataAbove')) / 2);
-      from = (key === Infinity && !next.signed && !next.graced ? -sign.bar : from - sign.next) - width(sign.glyph);
-      e.signs.push({ glyph: sign.glyph, x: from, col: col < 0 ? n : col });
+      const atBarline = key === Infinity && !next.signed && !next.graced;
+      from = (atBarline ? -sign.bar : from - sign.next) - width(sign.glyph);
+      const mark = { glyph: sign.glyph, x: from, col: col < 0 ? n : col };
+      e.signs.push(mark);
+      next.breath = sign === SIGNS.breath && !atBarline ? mark : null;
       next.signed = true;
     } else {
       from -= graceRun(graces, graceStemDown(e));
       graces.forEach((g) => { g.x += from; g.col = col < 0 ? n : col; });
       next.graced = true;
+      next.breath = null;
     }
     next.left = from;
     // A whole-bar rest stands in the middle of the bar.
@@ -810,6 +828,7 @@ export function measureBar(model, bi) {
       if (k === 0 && i === 0) lead = Math.max(lead, LEAD - s.headLeft * s.size, LEAD_INK - s.left * s.size, -s.textL * s.size + 2);
       if (i === n) return;
       const next = list[k + 1];
+      if (next && next.breath) next.breath.after = { col: i, x: Math.max(s.right, s.markR + SIGN_MARK - SIGN_GAP) };
       const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + 5 / s.size);
       if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size]);
       for (const side of ['above', 'below']) {

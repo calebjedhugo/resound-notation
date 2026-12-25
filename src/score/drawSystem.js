@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
+  GLISS_GAP, HEAD_W, GRACE, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -62,6 +62,8 @@ const HARMONIC = 'noteheadDiamondWhite';
 const TRILL = 'ornamentTrill';
 const TRILL_NOTE = 0.65; // size of the accidental beside it
 const NAME_GAP = 0.6 * SP; // between a string's letter or a finger's number and the ink next to it
+const BREATH_RISE = 0.45 * SP; // from the staff up to a breath mark
+const BREATH_CLEAR = 0.3 * SP; // white over and under it, beneath a slur
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const MARKS = {
   staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
@@ -530,7 +532,7 @@ export class SystemDrawer {
   drawBarContent(s, sb, b) {
     if (b.bar.rests) { this.drawMultiRest(s, b); return; }
     for (const e of sb.entries) {
-      (e.signs || []).forEach((q) => { q.absX = (q.col < b.colX.length ? b.colX[q.col] : b.contentEnd) + q.x; });
+      (e.signs || []).forEach((q) => { q.absX = signX(q, b.colX, b.contentEnd); });
       if (e.graces.length && (e.hidden || e.rest)) this.drawGraces(s, this.voiceOut(s, e.voice), e, b);
       if (e.hidden) continue; // eslint-disable-line no-continue
       const out = this.voiceOut(s, e.voice);
@@ -2374,7 +2376,8 @@ export class SystemDrawer {
    * Breath marks and caesuras, at the end of their note's time. A comma stands on
    * the staff, a caesura across its top line. A comma rises with a note above the
    * staff, a caesura only when the note after it in the bar is up there too, or
-   * none follows. Both rise over whatever else is in their way.
+   * none follows. Both rise over whatever else is in their way, but a comma stays
+   * under a slur that leaves it room.
    */
   drawBreaths(s) {
     for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const { glyph, absX } of e.signs) {
@@ -2385,12 +2388,25 @@ export class SystemDrawer {
       const head = next ? Math.max(top(e), top(next)) : top(e);
       // Other notes or a beam may run through the staff here, where only a comma is clear of them.
       const busy = s.staff.bars[b.bi].polyphonic || (e.beam && e.beam.entries[e.beam.entries.length - 1] !== e);
-      let y = Math.min(comma || busy ? -4 : SP, head + (comma ? -18 : 10));
+      let y = Math.min(comma ? -BREATH_RISE : busy ? -4 : SP, head + (comma ? -18 : 10));
       const ink = s.sky.topIn(absX + 2, absX + m.x1 - 2);
-      if (ink < 0) y = Math.min(y, ink - SP / 2);
+      if (comma) y = this.breathHeight(s, absX, absX + m.x1 - m.x0, y, m.y1 - m.y0);
+      else if (ink < 0) y = Math.min(y, ink - SP / 2);
       s.out.push(this.glyph(glyph, absX - m.x0, y, 1, ` class="${comma ? 'breath' : 'caesura'}"`));
       s.sky.add(absX, absX + m.x1 - m.x0, y + m.y0, y);
     }
+  }
+
+  /** The foot of a comma that is to stand at y: lower under a slur in its way if that leaves room over the staff, else over the ink there. */
+  breathHeight(s, x0, x1, y, h) {
+    const boxes = s.sky.boxes.filter((b) => b.x0 < x1 + 2 && b.x1 > x0 - 2);
+    const hits = (at) => boxes.filter((b) => b.y0 < at + BREATH_CLEAR && b.y1 > at - h - BREATH_CLEAR);
+    const arcs = hits(y).filter((b) => b.voice);
+    const under = Math.max(y, ...arcs.map((b) => b.y1 + BREATH_CLEAR + h));
+    if (arcs.length && under <= -BREATH_CLEAR && !hits(under + 0.01).length) return under;
+    let at = y;
+    for (let q = hits(at); q.length; q = hits(at)) at = Math.min(...q.map((b) => b.y0)) - SP / 2;
+    return at;
   }
 
   /** A run of wiggles, centred on y; the last one ends at or before x1. */
