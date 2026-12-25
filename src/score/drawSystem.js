@@ -72,6 +72,7 @@ const SLUR_THICK = 6.65; // between the control points of a slur's two edges
 const GRACE_SLUR = 4.8; // the same for the small slur of a grace note
 const TIE_THICK = 5; // and for a tie
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
+const TIE_CUT = SP / 2; // from its blunt end to the signature that interrupts it
 const WORD_AIR = 0.4 * SP; // from words to the ink after them
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
@@ -128,6 +129,12 @@ const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" h
 
 /** Where the song keeps the marks of a note, or of a grace note. */
 const marksOf = (e) => e.el || e.src;
+
+/** How far along a tie, from 0 to 1, the point t of its curve lies: its arms are 0.2 of its length. */
+const tieRun = (t) => 0.6 * t + 1.2 * t * t - 0.8 * t ** 3;
+/** The control values of the part of a cubic curve between t0 and t1. */
+const curvePart = (values, t0, t1) => [[t0, t0, t0], [t0, t0, t1], [t0, t1, t1], [t1, t1, t1]]
+  .map((ts) => ts.reduce((v, t) => v.slice(1).map((next, i) => v[i] + (next - v[i]) * t), values)[0]);
 
 /** Is the note printed with a stem? */
 const hasStem = (e) => e.value.stem && marksOf(e).stem !== 'none';
@@ -354,6 +361,7 @@ export class SystemDrawer {
     s.sky.boxes = [];
     s.rests = [];
     s.times = [];
+    s.openings = [];
     // The number of lines may change along the way (improvised bars, say).
     const changes = [{ x: this.x0, lines: this.linesAt(staff, this.start) }];
     for (const b of this.bars) {
@@ -387,9 +395,10 @@ export class SystemDrawer {
         let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
         if (sb.clefBack) this.drawClef(s, sb.clefBack, hx, 1);
         if (b.size.clefW) hx += b.size.clefW / this.k + gap;
-        if (sb.keyChange) this.drawKey(s, sb.keyChange.signs, sb.clef, hx);
+        const key = sb.keyChange && this.drawKey(s, sb.keyChange.signs, sb.clef, hx);
         if (b.size.keyW) hx += b.size.keyW / this.k + gap;
-        if (sb.timeShown) this.drawTime(s, sb.timeShown, hx);
+        const time = sb.timeShown && this.drawTime(s, sb.timeShown, hx);
+        s.openings.push([key, time].filter(Boolean));
       }
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
@@ -444,9 +453,11 @@ export class SystemDrawer {
     }
   }
 
+  /** Returns the box round all its signs, if it has any. */
   drawKey(s, signs, clef, x) {
     const { base } = clefParts(clef);
-    if (base === 'percussion') return;
+    if (base === 'percussion') return null;
+    const boxes = [];
     for (const { type, of, index, x: dx } of keyRow(signs).row) {
       let pos = (of === 'sharp' ? SHARP_POS : FLAT_POS)[index] + KEY_SHIFT[base];
       // Tenor sharps climb from the lower F so the signature stays on the staff.
@@ -457,23 +468,34 @@ export class SystemDrawer {
       s.out.push(this.glyph(type, x + dx, y, 1, ' class="key-accidental"'));
       const b = box(type);
       s.sky.add(x + dx, x + dx + b.x1, y + b.y0, y + b.y1);
+      boxes.push({ x0: x + dx, x1: x + dx + b.x1, y0: y + b.y0, y1: y + b.y1 });
     }
+    return boxes.length ? {
+      x0: x, x1: boxes[boxes.length - 1].x1, y0: Math.min(...boxes.map((b) => b.y0)), y1: Math.max(...boxes.map((b) => b.y1)),
+    } : null;
   }
 
+  /** Returns its box, but not that of a large signature. */
   drawTime(s, meter, x) {
     if (meter.timeScale) {
       // Centred on the staff that carries it; its size does not follow the staff's.
-      if (!this.largeTimes.includes(s)) return;
+      if (!this.largeTimes.includes(s)) return null;
       const k = meter.timeScale / this.k;
       const pen = { out: [] };
       this.drawTime(pen, { ...meter, timeScale: 0 }, 0);
       s.out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(40 - 40 * k)}) scale(${r1(k)})">${pen.out.join('')}</g>`);
       s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k);
-      return;
+      return null;
     }
-    if (s.times) s.times.push({ x0: x, x1: x + timeWidth(meter), y0: 0, y1: 80 });
-    if (meter.timeSymbol) { s.out.push(this.glyph(meter.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon', x, 40)); return; }
     const w = timeWidth(meter);
+    const space = { x0: x, x1: x + w, y0: 0, y1: 80 };
+    if (s.times) s.times.push(space);
+    if (meter.timeSymbol) {
+      const name = meter.timeSymbol === 'cut' ? 'timeSigCutCommon' : 'timeSigCommon';
+      s.out.push(this.glyph(name, x, 40));
+      const { y0, y1 } = box(name);
+      return { ...space, y0: 40 + y0, y1: 40 + y1 };
+    }
     const row = (digits, y) => {
       const wd = digits.map((d) => width(`time-${d === '+' ? 'plus' : d}`) + 2);
       let cx = x + (w - wd.reduce((a, b) => a + b, 0)) / 2;
@@ -485,6 +507,7 @@ export class SystemDrawer {
     };
     row(timeText(meter), 20);
     row(String(meter.time[1]).split(''), 60);
+    return space;
   }
 
   linesAt(staff, at) { return linesOf(staff, at); }
@@ -1373,17 +1396,52 @@ export class SystemDrawer {
       if (z) xz += Math.min(10, a ? lack / 2 : lack);
       for (const [e, there] of [[origin, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
       const h = this.tieHeight(target.staff, ya, d, (xz - xa) / SP);
-      const arm = (xz - xa) * 0.2;
-      const curve = (from, to, k) => `C${r1(from)} ${r1(ya + d * k)} ${r1(to)} ${r1(ya + d * k)}`;
-      target.late.push(`<path class="tie" d="M${r1(xa)} ${r1(ya)}${curve(xa + arm, xz - arm, h)} ${r1(xz)} ${r1(ya)}${curve(xz - arm, xa + arm, h - TIE_THICK)} ${r1(xa)} ${r1(ya)}Z" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`);
+      target.late.push(`<path class="tie" d="${this.tiePath(target, [xa, xz], ya, d * h, d * (h - TIE_THICK))}" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`);
       // In eight pieces, so that a slur can follow the tie's curve.
-      const at = (k) => [xa + (xz - xa) * (0.6 * k + 1.2 * k * k - 0.8 * k ** 3), 3 * h * k * (1 - k)];
+      const at = (k) => [xa + (xz - xa) * tieRun(k), 3 * h * k * (1 - k)];
       for (let i = 0; i < 8; i += 1) {
         const [[x0, y0], [x1, y1]] = [at(i / 8), at((i + 1) / 8)];
         const top = ya + d * Math.max(y0, y1);
         target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, at: src.at });
       }
     }
+  }
+
+  /**
+   * The outline of a tie whose edges have control points `outer` and `inner` off its
+   * level. Where it would touch the key or time signature of a new bar it is
+   * interrupted for all the signatures there; each part keeps its place on the curve.
+   */
+  tiePath(s, [xa, xz], y, outer, inner) {
+    const timeAt = (x) => {
+      let [lo, hi] = [0, 1];
+      for (let i = 0; i < 16; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (xa + (xz - xa) * tieRun(mid) < x) lo = mid; else hi = mid;
+      }
+      return hi;
+    };
+    const meets = ({ x0, x1, y0, y1 }) => {
+      if (x1 < xa || x0 > xz) return false;
+      const [from, to] = [timeAt(x0), timeAt(x1)];
+      const bows = [from, to, Math.max(from, Math.min(to, 0.5))].map((t) => 3 * t * (1 - t));
+      const ys = [outer, inner].flatMap((v) => bows.map((k) => y + v * k));
+      return Math.min(...ys) < y1 && Math.max(...ys) > y0;
+    };
+    const parts = [];
+    let from = xa;
+    for (const signs of s.openings) if (signs.some(meets)) {
+      parts.push([from, signs[0].x0 - TIE_CUT]);
+      from = signs[signs.length - 1].x1 + TIE_CUT;
+    }
+    parts.push([from, xz]);
+    const arm = (xz - xa) * 0.2;
+    return parts.filter(([x0, x1]) => x1 - x0 > TIE_CUT / 2).map(([x0, x1]) => {
+      const [t0, t1] = [x0 === xa ? 0 : timeAt(x0), x1 === xz ? 1 : timeAt(x1)];
+      const xs = curvePart([xa, xa + arm, xz - arm, xz], t0, t1).map(r1);
+      const [far, near] = [outer, inner].map((v) => curvePart([y, y + v, y + v, y], t0, t1).map((v1, i) => `${xs[i]} ${r1(v1)}`));
+      return `M${far[0]}C${far.slice(1).join(' ')}${t1 < 1 ? `L${near[3]}` : ''}C${near.slice(0, 3).reverse().join(' ')}Z`;
+    }).join('');
   }
 
   /**
