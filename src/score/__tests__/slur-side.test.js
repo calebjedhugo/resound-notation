@@ -130,6 +130,18 @@ describe('slurs under a beam between two staves', () => {
     expect(hairpins.length).toBeGreaterThan(0);
     expect(Math.min(...hairpins)).toBeGreaterThan(Math.max(...s.points.map((p) => p[1])));
   });
+
+  test.each([375, 1000])('from a note of the upper voice to a note on the other staff it takes the side in the song, clear of the chord between (%i px)', (width) => {
+    const chord = ['E4', 'F3', 'A3', 'C4'].map((pitch) => ({ pitch, length: '1/8', beam: 'start', stem: 'down' }));
+    const song = piano([q('B4', { stem: 'up', ...start('above') }), rest('1/4'), rest()]);
+    song.voices.splice(1, 0, { id: 'r2', staff: 'r', part: 'P1', clef: 'treble', keySignature: 'C', notes: [chord, { pitch: 'C3', length: '1/8', beam: 'end', ...low, ...stop }, rest('1/4'), rest()] });
+    song.staffGroups[0].voiceIds = ['r', 'r2', 'l'];
+    const [{ slurs: [s], heads }] = draw(song, width);
+    const last = heads[heads.length - 1];
+    expect(s.ya).toBeLessThan(heads[0].y);
+    expect(s.yz).toBeLessThan(last.y - 40); // at the beam over its last note, not under the note
+    expect(meetsHead(s, heads)).toBe(false);
+  });
 });
 
 describe('grace notes', () => {
