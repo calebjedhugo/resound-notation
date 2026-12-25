@@ -180,10 +180,9 @@ export class ScoreRenderer {
   // ---- spanners ------------------------------------------------------------
 
   /**
-   * A beam between two staves fills the space between them. Hairpins, texts
-   * and marks placed above go outside: below the lower staff, or above the
-   * upper one. A dynamic goes along when it belongs to a line down there.
-   * Any other may stay between the staves, if drawDynamics finds it room.
+   * A beam between two staves fills the space between them. Texts go outside:
+   * below the lower staff, or above the upper one. For dynamics and hairpins,
+   * which may find room there, see SystemDrawer.
    */
   leaveCrossBeams() {
     const { staves } = this.model;
@@ -198,10 +197,6 @@ export class ScoreRenderer {
     if (!beams.length) return;
     const outside = (b, above) => staves[above ? b.hi : b.lo];
     const between = (b, staff, above) => staff.index >= b.hi && staff.index <= b.lo && staff !== outside(b, above);
-    for (const h of this.hairpins) {
-      const beam = beams.find((b) => between(b, h.staff, h.above) && b.notes.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
-      if (beam) h.staff = outside(beam, h.above);
-    }
     const move = (m, staff) => {
       const old = m.staff.bars[m.bar].markers;
       old.splice(old.indexOf(m), 1);
@@ -219,25 +214,11 @@ export class ScoreRenderer {
       for (const m of [l.word, l.next]) if (m && m.staff === l.staff) move(m, staff);
       l.staff = staff;
     }
-    const dynamics = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && m.el.placement !== 'above'));
-    /** Does this dynamic start, end or continue the line below the lower staff? */
-    const joins = (m, b) => {
-      const low = dynamics[b.lo].filter((d) => d !== m);
-      const free = (from, to) => !low.some((d) => d.at >= from - EPS && d.at <= to + EPS);
-      const lines = this.hairpins.filter((h) => !h.above && h.staff.index === b.lo);
-      if (lines.some((h) => (h.from > m.at + EPS && h.from <= m.at + 1 && free(h.from - 1, h.from)) || (h.to <= m.at + EPS && h.to >= m.at - 0.5 && free(h.to, m.at)))) return true;
-      return low.some((d) => d.at >= b.from - EPS && d.at < m.at - EPS)
-        && !dynamics[m.staff.index].some((d) => d !== m && d.at >= b.from - EPS && d.at < m.at)
-        && !this.hairpins.some((h) => !h.above && h.staff === m.staff && h.from > m.at - EPS && h.from <= m.at + 1);
-    };
     for (const m of staves.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
-      const { el } = m;
-      const dynamic = el.dynamic !== undefined;
-      if (!dynamic && (el.text === undefined || el.system)) continue; // eslint-disable-line no-continue
-      const above = dynamic ? el.placement === 'above' : el.placement !== 'below';
+      if (m.el.text === undefined || m.el.system) continue; // eslint-disable-line no-continue
+      const above = m.el.placement !== 'below';
       const beam = beams.find((b) => between(b, m.staff, above) && m.at >= b.from - EPS && m.at <= b.to + EPS);
-      if (!beam || (dynamic && !above && !joins(m, beam))) continue; // eslint-disable-line no-continue
-      move(m, outside(beam, above));
+      if (beam) move(m, outside(beam, above));
     }
   }
 
@@ -392,7 +373,7 @@ export class ScoreRenderer {
           const last = open.get(key);
           if ((el.stop || el.start) && last) { this.hairpins.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
           if (el.stop && !last) strayStops.set(key, m.at);
-          if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', stray: strayStops.get(key) }); strayStops.delete(key); }
+          if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', loose: !el.placement, stray: strayStops.get(key) }); strayStops.delete(key); }
         }
       }
       const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);

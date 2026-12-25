@@ -58,6 +58,9 @@ const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
 const DYN_ASIDE = SP; // and by so much at most
 const LEAD_GAP = 0.6 * SP; // from "sub." to its dynamic
 const DYN_JOIN = 3; // between two dynamics on one beat
+const BESIDE = 4 * SP; // a dynamic goes this far to the left, at most, to stand before a beam between two staves
+const HAIRPIN_TRIM = 1.5 * SP; // a hairpin gives up so much at each end for a stem of such a beam
+const HAIRPIN_LEAST = 2 * SP; // if this much is left of it
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
@@ -136,6 +139,19 @@ const shareHeights = (list) => {
   });
   return best[list.length].groups;
 };
+/** One hairpin at a time on one side of a staff: one inside another goes, and one that runs into the next ends there. */
+const inTurn = (hairpins) => {
+  const kept = [];
+  for (const h of [...hairpins].sort((a, b) => a.from - b.from || b.to - a.to)) {
+    const before = kept[kept.length - 1];
+    if (before && h.to <= before.to + EPS) continue; // eslint-disable-line no-continue
+    if (before && h.from < before.to - EPS) { before.to = h.from; before.x1 = Math.min(before.x1, h.x0 - 2); }
+    kept.push(h);
+  }
+  return kept;
+};
+/** Without the copies of a dynamic on its own beat and side. */
+const onceEach = (items) => items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
 const numberOf = ({ bar, bi }) => bar.number || String((bar.songBar ?? bi) + 1);
 const r1 = (v) => Math.round(v * 100) / 100;
 const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
@@ -359,19 +375,21 @@ export class SystemDrawer {
     this.staves.forEach((s) => { this.useStaff(s); this.drawGraceMarks(s); });
     this.drawSlurs();
     this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, true); });
+    this.gatherDynamics();
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTuplets(s);
       this.drawOrnaments(s);
       this.drawStringNames(s);
       this.drawCells(s);
-      this.drawOttavas(s, true);
+      // Between and under keyboard staves the octave line goes outside the dynamics, anywhere else it stays next to the notes.
+      const keys = this.instrument(s);
+      const outside = (above) => keys.length > 1 && !(above && s === keys[0]);
+      if (!outside(true)) this.drawOttavas(s, true);
       this.drawLyrics(s);
-      // Under a keyboard staff the octave line goes below the dynamics, under any other staff it stays next to the notes.
-      const keys = this.instrument(s).length > 1;
-      if (!keys) this.drawOttavas(s, false);
+      if (!outside(false)) this.drawOttavas(s, false);
       this.drawDynamics(s);
-      if (keys) this.drawOttavas(s, false);
+      for (const above of [true, false]) if (outside(above)) this.drawOttavas(s, above);
       this.drawTexts(s);
       this.drawPedals(s);
     });
@@ -1273,51 +1291,193 @@ export class SystemDrawer {
   }
 
   /**
-   * Room between the staves for a dynamic beside or under a beam that joins
-   * them: it moves up to 2.5 spaces left, or a little right, to clear stems and
-   * barlines. Under a beam it sits close, and the beam gives way upward.
-   * False if there is none.
+   * Room between the staves for a dynamic or hairpin beside or under a beam that
+   * joins them. A dynamic moves up to 2.5 spaces left, or a little right, to clear
+   * stems and barlines, and farther only to stand before the whole beam (`before`:
+   * nowhere else). A hairpin gives up a little of its ends. Under a beam a mark sits
+   * close, and the beam gives way upward. Null if there is no room, else where the
+   * mark goes, and how high and how low its middle may lie if a beam limits that.
    */
-  fitBetween(s, it, others) {
+  roomBetween(s, it, others, before = false) {
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
     const meets = (x0, x1, pad) => (o) => o.x1 > x0 - pad && o.x0 < x1 + pad;
     const inks = beams.flatMap((c) => c.ink.map((k) => ({ ...k, c })));
-    const lean = /f$/.test(it.el.dynamic) ? F_LEAN : 0;
-    if (!inks.some(meets(it.x0, it.x1 + lean, 4))) return true;
-    const [top, bottom] = this.levelInk(it);
+    const lean = it.size && /f$/.test(it.el.dynamic) ? F_LEAN : 0;
+    if (!before && !inks.some(meets(it.x0, it.x1 + lean, 4))) return { x0: it.x0, x1: it.x1 };
+    const [top] = this.levelInk(it);
+    const low = this.staves[beams[0].lower];
     const waves = this.waves.filter((w) => w.up <= s.staff.index && s.staff.index < w.low).map((w) => ({ x0: w.x / s.k - 6, x1: w.x / s.k + 6 }));
-    const walls = [...others, ...waves, ...[this.x0, ...this.bars.map((b) => b.x1)].map((x) => ({ x0: x - 2, x1: x + 2 }))];
-    for (const by of [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50]) {
-      const [x0, x1] = [it.x0 + by, it.x1 + by + lean];
-      const over = inks.filter(meets(x0, x1, 4));
-      if (walls.some(meets(x0, x1, 4)) || over.some((k) => k.stands)) continue; // eslint-disable-line no-continue
-      const low = this.staves[beams[0].lower];
-      const floor = Math.min(0, low.sky.topIn(x0, x1)) - CROSS_FLOOR - (bottom - top); // the highest the mark's top may lie, from the lower staff
-      const under = s.sky.bottomIn(x0, x1);
+    const walls = it.hairpin ? [] : [...others, ...waves, ...[this.x0, ...this.bars.map((b) => b.x1)].map((x) => ({ x0: x - 2, x1: x + 2 }))];
+    for (const [x0, x1] of it.hairpin ? this.trimHairpin(it, inks.filter((k) => k.stands)) : this.besideBeams(it, lean, beams, before)) {
+      const over = inks.filter(meets(x0, x1 + lean, 4));
+      if (walls.some(meets(x0, x1 + lean, 4)) || over.some((k) => k.stands)) continue; // eslint-disable-line no-continue
+      const { apart } = beams[0];
+      const lowest = this.lowestBetween(s, { ...it, x0, x1 });
+      const floor = lowest + top - apart; // of the mark's top, from the lower staff
+      const under = s.sky.bottomIn(x0, x1 + lean);
       const need = (stem) => (over.length ? Math.max(...over.map((k) => this.crossTop(k.c, stem) + k.c.tall)) + CROSS_CLEAR : Math.max(80, under) + 7);
       const stem = CROSS_STEMS.find((v) => need(v) - floor <= 80 + CROSS_GAP);
       if (!stem) continue; // eslint-disable-line no-continue
-      it.x0 = x0;
-      it.x1 = x1 - lean;
       if (over.length) {
         const beamLow = Math.max(...over.map((k) => k.y1));
         const room = floor - CROSS_CLEAR;
-        for (const { c } of over) {
-          if (beamLow <= c.apart + room + 0.5) continue; // eslint-disable-line no-continue
-          const old = this.crossRoom.get(c.beam) || { room, stem };
-          this.crossRoom.set(c.beam, { room: Math.min(room, old.room), stem: Math.min(stem, old.stem) });
-          c.retry = true;
-        }
         // Where the beam will be: a place farther down would push the staves apart for nothing.
-        it.mid = Math.max(Math.min(beamLow, over[0].c.apart + room), under) + CROSS_CLEAR - top;
-      } else {
-        // Beside the beam: toward the middle of the space, up to 1.75 spaces lower than it has to be.
-        const high = Math.max(80, under) + 7;
-        it.mid = high + Math.max(0, Math.min(1.75 * SP, (beams[0].apart + floor - high) / 2)) - top;
+        const mid = Math.max(Math.min(beamLow, apart + room), under) + CROSS_CLEAR - top;
+        return { x0, x1, mid, lowest: Math.max(mid, lowest), lift: { beams: over.map((k) => k.c), beamLow, room, stem } };
       }
-      return true;
+      // Beside the beam: toward the middle of the space, up to 1.75 spaces lower than it has to be.
+      const high = Math.max(80, under) + 7;
+      const mid = high + Math.max(0, Math.min(1.75 * SP, (apart + floor - high) / 2)) - top;
+      return { x0, x1, mid, lowest: Math.max(mid, lowest) };
     }
-    return false;
+    return null;
+  }
+
+  /** How low the middle of a mark may lie without pushing two staves apart that a beam joins. */
+  lowestBetween(s, it) {
+    const { apart, lower } = this.crossBeams.find((c) => c.upper === s.staff.index);
+    return apart + Math.min(0, this.staves[lower].sky.topIn(it.x0, it.x1 + (it.size ? F_LEAN : 0))) - CROSS_FLOOR - this.levelInk(it)[1];
+  }
+
+  /** The places where a dynamic may find room at a beam between staves, nearest first. */
+  besideBeams({ x0, x1, at }, lean, beams, before) {
+    const near = before ? [] : [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50];
+    const own = beams.find((c) => at > c.notes[0].at - EPS && at < c.notes[c.notes.length - 1].at + EPS);
+    const edge = own ? Math.min(...own.ink.map((k) => k.x0)) - lean - 8 : -Infinity;
+    const far = x1 - edge;
+    return [...near.map((by) => [x0 + by, x1 + by]), ...(far > 0 && far <= BESIDE ? [[x0 - far, x1 - far]] : [])];
+  }
+
+  /** What is left of a hairpin between the stems at its two ends. */
+  trimHairpin({ x0, x1 }, stems) {
+    const from = Math.max(x0, ...stems.filter((k) => k.x1 > x0 - 4 && k.x1 < x0 + HAIRPIN_TRIM).map((k) => k.x1 + 6));
+    const to = Math.min(x1, ...stems.filter((k) => k.x0 < x1 + 4 && k.x0 > x1 - HAIRPIN_TRIM).map((k) => k.x0 - 6));
+    return to - from < Math.min(HAIRPIN_LEAST, x1 - x0) ? [] : [[from, to]];
+  }
+
+  /** Put a mark where `roomBetween` found room, and have the beam make way. */
+  takeRoom(it, { x0, x1, mid, lowest, lift }) {
+    Object.assign(it, { x0, x1 });
+    if (mid === undefined) return;
+    it.held = { mid, lowest };
+    if (!lift) return;
+    const { beams, beamLow, room, stem } = lift;
+    for (const c of beams) {
+      if (beamLow <= c.apart + room + 0.5) continue; // eslint-disable-line no-continue
+      const old = this.crossRoom.get(c.beam) || { room, stem };
+      this.crossRoom.set(c.beam, { room: Math.min(room, old.room), stem: Math.min(stem, old.stem) });
+      c.retry = true;
+    }
+  }
+
+  /**
+   * The dynamics and hairpins of every staff, on the side where they are drawn.
+   * The space between two staves of one instrument is one place: what stands there
+   * for the lower staff is drawn as if it were the upper one's, on the same line.
+   */
+  gatherDynamics() {
+    this.staves.forEach((s) => { this.useStaff(s); s.dynamics = this.dynamicsOf(s); s.hairpins = this.hairpinsOf(s); });
+    const shown = this.shown();
+    shown.forEach((up, i) => {
+      const low = shown[i + 1];
+      if (!low) return;
+      this.useStaff(up);
+      const beams = this.crossBeams.filter((c) => c.upper === up.staff.index && c.lower === low.staff.index);
+      const mates = this.instrument(up).includes(low) && up.k === low.k;
+      if (beams.length) this.leaveCrossBeams(up, low, beams);
+      if (mates) this.shareSpace(up, low);
+      // No place there after all.
+      for (const it of low.dynamics.filter((q) => q.before && !q.loose)) { low.dynamics.splice(low.dynamics.indexOf(it), 1); up.dynamics.push(it); }
+    });
+    for (const s of this.staves) for (const it of [...s.dynamics, ...s.hairpins]) if (it.loose) Object.assign(it, { above: false, before: false });
+    for (const s of this.staves) s.hairpins = [true, false].flatMap((above) => inTurn(s.hairpins.filter((h) => h.above === above)));
+  }
+
+  /**
+   * A beam between two staves fills the space between them. A mark placed above the
+   * lower staff goes over the upper one, one below the upper staff goes under the
+   * lower one, unless it finds room: a hairpin or a dynamic of the upper staff
+   * beside or under the beam, a dynamic of the lower staff before its first stem.
+   * A dynamic goes along with the hairpin that it starts, ends or continues.
+   */
+  leaveCrossBeams(up, low, beams) {
+    this.left = this.left || new Set(); // of all passes, so that no mark goes to and fro
+    const span = (c) => [c.notes[0].at - EPS, c.notes[c.notes.length - 1].at + EPS];
+    const beamAt = (at) => beams.find((c) => at > span(c)[0] && at < span(c)[1]);
+    const crosses = (h) => beams.some((c) => c.notes.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
+    const gone = (list, it) => { list.splice(list.indexOf(it), 1); this.left.add(it.mark); };
+    // Placed as they will stand side by side.
+    const placed = up.dynamics.filter((it) => !it.above).map((it) => ({ ...it }));
+    this.spreadDynamics(placed);
+    const room = (it, before) => {
+      const own = placed.find((o) => o.mark === it.mark) || it;
+      return this.left.has(it.mark) ? null : this.roomBetween(up, own, placed.filter((o) => o !== own), before);
+    };
+    for (const h of low.hairpins.filter((q) => q.above && !q.loose && crosses(q))) { gone(low.hairpins, h); up.hairpins.push(h); }
+    const over = [...up.dynamics, ...up.hairpins].filter((q) => q.above);
+    for (const it of low.dynamics.filter((q) => q.above && beamAt(q.at))) {
+      const next = over.some((o) => o.x0 < it.x1 + DYN_GESTURE && o.x1 > it.x0 - DYN_GESTURE);
+      const first = Math.abs(beamAt(it.at).notes[0].at - it.at) < EPS;
+      if (first && !next && room(it, true)) { it.before = true; continue; } // eslint-disable-line no-continue
+      if (it.loose) continue; // eslint-disable-line no-continue
+      gone(low.dynamics, it);
+      up.dynamics.push(it);
+    }
+    const mine = low.hairpins.filter((h) => !h.above);
+    const theirs = low.dynamics.filter((it) => !it.above);
+    const leave = (list, to, it) => { gone(list, it); to.push(it); };
+    const upper = up.dynamics.filter((it) => !it.above);
+    const free = (list, from, to) => !list.some((d) => d.at >= from - EPS && d.at <= to + EPS);
+    const starts = (h, it) => h.from > it.at - EPS && h.from <= it.at + 1 && free([...theirs, ...upper].filter((d) => d !== it), Math.max(it.at, h.from - 1), h.from);
+    const ends = (h, it) => h.to <= it.at + EPS && h.to >= it.at - 0.5 && free([...theirs, ...upper].filter((d) => d !== it), h.to, it.at);
+    const hairpins = up.hairpins.filter((h) => !h.above);
+    const without = new Set(upper.filter((it) => beamAt(it.at) && !room(it)));
+    const outside = new Set(hairpins.filter((h) => crosses(h) && (!room(h) || [...without].some((it) => starts(h, it)))));
+    for (const it of upper) {
+      const c = beamAt(it.at);
+      if (!c) continue; // eslint-disable-line no-continue
+      const [from] = span(c);
+      const follows = theirs.some((d) => d.at > from && d.at < it.at - EPS) && !upper.some((d) => d.at > from && d.at < it.at - EPS)
+        && !hairpins.some((h) => !outside.has(h) && h.from > it.at - EPS && h.from <= it.at + 1);
+      const joins = [...outside, ...mine].some((h) => ends(h, it)) || [...outside].some((h) => starts(h, it));
+      if (follows || joins || without.has(it)) leave(up.dynamics, low.dynamics, it);
+      else if (mine.some((h) => h.from > it.at + EPS && starts(h, it))) {
+        if (room(it, true)) it.before = true; else leave(up.dynamics, low.dynamics, it);
+      }
+    }
+    for (const h of outside) leave(up.hairpins, low.hairpins, h);
+  }
+
+  /**
+   * What the lower of two staves has above it joins the marks below the upper one,
+   * gesture by gesture. One that would lie on a mark there, or runs under an octave
+   * line or beside a "cresc." of its own staff, stays with its staff. A copy of a
+   * hairpin that is there already goes.
+   */
+  shareSpace(up, low) {
+    const there = [...up.dynamics, ...up.hairpins].filter((it) => !it.above);
+    const copy = (h) => h.hairpin && there.some((o) => o.hairpin && o.hairpin.type === h.hairpin.type && Math.abs(o.from - h.from) < 0.5 && Math.abs(o.to - h.to) < 0.5);
+    const lines = low.staff.ottavas.filter((o) => o.type.endsWith('a') && o.first < this.end - EPS && o.last > this.start - EPS).map((o) => this.ottavaSpan(low, o));
+    const words = this.markers(low, levelWord).filter((m) => wordsAbove(m.el)).map((m) => ({ x0: this.xAt(m.at) - DYN_GESTURE, x1: this.xAt(m.at) + DYN_GESTURE }));
+    const over = (a, b) => a.x0 < b.x1 && a.x1 > b.x0;
+    // The ends of a hairpin give way to a dynamic (see drawDynamics), its inside does not.
+    const inside = (d, h) => d.x0 >= h.x0 + 14 && d.x1 <= h.x1 - 24;
+    const clash = (a, b) => (a.hairpin && b.hairpin ? a.from < b.to - 0.25 && b.from < a.to - 0.25
+      : a.hairpin ? inside(b, a) : b.hairpin ? inside(a, b) : Math.abs(a.at - b.at) < EPS && a.el.dynamic !== b.el.dynamic);
+    low.hairpins = low.hairpins.filter((h) => !(h.above && copy(h)));
+    const gestures = [];
+    for (const it of [...low.dynamics, ...low.hairpins].filter((q) => q.above).sort((a, b) => a.x0 - b.x0)) {
+      const last = gestures[gestures.length - 1];
+      if (last && it.x0 - last.x1 < DYN_GESTURE) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else gestures.push({ x1: it.x1, marks: [it] });
+    }
+    for (const { marks } of gestures) {
+      if (marks.some((it) => [...lines, ...words].some((o) => over(it, o)) || there.some((o) => clash(it, o)))) continue; // eslint-disable-line no-continue
+      for (const it of marks) {
+        const [from, to] = it.hairpin ? [low.hairpins, up.hairpins] : [low.dynamics, up.dynamics];
+        from.splice(from.indexOf(it), 1);
+        to.push(Object.assign(it, { above: false, loose: false }));
+      }
+    }
   }
 
   // ---- marks attached to notes ------------------------------------------
@@ -2948,13 +3108,17 @@ export class SystemDrawer {
     // A hairpin must not reach in between two notes either, so the ink beside it counts.
     const reach = (it) => (it.hairpin ? { ...it, x0: it.x0 - SP, x1: it.x1 + SP } : it);
     const rest = above ? -Infinity : 80 + DYN_LINE;
-    const deepest = (g, gap) => Math.max(rest, ...g.marks.map((it) => d * this.dynamicLevel(s, reach(it), gap)));
-    for (const g of gestures) {
-      g.want = deepest(g, DYN_CLEAR);
-      g.need = deepest(g, DYN_TIGHT);
-      g.most = g.want + DYN_SHARE;
+    const deepest = (g, gap) => Math.max(rest, ...g.marks.map((it) => (it.held ? it.held.mid : d * this.dynamicLevel(s, reach(it), gap))));
+    // Marks at a beam between two staves have a lowest place too. A gesture that has to go below it is level without them.
+    const lowest = (g) => (g.marks.some((it) => it.held) ? Math.min(...g.marks.map((it) => (it.held ? it.held.lowest : this.lowestBetween(s, it)))) : Infinity);
+    const parts = gestures.flatMap((g) => (deepest(g, DYN_CLEAR) <= lowest(g) ? [g]
+      : [...g.marks.filter((it) => it.held).map((it) => ({ marks: [it], alone: true })), { marks: g.marks.filter((it) => !it.held) }])).filter((g) => g.marks.length);
+    for (const g of parts) {
+      g.want = g.alone ? g.marks[0].held.mid : deepest(g, DYN_CLEAR);
+      g.need = g.alone ? g.want : deepest(g, DYN_TIGHT);
+      g.most = Math.min(g.want + DYN_SHARE, lowest(g));
     }
-    for (const g of shareHeights(shareHeights(gestures).sort((p, q) => p.want - q.want))) {
+    for (const g of shareHeights(shareHeights(parts).sort((p, q) => p.want - q.want))) {
       for (const it of g.marks) {
         it.mid = d * g.want;
         it.off = d * (it.mid - this.dynamicLevel(s, it, 0)); // from its own staff's ink
@@ -2975,7 +3139,7 @@ export class SystemDrawer {
     const move = (it, by) => { it.x0 += by; it.x1 += by; };
     const steps = [];
     for (const it of row) {
-      if (!it.size) continue; // eslint-disable-line no-continue
+      if (!it.size || it.held) continue; // eslint-disable-line no-continue
       const bar = this.bars[it.bar];
       const reach = (by) => [it.x0 + Math.min(0, by), it.x1 + F_LEAN + Math.max(0, by)];
       const fits = (by) => {
@@ -2998,18 +3162,45 @@ export class SystemDrawer {
     this.dynamicLine(s, row);
   }
 
-  drawDynamics(s) {
-    let items = [];
-    const add = (at, cx, el, above) => {
+  /** The dynamics of a staff in this system, each centred on its note. One without a side (`loose`) belongs between the staves, if there is another over this one. */
+  dynamicsOf(s) {
+    const items = [];
+    const add = (mark, at, cx, el, above, loose) => {
       const size = this.dynamicSize(String(el.dynamic));
-      items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
+      items.push({ mark, x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, loose, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
     };
-    for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at) + HEAD_W / 2, m.el, m.el.placement === 'above');
-    for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e.at, e.x + HEAD_W / 2, { dynamic }, false);
-    items.push(...(s.guests || []));
+    const inner = this.instrument(s).indexOf(s) > 0;
+    for (const m of this.markers(s, (el) => el.dynamic !== undefined)) {
+      const loose = inner && !m.el.placement;
+      add(m, m.at, this.xAt(m.at) + HEAD_W / 2, m.el, loose || m.el.placement === 'above', loose);
+    }
+    for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e, e.at, e.x + HEAD_W / 2, { dynamic }, false, false);
+    const once = onceEach(items);
+    this.leadDynamics(s, once);
+    return once;
+  }
+
+  /** The hairpins of a staff in this system, as far as their own times take them. */
+  hairpinsOf(s) {
+    const inner = this.instrument(s).indexOf(s) > 0;
+    const list = [];
+    for (const h of this.spanners.hairpins.get(s.staff) || []) {
+      const breaks = [this.start, this.end].some((at) => Math.abs(at - h.toAtBreak) < EPS);
+      const to = breaks ? h.toAtBreak : h.to;
+      if (h.from >= this.end - EPS || to <= this.start + EPS) continue; // eslint-disable-line no-continue
+      const opens = h.from >= this.start - EPS;
+      const closes = to <= this.end + EPS;
+      const x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
+      const x1 = closes ? this.xAt(to, true) + (to > this.end - EPS ? -8 : 0) : this.x1 - 6;
+      const loose = inner && Boolean(h.loose);
+      list.push({ mark: h, hairpin: h, from: h.from, to, x0, x1, opens, closes, above: h.above || loose, loose });
+    }
+    return list;
+  }
+
+  drawDynamics(s) {
     // The same mark twice at one spot is printed once.
-    items = items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
-    this.leadDynamics(s, items);
+    const items = onceEach(s.dynamics);
     // Beside, never on, a rolled chord's wave that runs through this gap.
     const { index } = s.staff;
     const waves = (above) => this.waves.filter((w) => (above ? w.up < index && index <= w.low : w.up <= index && index < w.low)).map((w) => w.x / s.k);
@@ -3022,23 +3213,18 @@ export class SystemDrawer {
       }
     }
     this.spreadDynamics(items);
-    for (const it of [...items]) {
-      if (it.above || this.fitBetween(s, it, items.filter((o) => o !== it && !o.above))) continue; // eslint-disable-line no-continue
-      // No room under a beam between two staves: the mark goes below the lower one.
+    // No room at a beam between two staves: the mark goes below the lower one.
+    const lower = () => this.staves[this.crossBeams.find((c) => c.upper === s.staff.index).lower];
+    for (const it of items.filter((q) => !q.above)) {
+      const room = this.roomBetween(s, it, items.filter((o) => o !== it && !o.above), it.before);
+      if (room) { this.takeRoom(it, room); continue; } // eslint-disable-line no-continue
       items.splice(items.indexOf(it), 1);
-      const low = this.staves[this.crossBeams.find((c) => c.upper === s.staff.index).lower];
-      (low.guests = low.guests || []).push(it);
+      lower().dynamics.push(it);
     }
     this.levelWords(s, items);
     const points = items.filter((it) => !it.apart);
-    for (const h of this.spanners.hairpins.get(s.staff) || []) {
-      const breaks = [this.start, this.end].some((at) => Math.abs(at - h.toAtBreak) < EPS);
-      const to = breaks ? h.toAtBreak : h.to;
-      if (h.from >= this.end - EPS || to <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const opens = h.from >= this.start - EPS;
-      const closes = to <= this.end + EPS;
-      let x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
-      let x1 = closes ? this.xAt(to, true) + (to > this.end - EPS ? -8 : 0) : this.x1 - 6;
+    for (const h of s.hairpins) {
+      let { x0, x1 } = h;
       for (const p of points) {
         if (p.above !== h.above) continue; // eslint-disable-line no-continue
         if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);
@@ -3046,9 +3232,13 @@ export class SystemDrawer {
       }
       const before = [...items].reverse().find((i) => i.hairpin && i.above === h.above);
       if (before) x0 = Math.max(x0, before.x1 + 3);
-      for (const w of waves(h.above)) if (closes && x1 > w - 10 && x1 < w + 40 && x0 < w - 26) x1 = w - 10;
+      for (const w of waves(h.above)) if (h.closes && x1 > w - 10 && x1 < w + 40 && x0 < w - 26) x1 = w - 10;
       if (x1 - x0 < 16) x1 = x0 + 16;
-      items.push({ x0, x1, hairpin: h, opens, closes, above: h.above });
+      const it = { ...h, x0, x1 };
+      const room = h.above ? it : this.roomBetween(s, it, []);
+      if (!room) { lower().hairpins.push(h); continue; } // eslint-disable-line no-continue
+      this.takeRoom(it, room);
+      items.push(it);
     }
     // A word inside a hairpin goes outside it, and its dashes with it.
     for (const it of items) if (it.word) it.apart = it.apart || items.some((h) => h.hairpin && h.above === it.above && h.x0 < it.x0 && h.x1 - 14 >= it.x0);
@@ -3071,7 +3261,7 @@ export class SystemDrawer {
       if (it.done) continue; // eslint-disable-line no-continue
       // A word outside the line keeps its dashes.
       const group = it.word ? [it, ...rows.flatMap((r) => r.over).filter((o) => o.rule && o.own === it)] : [it];
-      const levels = group.map((o) => this.dynamicLevel(s, o, o.rule ? RULE_CLEAR : 7));
+      const levels = group.map((o) => (o.held ? o.held.mid : this.dynamicLevel(s, o, o.rule ? RULE_CLEAR : 7)));
       const mid = it.above ? Math.min(...levels) : Math.max(...levels);
       group.forEach((o) => { o.mid = mid; o.done = true; this.drawDynamic(s, o); });
     }
