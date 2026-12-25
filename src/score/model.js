@@ -349,7 +349,7 @@ export function buildModel(input) {
 
   staves.forEach((staff) => {
     restoreLines(staff, bars);
-    showClefs(staff, bars, groups);
+    showClefs(staff, staves, bars, groups);
     stopLines(staff, bars);
     coverOttavas(staff);
   });
@@ -432,8 +432,10 @@ function shareHeads(voice) {
  * Where a staff prints its clef. It has none while it has no lines, nor on one
  * line, unless the clef is for percussion or tells the staves of one instrument
  * apart. A clef that differs from the last one shown comes with the lines.
+ * `reads` says what a bar brings first on a staff that can show it: a clef
+ * (null), or pitches, and then the clef they are read in.
  */
-function showClefs(staff, bars, groups) {
+function showClefs(staff, staves, bars, groups) {
   const mates = groups.filter((g) => g.instrument && staff.voices.some((v) => g.voiceIds.includes(v.id)))
     .some((g) => g.voiceIds.some((id) => !staff.voices.some((v) => v.id === id)));
   const bare = (at) => {
@@ -454,6 +456,12 @@ function showClefs(staff, bars, groups) {
       else if (i) sb.clefBefore = clef;
       shown = clef;
     }
+    if (!staff.lineChanges && !bare(start)) return;
+    // Notes where the file has no lines are drawn on five; on a single line they show no pitch.
+    const at = Math.min(...staves.flatMap((s) => s.bars[i].entries).filter((e) => !e.hidden && e.notes.some((n) => n.staff === staff && n.pitch && !n.hidden) && !(linesOf(staff, e.at) === 1 && bare(e.at))).map((e) => e.at));
+    const printed = sb.clefBack || sb.clefBefore ? start : Math.min(...sb.clefChanges.map((c) => start + c.beat));
+    if (printed < Infinity && printed <= at + EPS) sb.reads = null;
+    else if (at < Infinity) sb.reads = staff.clefAt(at);
   });
 }
 

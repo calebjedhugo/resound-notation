@@ -100,6 +100,69 @@ describe('the clef where the five lines come back', () => {
   });
 });
 
+describe('lines broken by the renderer', () => {
+  /** Free reflow in a narrow window: every line with its bars and what its staff shows. */
+  const reflow = (song, width = 375) => {
+    const box = document.createElement('div');
+    box.innerHTML = new ScoreRenderer().toSvg(song, width);
+    return [...box.querySelectorAll('g.system')].map((el) => ({ el, first: num(el, 'data-start-measure'), last: num(el, 'data-end-measure') }));
+  };
+  const sixteenths = (pitch) => Array.from({ length: 16 }, () => ({ pitch, length: '1/16' }));
+  // Bar 1 is full, so a line starts at bar 2, where the staff has `n` lines; the five come back in bar 3.
+  const song = (n, { change = [], late = quarters('C4'), extra = {}, others = [] } = {}) => songOf([voice('a', [sixteenths('C5'), sixteenths('C5'), lines(n), empty, ...change, lines(5), late], extra), ...others]);
+  const second = (...args) => {
+    const line = reflow(song(...args)).find((s) => s.first === 2);
+    expect(line.last).toBe(3);
+    return line.el;
+  };
+
+  test.each([0, 1])('a clef stands at the start if the five lines come back for notes, after %i lines', (n) => {
+    const el = second(n);
+    const [only, ...more] = clefs(staffOf(el, 'a'));
+    expect(more).toEqual([]);
+    expect([only.name, only.full]).toEqual(['gClef', true]);
+    expect(keyX(staffOf(el, 'a')) - only.x).toBeGreaterThan(2 * SP);
+    expect(only.x).toBeLessThan(heads(el)[0]);
+  });
+
+  test('not if only rests follow, nor if a clef comes with the lines', () => {
+    expect(clefs(second(0, { late: Array.from({ length: 4 }, () => ({ length: '1/4' })) }))).toEqual([]);
+    const all = clefs(second(0, { change: [clef('bass')] }));
+    expect(all.map((c) => c.name)).toEqual(['fClef']);
+    expect(all[0].x).toBeGreaterThan(3 * SP);
+  });
+
+  test('so it does for notes the file leaves without lines', () => {
+    const el = second(0, { change: [{ pitch: 'C4', length: '1/4' }, { length: '1/4', hidden: true }], late: [{ length: '1/2' }] });
+    expect(clefs(staffOf(el, 'a')).map((c) => c.name)).toEqual(['gClef']);
+  });
+
+  test('it is the clef the notes are read in', () => {
+    const notes = [sixteenths('C5'), sixteenths('C5'), lines(0), clef('bass'), empty, clef('treble'), lines(5), quarters('C4')];
+    const line = reflow(songOf([voice('a', notes)])).find((s) => s.first === 2);
+    expect(line.last).toBe(3);
+    expect(clefs(line.el).map((c) => c.name)).toEqual(['gClef']);
+  });
+
+  test('a line that ends before the notes has none, and given line breaks keep the look of the original', () => {
+    const plain = songOf([voice('a', [quarters(), lines(0), empty, lines(5), quarters('C4')])]);
+    expect(clefs(draw(plain, [0, 1, 2])[1])).toEqual([]);
+    expect(clefs(draw(plain, [0, 1])[1])).toEqual([]);
+    const long = songOf([voice('a', [sixteenths('C5'), sixteenths('C5'), lines(0), ...Array.from({ length: 14 }, () => sixteenths('C5').map((s) => ({ ...s, hidden: true }))), lines(5), quarters('C4')])]);
+    const bare = reflow(long).filter((s) => s.first >= 2 && s.last < 16);
+    expect(bare.length).toBeGreaterThan(0);
+    for (const s of bare) expect(clefs(s.el)).toEqual([]);
+  });
+
+  test.each([320, 375, 500, 700, 1000])('every note on five lines has a clef before it on its line, at %i px', (width) => {
+    const notes = [quarters(), lines(0), empty, empty, lines(5), quarters('C4'), lines(1), empty, clef('bass'), empty, lines(5), quarters('C3'), lines(0), empty, lines(5), quarters('C3')];
+    for (const { el } of reflow(songOf([voice('a', notes)]), width)) {
+      const first = Math.min(...heads(el));
+      if (first < Infinity) expect(Math.min(...clefs(el).map((c) => c.x))).toBeLessThan(first);
+    }
+  });
+});
+
 describe('five lines before a short barline', () => {
   const notes = (n = 4) => [...quarters().slice(0, n), ...Array.from({ length: 4 - n }, () => ({ length: '1/4', hidden: true }))];
 

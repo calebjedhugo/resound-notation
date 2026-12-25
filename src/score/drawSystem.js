@@ -184,9 +184,9 @@ export class SystemDrawer {
     const { model } = this;
     const sizes = this.score.sizes.slice(this.first, this.last + 1);
     const staves = this.shown().map((s) => s.staff);
-    this.clefW = this.score.clefColumn(this.first, staves);
+    this.clefW = this.score.clefColumn(this.first, this.last, staves);
     this.keyW = this.score.keyColumn(this.first, staves);
-    this.preludeW = this.score.preludeWidth(this.first, staves);
+    this.preludeW = this.score.preludeWidth(this.first, this.last, staves);
     this.nameW = this.score.nameWidth(this.isFirst);
     const x0 = this.nameW;
     this.x0 = x0;
@@ -369,9 +369,10 @@ export class SystemDrawer {
     const sb0 = staff.bars[this.first];
     const gap = SIG_GAP / this.k;
     let x = this.x0 + gap;
-    if (!sb0.clefless) this.drawClef(s, sb0.clef, x, 1);
+    const clef0 = this.score.lineClef(staff, this.first, this.last);
+    if (clef0) this.drawClef(s, clef0, x, 1);
     x = this.x0 + this.clefW / this.k;
-    this.drawKey(s, keySigns(sb0.keyShown), sb0.clef, x + gap);
+    this.drawKey(s, keySigns(sb0.keyShown), clef0 || sb0.clef, x + gap);
     if (this.keyW) x += this.keyW / this.k + gap;
     if (sb0.timeShown) this.drawTime(s, sb0.timeShown, x + gap);
     for (const b of this.bars) {

@@ -999,7 +999,7 @@ export function breakSystems(sizes, available) {
       ideal += airy[j];
       least += tight[j];
       fix += fixed(j, j === i);
-      const room = available(i) - fix - courtesy(j + 1);
+      const room = available(i, j) - fix - courtesy(j + 1);
       const fits = room >= least;
       // The next bar may need no courtesy signature, so look a little further.
       if (!fits && j > i) { if (room + courtesy(j + 1) < least) break; continue; } // eslint-disable-line no-continue

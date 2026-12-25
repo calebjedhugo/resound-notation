@@ -96,7 +96,7 @@ export class ScoreRenderer {
    * @param {number} [options.minScale=0.75] - how far one too-wide bar may shrink the
    *   whole score; past that only its own line shrinks
    * @param {number[]} [options.lineBreaks] - start a line at exactly these bars
-   *   (0-based) instead of reflowing; a line that does not fit is shrunk
+   *   (0-based), as the engraver of the original did, instead of reflowing; a line that does not fit is shrunk
    * @param {number} [options.staffGap=120] - least space between the staves of two
    *   players, in units of 1/20 staff space; marks between them may open it farther,
    *   and beside a bracketed family it is three staff spaces more
@@ -136,8 +136,21 @@ export class ScoreRenderer {
   // Measured from the staves it prints. Which these are is known once its bars
   // are; before that every staff counts, so that no line gets too full.
 
-  clefColumn(bi, staves = this.model.staves) {
-    const widest = Math.max(0, ...staves.map((s) => (s.bars[bi].clefless ? 0 : clefWidth(s.bars[bi].clef) * s.size)));
+  /**
+   * The clef a staff prints at the start of a line from bar `bi` to `last`, or null.
+   * One without its five lines prints none. But lines that come back for notes show
+   * none either if it is the old one, so where the renderer breaks the lines, that
+   * clef stands at the start. Given line breaks are the engraver's own, who knew this.
+   */
+  lineClef(staff, bi, last) {
+    if (!staff.bars[bi].clefless) return staff.bars[bi].clef;
+    if (this.options.lineBreaks) return null;
+    for (let i = bi; i <= last; i += 1) if (staff.bars[i].reads !== undefined) return staff.bars[i].reads;
+    return null;
+  }
+
+  clefColumn(bi, last, staves = this.model.staves) {
+    const widest = Math.max(0, ...staves.map((s) => { const clef = this.lineClef(s, bi, last); return clef ? clefWidth(clef) * s.size : 0; }));
     return widest && SIG_GAP + widest;
   }
 
@@ -145,9 +158,9 @@ export class ScoreRenderer {
     return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, s.size))));
   }
 
-  preludeWidth(bi, staves) {
+  preludeWidth(bi, last, staves) {
     const signatures = signatureWidth(this.keyColumn(bi, staves), this.sizes[bi].timeW);
-    return this.clefColumn(bi, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
+    return this.clefColumn(bi, last, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
   }
 
   /** Notes stand closer to a bare clef than to a key or time signature. */
@@ -627,7 +640,7 @@ export class ScoreRenderer {
     const s = this.sizes[i];
     const next = this.sizes[i + 1];
     const courtesy = next ? signatureWidth(next.keyW, next.timeW) : 0;
-    return this.preludeWidth(i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy + 8;
+    return this.preludeWidth(i, i) + this.nameWidth(i === 0) + s.lead + s.minSum + s.tail + courtesy + 8;
   }
 
   /**
@@ -652,7 +665,7 @@ export class ScoreRenderer {
     this.used = new Set();
     this.pixels = k * (this.options.pixelRatio || globalThis.devicePixelRatio || 1);
     const usable = width - 4;
-    const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i) => usable - this.preludeWidth(i) - this.nameWidth(i === 0));
+    const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i, last) => usable - this.preludeWidth(i, last) - this.nameWidth(i === 0));
     let y = 0;
     const right = width;
     const parts = [];
