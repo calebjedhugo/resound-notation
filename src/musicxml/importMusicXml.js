@@ -42,12 +42,13 @@ const BAR_STYLES = {
 // 2-space type goes with symbols of normal size. A music font is 4 spaces tall there.
 const NORMAL = 0.5;
 const SMALL = 0.65 * NORMAL; // the sharp or flat beside a trill
-const METRONOME = NORMAL / 0.7; // texts draw these notes smaller than other symbols
+const MUSIC_PAREN = 0.55;
+const SEGNO = NORMAL / 0.7; // texts draw it smaller than other symbols
 const MAESTRO = {
   '#': ['accidentalSharp', NORMAL], b: ['accidentalFlat', NORMAL], n: ['accidentalNatural', NORMAL],
   I: ['accidentalSharp', SMALL], i: ['accidentalFlat', SMALL],
-  h: ['metNoteHalfUp', METRONOME], q: ['metNoteQuarterUp', METRONOME], e: ['metNote8thUp', METRONOME],
-  x: ['metNote16thUp', METRONOME], '.': ['metAugmentationDot', METRONOME], '%': ['segno', METRONOME],
+  h: ['noteHalfUp', 1], q: ['noteQuarterUp', 1], e: ['note8thUp', 1], x: ['note16thUp', 1],
+  '.': ['metAugmentationDot', 1], '%': ['segno', SEGNO],
   '*': ['keyboardPedalUp', NORMAL],
 };
 const SYMBOL_FONTS = {
@@ -57,6 +58,8 @@ const SYMBOL_FONTS = {
   jazz: MAESTRO,
   webdings: { 5: ['arrowheadBlackUp', 1], 6: ['arrowheadBlackDown', 1] },
 };
+// MaestroTimes, a text font, draws its notes at this share of what the music font has at the same size.
+const MAESTRO_TIMES = 0.78;
 const STAFF_DISTANCE = 80; // tenths between two staves of one part, where the file gives none
 // Looks one part may have alone; double and final barlines belong to the whole score.
 const OWN_BARLINES = new Set(['none', 'short', 'tick', 'dashed', 'dotted']);
@@ -290,29 +293,52 @@ function nestTuplets(items, report) {
   return root.notes;
 }
 
-/** One <words> or <symbol> as runs of text and symbols. */
-function readRuns(d, report, where) {
+const hundredth = (v) => Math.round(v * 100) / 100;
+/** The size of an element's type in staff spaces, if the file gives one. */
+const typeSize = ({ attrs }) => (attrs['font-size'] ? hundredth(Number(attrs['font-size']) / pointsPerSpace) : undefined);
+const fontOf = ({ attrs }) => (attrs['font-family'] || '').split(',')[0].trim();
+
+/** One <words> or <symbol> as runs of text and symbols; `beside` are all those of its direction. */
+function readRuns(d, beside, report, where) {
   const { attrs } = d;
-  const size = attrs['font-size'] ? Number(attrs['font-size']) / pointsPerSpace : undefined;
+  const size = typeSize(d);
   const run = (content, scale = 1) => ({
     ...content,
     ...(attrs['font-style'] === 'italic' ? { italic: true } : {}),
     ...(attrs['font-weight'] === 'bold' ? { bold: true } : {}),
-    ...(size ? { size: Math.round(size * scale * 100) / 100 } : {}),
+    ...(size ? { size: hundredth(size * scale) } : {}),
     ...(attrs.enclosure && attrs.enclosure !== 'none' ? { enclosure: attrs.enclosure } : {}),
   });
-  if (d.name === 'symbol') return [run({ glyph: d.text.trim() })];
-  const font = (attrs['font-family'] || '').split(',')[0].trim();
+  if (d.name === 'symbol') {
+    const glyph = d.text.trim();
+    // Finale names a note that is a letter of a text font, but not the font, nor its size.
+    const words = !size && /^metNote/.test(glyph) && beside.find((w) => fontOf(w) === 'MaestroTimes' && typeSize(w));
+    return [words ? { glyph: glyph.replace('metNote', 'note'), size: hundredth(typeSize(words) * MAESTRO_TIMES) } : run({ glyph })];
+  }
+  const font = fontOf(d);
   const symbols = SYMBOL_FONTS[font.toLowerCase()];
   if (!symbols) return [run({ text: d.text })];
-  // Spaces and parentheses are the same in every font.
+  // Spaces and parentheses stay text; those of a music font are smaller than the size of its type says.
   return (d.text.match(/[\s()]+|[^\s()]/gu) || []).flatMap((c) => {
-    if (/[\s()]/.test(c)) return [run({ text: c })];
+    if (/[\s()]/.test(c)) return [run({ text: c }, MUSIC_PAREN)];
     if (symbols[c]) return [run({ glyph: symbols[c][0] }, symbols[c][1])];
     report.add(`character "${c}" in the font ${font}`, where);
     return [];
   });
 }
+
+/**
+ * The sizes of a metronome mark: a text font has its note and number in one
+ * type, the music font only the note, and Finale sets the number half as large.
+ */
+function metronomeSizes(d) {
+  const size = typeSize(d);
+  if (!size) return {};
+  return SYMBOL_FONTS[fontOf(d).toLowerCase()] ? { size: Math.max(2, size / 2), noteSize: size } : { size };
+}
+
+/** How a rehearsal letter looks, as far as the file says. */
+const letterType = (d) => ({ ...(typeSize(d) ? { size: typeSize(d) } : {}), ...(d.attrs['font-weight'] ? { bold: d.attrs['font-weight'] === 'bold' } : {}) });
 
 function readDirection(el, report, where) {
   const out = [];
@@ -324,15 +350,17 @@ function readDirection(el, report, where) {
   let runs = null;
   const flushText = () => {
     if (runs && runs.length === 1 && placement === 'below' && (runs[0].text || '').trim() === 'n') out.push({ dynamic: 'n', ...base }); // niente
-    else if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base });
+    else if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base, ...(runs[0].size ? { size: runs[0].size, bold: Boolean(runs[0].bold) } : {}) });
     else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
     runs = null;
   };
-  for (const dt of childrenOf(el, 'direction-type')) {
+  const types = childrenOf(el, 'direction-type');
+  const texts = types.flatMap((dt) => childrenOf(dt, 'words'));
+  for (const dt of types) {
     for (const d of dt.children) {
       const { type, number = '1' } = d.attrs;
       if (d.name === 'words' || d.name === 'symbol') {
-        for (const run of readRuns(d, report, where)) {
+        for (const run of readRuns(d, texts, report, where)) {
           if (/^keyboardPedal(Ped|Up)$/.test(run.glyph)) {
             flushText();
             out.push({ pedal: run.glyph === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
@@ -360,12 +388,12 @@ function readDirection(el, report, where) {
           const units = childrenOf(d, 'beat-unit').map((u) => LENGTHS[u.text.trim()]);
           const dots = childrenOf(d, 'beat-unit-dot').length;
           const per = childText(d, 'per-minute');
-          if (units.length === 1 && per) out.push({ tempo: { beat: units[0], ...(dots ? { dotted: dots } : {}), bpm: per }, ...base, ...playTempo });
-          else if (units.length === 2) out.push({ tempo: { beat: units[0], equals: units[1] }, ...base });
+          if (units.length === 1 && per) out.push({ tempo: { beat: units[0], ...(dots ? { dotted: dots } : {}), bpm: per, ...metronomeSizes(d) }, ...base, ...playTempo });
+          else if (units.length === 2) out.push({ tempo: { beat: units[0], equals: units[1], ...metronomeSizes(d) }, ...base });
           else report.add('metronome mark with an unusual form', where);
           break;
         }
-        case 'rehearsal': out.push({ rehearsal: d.text.trim(), ...base, ...(d.attrs.enclosure ? { enclosure: d.attrs.enclosure } : {}) }); break;
+        case 'rehearsal': out.push({ rehearsal: d.text.trim(), ...base, ...letterType(d), ...(d.attrs.enclosure ? { enclosure: d.attrs.enclosure } : {}) }); break;
         case 'bracket':
         case 'dashes':
           if (type !== 'continue') {

@@ -1,0 +1,46 @@
+/** Sizes of texts, and what is special about notes inside them: "Allegro ♩. = 60-72". */
+import { SP, GLYPHS, box } from './metrics.js';
+
+/** Sizes of type, in staff spaces. */
+export const TYPE = { least: 1.1, usual: 1.75, tempo: 2, letter: 2.2, most: 6 };
+export const textSize = (size = TYPE.usual, most = TYPE.most) => Math.max(TYPE.least, Math.min(most, size)) * SP;
+
+// A note from the foot of its head to the tip of its stem, in sizes of the type:
+// `metNote...` is a letter of a text font, `note...` with a size a sign of the music font.
+const TALL = { text: 1.3, music: 1.02 };
+/** Beside a note, on top of the word space; between a word and a note, at least. */
+export const NOTE_AIR = 0.1 * SP;
+export const NOTE_APART = 0.6 * SP;
+
+const NOTE = /^(met)?note(whole|half|quarter|8th|16th)/i;
+const nameOf = (r) => r.glyph.replace(/^note/, 'metNote');
+const isNote = (r) => Boolean(r && r.glyph) && NOTE.test(r.glyph) && Boolean(GLYPHS[nameOf(r)]);
+const isDot = (r, before) => Boolean(r) && (r.glyph === 'metAugmentationDot' || (r.glyph === 'articStaccatoAbove' && isNote(before)));
+const isDash = (r, before, after) => r.glyph === 'articTenutoAbove' && Boolean(before && after) && /\d\s*$/.test(before.text) && /^\s*\d/.test(after.text);
+const isWord = (r) => !r.glyph && r.text.trim() !== '';
+
+/** The scale at which a note of this kind has its height, given for a quarter note. */
+const scaleFor = (tall) => { const b = box('metNoteQuarterUp'); return tall / (b.y1 - b.y0); };
+
+/**
+ * The runs of one line, each with the size of its type, `px`. What belongs to a
+ * tempo mark says so: a 'note' with its name and scale, the 'dot' after it, the
+ * 'dash' between two numbers. A note without a size of its own is as large as
+ * the text it stands with, the number after it or else the words before it; so
+ * is a blank beside a note, whatever size it has.
+ */
+export function measureRuns(runs) {
+  return runs.map((r, i) => {
+    const [before, after] = [runs[i - 1], runs[i + 1]];
+    const word = runs.slice(i + 1).find(isWord) || runs.slice(0, i).reverse().find(isWord) || { size: TYPE.tempo };
+    const beside = textSize(word.size);
+    if (isNote(r)) {
+      const tall = r.size && /^note/.test(r.glyph) ? TALL.music * textSize(r.size) : TALL.text * beside;
+      return { ...r, kind: 'note', name: nameOf(r), scale: scaleFor(tall) };
+    }
+    if (isDot(r, before)) return { ...r, kind: 'dot' };
+    if (isDash(r, before, after)) return { ...r, kind: 'dash', px: beside };
+    const blank = !r.glyph && !isWord(r);
+    return { ...r, px: blank && (isNote(before) || isNote(after) || isDot(before, runs[i - 2])) ? beside : textSize(r.size) };
+  });
+}

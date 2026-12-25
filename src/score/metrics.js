@@ -78,11 +78,24 @@ export const width = (name) => { const b = box(name); return b.x1 - b.x0; };
 // Times advance widths, in em. The renderer sets its text in a Times-like
 // face, and a DOM-free layout has to know text widths up front.
 const EM = {};
-const set = (chars, w) => { for (const c of chars) EM[c] = w; };
+const set = (chars, w, table = EM) => { for (const c of chars) table[c] = w; };
 set('bdghknopquvxy0123456789$', 0.5); set('acez', 0.444); set('fr-()[]', 0.333); set('ijlt/\\', 0.278);
 set('s?', 0.4); set('m', 0.778); set('w', 0.722); set('ADGHKNOQUVXY', 0.722); set('BCR', 0.667);
 set('ELTZ', 0.611); set('FPS', 0.556); set('I', 0.333); set('J', 0.389); set('M', 0.889); set('W', 0.944);
 set(' .,', 0.25); set(':;!', 0.29); set("'’‘", 0.25); set('"“”', 0.42); set('=+<>', 0.564); set('–', 0.5); set('—', 1); set('|', 0.2); set('&', 0.778); set('%', 0.833);
+const faceOf = (widths) => { const table = {}; widths.forEach(([w, chars]) => set(chars, w, table)); return table; };
+const BOLD = faceOf([
+  [0.22, '|'], [0.25, ' ,.'], [0.278, "'/\\il"], [0.333, '!()-:;[]fjt’‘'], [0.389, 'Is'], [0.444, 'cerz'], [0.5, '$*0123456789?Jagovxy“”–'], [0.555, '"'], [0.556, 'Sbdhknpqu'],
+  [0.57, '+<=>'], [0.611, 'FP'], [0.667, 'BELTZ'], [0.722, 'ACDNRUVXYw'], [0.778, 'GHKOQ'], [0.833, '&m'], [0.944, 'M'], [1, '%W—'],
+]);
+const ITALIC = faceOf([
+  [0.214, "'"], [0.25, ' ,.'], [0.275, '|'], [0.278, '/\\fijlt'], [0.333, '!()-:;I’‘'], [0.389, '[]rsz'], [0.42, '"'], [0.444, 'Jcekvxy'], [0.5, '$*0123456789?Sabdghnopqu–'], [0.556, 'LTYZ“”'],
+  [0.611, 'ABEFPRVX'], [0.667, 'CKNw'], [0.675, '+<=>'], [0.722, 'DGHOQUm'], [0.778, '&'], [0.833, '%MW'], [0.889, '—'],
+]);
+const BOLD_ITALIC = faceOf([
+  [0.22, '|'], [0.25, ' ,.'], [0.278, "'/\\ijlt"], [0.333, '()-:;[]f’‘'], [0.389, '!Irsz'], [0.444, 'cevy'], [0.5, '$*0123456789?Jabdgkopqx“”–'], [0.555, '"'], [0.556, 'Shnu'], [0.57, '+<=>'],
+  [0.611, 'LPTYZ'], [0.667, 'ABCEFKRVXw'], [0.722, 'DGNOQU'], [0.778, '&Hm'], [0.833, '%'], [0.889, 'MW'], [1, '—'],
+]);
 /** Flats, sharps and naturals in a text are music signs, drawn as large as the music at four staff spaces of type. */
 export const SIGNS = { '♭': 'flat', '♮': 'natural', '♯': 'sharp' };
 export const signScale = (size) => size / (4 * SP);
@@ -92,9 +105,10 @@ export const CAPITAL = 0.66;
 for (const [c, glyph] of Object.entries(SIGNS)) EM[c] = LETTER_GAP + width(glyph) * signScale(1);
 
 export function textWidth(text, size, style = {}) {
+  const face = style.bold ? (style.italic ? BOLD_ITALIC : BOLD) : style.italic ? ITALIC : EM;
   let w = 0;
-  for (const c of text) w += EM[c] !== undefined ? EM[c] : 0.5;
-  return w * size * (style.bold ? 1.06 : 1);
+  for (const c of text) w += face[c] ?? EM[c] ?? 0.5;
+  return w * size;
 }
 
 /** Heights a staff's ink reaches, sampled every half space (`step`) along the system. */

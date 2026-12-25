@@ -4,6 +4,7 @@
  * against that skyline from the notes outward, and only then are the staves
  * set apart, so nothing collides whatever the line breaks are.
  */
+import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
@@ -110,6 +111,11 @@ const BAR_NUMBER = {
 };
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const DESCENT = 7; // what a line of text keeps free under its baseline
+const DESCENDER = 0.25; // and so much more, in sizes of type, where that is larger than 2 spaces
+const SYMBOL_MOST = 2.6; // the largest type, in staff spaces, for which a symbol in a text still grows
+const DOT_AIR = 0.25 * SP; // from a note in a text to its dot, at the size of the music
+const BOX_TEXT_AIR = 0.5 * SP; // round other words in a box
+const LETTER_AIR = { least: SP, share: 0.28 }; // round a rehearsal letter, `share` in sizes of its type
 const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes as text
 const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
 const OTTAVA_STEP = 2 * DASH; // a dash of the line and the gap after it
@@ -1363,7 +1369,7 @@ export class SystemDrawer {
         if (!columns.has(key)) columns.set(key, { above, cx, items: [] });
         const [run] = this.runsOf(m.el);
         const rows = run.text.trim().split(/\s+/).map((text) => this.textItem([{ ...run, text }]));
-        columns.get(key).items.push(...(above ? rows.reverse() : rows).map((item) => ({ ...item, h: item.h - 7 })));
+        columns.get(key).items.push(...(above ? rows.reverse() : rows).map((item) => ({ ...item, h: item.h - item.low })));
       }
       const all = [...columns.values()];
       for (const c of all) {
@@ -2785,7 +2791,7 @@ export class SystemDrawer {
   levelInk(it) {
     if (it.hairpin) return [-12, 12];
     if (it.rule) return [5 - RULE_RISE, 11 - RULE_RISE];
-    return it.word ? [15 - it.word.h, 15] : this.dynamicInk(it.size).map((v) => v + 8);
+    return it.word ? [8 + it.word.low - it.word.h, 8 + it.word.low] : this.dynamicInk(it.size).map((v) => v + 8);
   }
 
   /** "cresc." and its like, side by side with the dynamics, or outside them where they have no room. */
@@ -2793,7 +2799,7 @@ export class SystemDrawer {
     s.level = new Map();
     for (const m of this.markers(s, (el) => el.text !== undefined || el.expression !== undefined)) {
       if (!levelWord(m.el) || s.attached.has(m)) continue; // eslint-disable-line no-continue
-      const word = this.textItem(this.wordRuns(m.el));
+      const word = this.fitted(this.textItem(this.wordRuns(m.el)));
       const above = wordsAbove(m.el);
       const at = Math.max(this.x0, Math.min(this.xAt(m.at), this.endX - word.w));
       let x0 = at;
@@ -2984,7 +2990,7 @@ export class SystemDrawer {
     if (it.rule) { this.drawRule(s, { ...this.ruleSpan(it.rule), x: it.x0, x1: it.x1 }, y); return; }
     if (it.word) {
       s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${it.word.svg}</g>`);
-      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7, LABEL);
+      s.sky.add(it.x0, it.x1, y + it.word.low - it.word.h, y + it.word.low, LABEL);
       return;
     }
     if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
@@ -3005,7 +3011,11 @@ export class SystemDrawer {
     return el.text !== undefined ? this.runsOf(el) : [{ text: String(el.expression ?? el.tempoChange), italic: true }];
   }
 
-  /** Text as the song breaks it: the last line stands on the baseline. */
+  /**
+   * Text as the song breaks it: the last line stands on the baseline. An item
+   * is `h` high, of which `low` is under the baseline, and `side` wider than
+   * its text on both sides.
+   */
   textItem(runs) {
     const lines = [[]];
     for (const r of runs) {
@@ -3021,16 +3031,37 @@ export class SystemDrawer {
     const svg = [];
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       svg.unshift(up ? `<g transform="translate(0 ${r1(-up)})">${rows[i].svg}</g>` : rows[i].svg);
-      if (i) up += rows[i].h - 7 + 0.55 * SP;
+      if (i) up += rows[i].h - rows[i].low + rows[i - 1].low + 4;
     }
-    const top = up + rows[0].h - 7;
-    return { w, ...this.boxed(svg, w, top, enclosure) };
+    return { w, ...this.boxed(svg, w, up + rows[0].h - rows[0].low, rows[rows.length - 1].low, enclosure) };
   }
 
-  /** A rectangle round a text, if it has one. `side` is how far it stands out. */
-  boxed(parts, w, top, enclosure) {
-    if (!enclosure) return { h: top + 7, side: 0, svg: parts.join('') };
-    return { h: top + 15, side: 8, svg: `${parts.join('')}<rect x="-7" y="${r1(-top - 6)}" width="${r1(w + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>` };
+  /** A rectangle round a text, if it has one. */
+  boxed(parts, w, top, low, enclosure) {
+    if (!enclosure) return { h: top + low, low, side: 0, svg: parts.join('') };
+    const foot = low + 8; // the descenders have air under them too
+    return { h: top + BOX_TEXT_AIR + foot + 2, low: foot + 1, side: BOX_TEXT_AIR + 1, svg: parts.join('') + this.frame(-BOX_TEXT_AIR, -top - BOX_TEXT_AIR, w + 2 * BOX_TEXT_AIR, top + BOX_TEXT_AIR + foot) };
+  }
+
+  frame(x, y, w, h) { return `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="none" stroke="currentColor" stroke-width="2.4"/>`; }
+
+  /** A rehearsal letter in the middle of its box, which is a square unless the letters are wider. */
+  rehearsalItem({ rehearsal, size: type = TYPE.letter, bold = true }) {
+    const text = String(rehearsal);
+    const size = textSize(type);
+    const w = textWidth(text, size, { bold });
+    const top = size * CAPITAL;
+    const air = Math.max(LETTER_AIR.least, LETTER_AIR.share * size);
+    const side = air + Math.max(0, top - w) / 2;
+    return { w, h: top + 2 * air + 2, low: air + 1, side: side + 1, svg: this.letters(text, 0, 0, size, { bold }) + this.frame(-side, -top - air, w + 2 * side, top + 2 * air) };
+  }
+
+  /** An item made as small as it takes to fit into one line of music. */
+  fitted(item) {
+    const k = (this.endX - this.x0) / (item.w + 2 * item.side);
+    if (k >= 1) return item;
+    const [w, h, low, side] = [item.w, item.h, item.low, item.side].map((v) => v * k);
+    return { w, h, low, side, svg: `<g transform="scale(${Math.floor(k * 1000) / 1000})">${item.svg}</g>` };
   }
 
   /**
@@ -3059,57 +3090,87 @@ export class SystemDrawer {
     let x = 0;
     const parts = [];
     let top = 0;
+    let low = DESCENT;
     let enclosure = false;
-    const nameOf = (r) => TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
+    let air = 0; // to leave after a note
+    let ink = { x1: 0, end: '' }; // the last letter so far
+    let note = null;
+    const nameOf = (r) => TEXT_GLYPHS[r.glyph] || r.glyph;
     const isSign = (r) => Boolean(r && r.glyph) && Object.values(SIGNS).includes(nameOf(r));
-    const sizeOf = (r, most = 52) => Math.max(22, Math.min(most, (r.size || 1.75) * SP));
     // A sign with a blank of its own before it stands at its letter all the same.
-    const inked = runs.filter((r, i) => r.glyph || r.text.trim() || !isSign(runs[i + 1]));
+    const inked = measureRuns(runs.filter((r, i) => r.glyph || r.text.trim() || !isSign(runs[i + 1])));
     const words = inked.find((r) => !r.glyph && r.text.trim());
     for (const r of inked) {
-      const size = sizeOf(r);
+      if (r.kind !== 'dot') x += air;
+      air = 0;
       if (isSign(r)) {
-        const own = sizeOf(r, 4 * SP);
+        const own = textSize(r.size, 4);
         const from = x && x + LETTER_GAP * own;
-        const sign = this.sign(nameOf(r), from, 0, own, words && sizeOf(words));
+        const sign = this.sign(nameOf(r), from, 0, own, words && words.px);
         parts.push(sign.svg);
         x = from + width(nameOf(r)) * signScale(own);
         top = Math.max(top, sign.top);
-        continue; // eslint-disable-line no-continue
-      }
-      top = Math.max(top, size * 0.72);
-      if (r.glyph) {
+      } else if (r.kind === 'note') {
+        const b = box(r.name);
+        if (ink.end === '=') x += NOTE_AIR;
+        else if (ink.end && !/[([]/.test(ink.end)) x = Math.max(x, ink.x1 + NOTE_APART);
+        parts.push(this.glyph(r.name, x - b.x0 * r.scale, -b.y1 * r.scale, r.scale));
+        x += (b.x1 - b.x0) * r.scale;
+        top = Math.max(top, (b.y1 - b.y0) * r.scale);
+        note = r;
+        air = NOTE_AIR;
+        ink = { x1: x, end: '' };
+      } else if (r.kind === 'dot') {
+        const k = note ? note.scale : 1;
+        x += DOT_AIR * k;
+        parts.push(this.glyph('metAugmentationDot', x, -box('metNoteQuarterUp').y1 * k, k));
+        x += width('metAugmentationDot') * k;
+        air = NOTE_AIR;
+      } else if (r.kind === 'dash') {
+        const y = -r.px * CAPITAL / 2;
+        parts.push(line(x + 0.1 * r.px, y, x + 0.4 * r.px, y, 0.06 * r.px));
+        x += r.px / 2;
+      } else if (r.glyph) {
         const name = nameOf(r);
+        const size = Math.min(r.px, SYMBOL_MOST * SP);
+        top = Math.max(top, size * 0.72);
         if (GLYPHS[name]) {
-          const k = /^ottava/.test(name) ? OTTAVA : size / 40 * (/^met|segno|coda/.test(name) ? 0.7 : 1);
+          const k = /^ottava/.test(name) ? OTTAVA : size / 40 * (/segno|coda/.test(name) ? 0.7 : 1);
           const b = box(name);
-          const y = /^(accidental|notehead)/.test(name) ? -size * 0.3 : name === 'metAugmentationDot' ? -4 : /segno|coda/.test(name) ? -b.y1 * k : 0;
+          const y = /^(accidental|notehead)/.test(name) ? -size * 0.3 : /segno|coda/.test(name) ? -b.y1 * k : 0;
           const pad = /^arrowhead/.test(name) ? size * 0.156 : 0; // clear on both sides, on top of the space the text has
           parts.push(this.glyph(name, x + pad - b.x0 * k, y, k));
           x += (b.x1 - b.x0) * k + (2 * pad || 4);
           top = Math.max(top, -(b.y0 * k + y));
         }
-        continue; // eslint-disable-line no-continue
+      } else {
+        const text = r.text.replace(/\s+/g, ' ');
+        const shown = text.trimEnd();
+        if (r.enclosure) enclosure = true;
+        if (shown) {
+          ink = { x1: x + textWidth(shown, r.px, r), end: shown.slice(-1) };
+          top = Math.max(top, r.px * 0.72);
+          low = Math.max(low, DESCENT + (r.px - 2 * SP) * DESCENDER);
+        }
+        parts.push(this.letters(text, x, 0, r.px, { italic: r.italic, bold: r.bold }));
+        x += textWidth(text, r.px, r);
       }
-      const text = r.text.replace(/\s+/g, ' ');
-      if (r.enclosure) enclosure = true;
-      parts.push(this.letters(text, x, 0, size, { italic: r.italic, bold: r.bold }));
-      x += textWidth(text, size, r);
     }
-    return { w: x, ...this.boxed(parts, x, top, enclosure) };
+    return { w: x, ...this.boxed(parts, x, top, low, enclosure) };
   }
 
-  tempoItem(t) {
-    const runs = [];
-    if (t.text) runs.push({ text: `${t.text}  `, bold: true, size: 1.9 });
+  /** "Allegro ♩ = 120". `size` is that of the numbers; `noteSize` makes the note a sign of the music font in a type of its own. */
+  tempoItem({ text, bpm, beat = '1/4', dotted, equals, size = TYPE.tempo, noteSize }) {
     const NOTE = {
       '1/1': 'Whole', '1/2': 'Half', '1/4': 'Quarter', '1/8': '8th', '1/16': '16th', '3/8': 'Quarter', '3/4': 'Half', '3/16': '8th',
     };
-    const note = (beat, dotted) => { runs.push({ glyph: `metNote${NOTE[beat] || 'Quarter'}Up` }); if (dotted || /^3\//.test(beat)) runs.push({ glyph: 'metAugmentationDot' }); };
-    if (t.bpm !== undefined || t.equals) {
-      note(t.beat || '1/4', t.dotted);
-      if (t.equals) { runs.push({ text: ' = ', size: 1.7 }); note(t.equals); } else runs.push({ text: ` = ${t.bpm}`, size: 1.7 });
-    }
+    const note = (value, dots) => [
+      { glyph: `${noteSize ? 'note' : 'metNote'}${NOTE[value] || 'Quarter'}Up`, size: noteSize },
+      ...(dots || /^3\//.test(value) ? [{ glyph: 'metAugmentationDot' }] : []),
+    ];
+    const runs = text ? [{ text: `${text}  `, bold: true, size }] : [];
+    if (equals) runs.push(...note(beat, dotted), { text: ' = ', size }, ...note(equals));
+    else if (bpm !== undefined) runs.push(...note(beat, dotted), { text: ` = ${bpm}`, size });
     return this.textItem(runs);
   }
 
@@ -3160,7 +3221,7 @@ export class SystemDrawer {
       return above ? Math.min(s.sky.topIn(x0, x1), ...ys.map((y) => y - 2)) : Math.max(s.sky.bottomIn(x0, x1), ...ys.map((y) => y + 2));
     };
     for (const t of row) {
-      if (t.item) wants.push(above ? ink(t.x - t.item.side, t.x1 + t.item.side) - pad - 7 : Math.max(88, ink(t.x - t.item.side, t.x1 + t.item.side) + pad) + t.item.h - 7);
+      if (t.item) wants.push(above ? Math.min(0, ink(t.x - t.item.side, t.x1 + t.item.side)) - pad - t.item.low : Math.max(88, ink(t.x - t.item.side, t.x1 + t.item.side) + pad) + t.item.h - t.item.low);
       else {
         const far = (x0, x1, reach) => (above ? Math.min(0, ink(x0, x1)) - reach : Math.max(80, ink(x0, x1)) + reach) + RULE_RISE;
         wants.push(far(t.x, t.x1, RULE_CLEAR), ...this.hooks(t).filter((h) => h[1] === above).map((h) => far(h[0] - 4, h[0] + 4, RULE_CLEAR + HOOK)));
@@ -3170,8 +3231,8 @@ export class SystemDrawer {
     const base = above ? Math.min(...wants) : Math.max(...wants);
     // Words that would run right into the ink of the next note stand clear over it (or under it).
     const beside = row.filter((t) => t.item).flatMap(({ x1, item }) => s.sky.boxes
-      .filter((b) => !b.label && b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && b.y0 < base + 7 && b.y1 > base + 7 - item.h)
-      .map((b) => (above ? b.y0 - pad - 7 : b.y1 + pad + item.h - 7)));
+      .filter((b) => !b.label && b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && b.y0 < base + item.low && b.y1 > base + item.low - item.h)
+      .map((b) => (above ? b.y0 - pad - item.low : b.y1 + pad + item.h - item.low)));
     return above ? Math.min(base, ...beside) : Math.max(base, ...beside);
   }
 
@@ -3187,7 +3248,7 @@ export class SystemDrawer {
     for (const t of row) {
       if (t.item) {
         s.out.push(`<g class="${name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
-        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + 7 - t.item.h, base + 7 + (t.item.side ? 2 : 0), LABEL);
+        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + t.item.low - t.item.h, base + t.item.low, LABEL);
       } else this.drawRule(s, t, base);
     }
   }
@@ -3196,7 +3257,7 @@ export class SystemDrawer {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !el.system)) {
       if (s.attached.has(m) || s.level.has(m)) continue; // eslint-disable-line no-continue
-      items.push({ m, item: this.textItem(this.wordRuns(m.el)), above: wordsAbove(m.el) });
+      items.push({ m, item: this.fitted(this.textItem(this.wordRuns(m.el))), above: wordsAbove(m.el) });
     }
     // The part's own copy of a mark already printed for the whole system.
     if (s === this.staves[0]) {
@@ -3432,15 +3493,16 @@ export class SystemDrawer {
       const { el } = m;
       let item;
       if (el.tempo !== undefined) item = this.tempoItem(typeof el.tempo === 'object' ? el.tempo : { text: String(el.tempo) });
-      else if (el.rehearsal !== undefined) item = this.textItem([{ text: String(el.rehearsal), bold: true, size: 2.2, enclosure: 'rectangle' }]);
+      else if (el.rehearsal !== undefined) item = this.rehearsalItem(el);
       else if (el.navigation !== undefined) item = this.textItem([['segno', 'coda'].includes(el.navigation) ? { glyph: el.navigation, size: 2.4 } : { text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
       else item = this.textItem(this.runsOf(el));
+      item = this.fitted(item);
       const key = item.svg + m.at.toFixed(3);
       if (seen.has(key)) continue; // eslint-disable-line no-continue
       seen.add(key);
       const bar = this.model.bars[m.bar];
       let x = Math.abs(m.at - bar.start) < EPS && m.bar !== this.first ? this.bars[m.bar - this.first].x0 + 4 : this.xAt(m.at);
-      if (x + item.w > this.endX && item.w < this.endX - this.x0) x = this.endX - item.w;
+      x = Math.min(x, this.endX - item.w - item.side);
       items.push({ x, x1: x + item.w, item, above: true, m });
     }
     const rules = this.model.staves.flatMap((st) => this.spanners.lines.get(st) || []).filter((l) => l.system && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));

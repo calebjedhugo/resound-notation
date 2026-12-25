@@ -48,7 +48,7 @@ Tuplets nest: `{ tuplet: [3, 2], notes, bracket?, number?, show? }`.
 
 Take no time; sit in `notes[]` before the note they belong to. `offset` moves one by quarter notes.
 
-`{ clef }`, `{ keySignature, keyMode? }`, `{ staffLines }`, `{ dynamic }`, `{ hairpin, start | stop, id }`, `{ text: [{ text, italic?, bold?, size? }] }` (size in staff spaces), `{ tempo: { beat, dotted?, bpm } | { beat, equals } }`, `{ rehearsal }`, `{ ottava: '8va' | '8vb' | 'stop', id }`, `{ line: 'start' | 'stop', id, dash }`, `{ pedal: 'start' | 'stop' }`, `{ navigation }`.
+`{ clef }`, `{ keySignature, keyMode? }`, `{ staffLines }`, `{ dynamic }`, `{ hairpin, start | stop, id }`, `{ text: [{ text, italic?, bold?, size? }] }` (size in staff spaces), `{ tempo: { beat, dotted?, bpm, size?, noteSize? } | { beat, equals, size?, noteSize? } }` (`size` of the number, 2 without it; `noteSize` where the note is a sign of the music font in its own type), `{ rehearsal, size?, bold? }`, `{ ottava: '8va' | '8vb' | 'stop', id }`, `{ line: 'start' | 'stop', id, dash }`, `{ pedal: 'start' | 'stop' }`, `{ navigation }`.
 
 Key changes: naturals before the new key cancel the signs that disappear; all the old ones where sharps give way to flats (or back), where the new key has none, and where `keyMode` changes, even if signs are added. `keyMode` need only be given where it changes. The signature that announces the change at a line end has the same naturals; the line start shows the new key alone. With `keyCancel: 'empty'` in the song, naturals stand only where the new key has no signs.
 
