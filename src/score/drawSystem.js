@@ -876,6 +876,7 @@ export class SystemDrawer {
   drawBeam(s, beam) {
     const notes = beam.entries.filter((e) => !e.rest && !e.hidden && e.sys === this && e.heads.length);
     beam.strokes = null;
+    beam.edge = null;
     const ends = this.brokenEnds(beam);
     if (notes.length < 2 && !(notes.length && (ends.before || ends.after))) { notes.forEach((e) => { const p = []; this.drawStem(s, p, e); this.voiceOut(s, e.voice).push(...p); }); return; }
     if (beam.cross) {
@@ -898,7 +899,7 @@ export class SystemDrawer {
     // A rest with another voice beyond it has nowhere to go: the beam clears it.
     const rests = home === s.staff ? beam.entries.filter((e) => e.rest && !e.hidden && !e.alone && e.restPos === undefined && e.top !== undefined && e.bar >= this.first && e.bar <= this.last) : [];
     const out = this.beamInk(notes, dir, (e, y) => y, ends, rests);
-    if (home === s.staff) beam.strokes = out.strokes;
+    if (home === s.staff) Object.assign(beam, { strokes: out.strokes, edge: out.yAt });
     const target = home === s.staff ? this.voiceOut(s, beam.voice) : t.late;
     target.push(out.svg);
     notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom)));
@@ -1610,7 +1611,6 @@ export class SystemDrawer {
       if (!list.length || e.rest) continue; // eslint-disable-line no-continue
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
       const marcato = list.includes('marcato');
-      const lifted = marcato && e.marksUp && !e.stemDown;
       const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : e.marksUp;
       const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
       const dotted = marcato && !harmonic && list.includes('staccato');
@@ -1624,13 +1624,14 @@ export class SystemDrawer {
       const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
       const split = near.length && near.length < e.heads.length;
-      const cx = harmonic ? harmonic.cx : e.x + e.axis;
+      const mx = harmonic ? harmonic.cx : e.x + e.axis;
       const dir = above ? -1 : 1;
-      const mx = stemSide && !lifted && !harmonic ? e.stemX : cx;
       let y = above ? e.top : e.bottom;
       if (split) y = above ? Math.min(...near) - 10 : Math.max(...near) + 10;
       const tip = split ? e.outerTip : e.stemTip;
       if (stemSide) y = above ? Math.min(tip, y) : Math.max(tip, y);
+      // The middle of the head lies beside the stem: over a rising beam that may be nearer.
+      if (stemSide && !split && e.beam && e.beam.edge) y = dir * Math.max(dir * y, dir * e.beam.edge(mx));
       if (strong) {
         // Clear of the staff and of what stands right over the note, not of what is beside it.
         const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) + 1;
@@ -1757,7 +1758,10 @@ export class SystemDrawer {
       // Over a beam or a flag; else beside the stem, on the side the slur goes.
       if (e.beam && e.beam.cross) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + d * 7 };
       const head = up ? e.top : e.bottom;
-      if (over) return { x: e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * e.stemTip + SLUR_GAP, d * head + OVER_MARK) };
+      if (over) {
+        const marked = d * head > d * e.stemTip;
+        return { x: marked ? e.x + e.axis : e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * e.stemTip + SLUR_GAP, d * head + OVER_MARK) };
+      }
       const y = d * Math.max(d * head + SLUR_GAP, Math.min(d * head + 41, d * e.stemTip - 18));
       const strokes = e.tremoloInk ? e.tremoloInk[1] - e.stemX + 4 : 0;
       return { x: e.stemX + (isStart ? Math.max(12, strokes) : -Math.max(up ? 9 : 13, strokes)), y, beside: true };
