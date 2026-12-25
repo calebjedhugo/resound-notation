@@ -59,7 +59,7 @@ describe('a slur beside the other voice', () => {
 
   test.each([375, 1000])('comes from the line before level and close under its note, over the chord of the other voice (%i px)', (width) => {
     const upper = [up('E4', '1/1', start('below')), up('Ab4', '1/1', stop)];
-    const lower = [{ length: '1/1', hidden: true }, down('C#4', '1/1', { chord: ['Bb3', 'G#3'] })];
+    const lower = [{ length: '1/1', hidden: true }, ['C#4', 'Bb3', 'G#3'].map((pitch) => down(pitch, '1/1'))];
     const [, { heads, slurs: [half] }] = draw(two(upper, lower), width, { lineBreaks: [0, 1] });
     const own = heads.reduce((a, b) => (b.y < a.y ? b : a));
     expect(half.yz - own.y).toBeLessThan(26);

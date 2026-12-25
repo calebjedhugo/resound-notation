@@ -1649,15 +1649,16 @@ export class SystemDrawer {
     if (g) return { x: g.absX + (HEAD_W * GRACE) / 2, y: this.offLine(up ? g.top - 9 : g.bottom + 9, up) };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
     if (e.diamond && e.diamond.above === up) return { x: e.diamond.x + (isStart ? 1 : -1) * (e.diamond.w + 4), y: e.diamond.y };
-    const stemThere = e.value.stem && e.stemTip !== undefined && (up ? !e.stemDown : e.stemDown);
+    const stemTip = e.split ? e.outerTip : e.stemTip;
+    const stemThere = e.value.stem && stemTip !== undefined && (up ? !e.stemDown : e.stemDown);
     const d = up ? -1 : 1;
     if (stemThere) {
       const beam = e.beam ? e.beam.entries.filter((o) => o.stemTip !== undefined && !o.hidden) : [];
       const over = beam.length > 1 ? e !== beam[isStart ? beam.length - 1 : 0] : isStart && e.value.flags;
       // Over a beam or a flag; else beside the stem, on the side the slur goes.
-      if (over || (e.beam && e.beam.cross)) return { x: e.stemX + (isStart ? 2 : -2), y: e.stemTip + d * (e.beam && e.beam.cross ? 7 : SLUR_GAP) };
-      const head = up ? e.top : e.bottom;
-      const y = d * Math.max(d * head + SLUR_GAP, Math.min(d * head + 41, d * e.stemTip - 18));
+      if (over || (e.beam && e.beam.cross)) return { x: e.stemX + (isStart ? 2 : -2), y: stemTip + d * (e.beam && e.beam.cross ? 7 : SLUR_GAP) };
+      const head = e.split ? this.noteEdge(e, up) : up ? e.top : e.bottom;
+      const y = d * Math.max(d * head + SLUR_GAP, Math.min(d * head + 41, d * stemTip - 18));
       const strokes = e.tremoloInk ? e.tremoloInk[1] - e.stemX + 4 : 0;
       return { x: e.stemX + (isStart ? Math.max(12, strokes) : -Math.max(up ? 9 : 13, strokes)), y, beside: true };
     }
@@ -1667,8 +1668,18 @@ export class SystemDrawer {
   /** The stack with an accent under which a slur ends on this note. */
   stackAt(e, up) { return e.stack && e.stack.above === up ? e.stack : null; }
 
-  /** How far a note reaches on one side, with its dots and tenutos but not such a stack. */
-  noteEdge(e, up) { return (this.stackAt(e, up) || { edge: up ? e.top : e.bottom }).edge; }
+  /** The staff that holds a chord's highest or lowest head. */
+  outerStaff(e, up) { return this.staves[e.notes[up ? e.notes.length - 1 : 0].staff.index]; }
+
+  /** How far a note reaches on one side, on its staff there, with its dots and tenutos but not such a stack. */
+  noteEdge(e, up) {
+    const stack = this.stackAt(e, up);
+    if (!e.split) return (stack || { edge: up ? e.top : e.bottom }).edge;
+    const t = this.outerStaff(e, up);
+    const marks = stack ? [] : t.sky.boxes.filter((b) => b.markOf === e);
+    const ink = [...e.heads.filter((h) => h.note.staff === t.staff).map((h) => ({ y0: h.y - h.r, y1: h.y + h.r })), ...marks];
+    return up ? Math.min(...ink.map((b) => b.y0)) : Math.max(...ink.map((b) => b.y1));
+  }
 
   /**
    * A slur on notes with an accent, marcato or staccatissimo on its side. It starts
@@ -1685,10 +1696,12 @@ export class SystemDrawer {
     if (!all[0] && !all[1]) return null;
     const reach = ({ e, g }) => Math.max(...(g ? g.notes : e.notes).map((n) => -d * n.pos));
     const rises = climbs || reach(q.to) > reach(q.from);
-    const over = all.map((stack, i) => (stack ? this.offLine(d * Math.max(...stack.marks.flatMap((m) => m.ink.slice(2)).map((v) => d * v)) + d * SLUR_GAP, up) + off(ends[i]) : null));
+    const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => !e.rest && e.heads);
+    // Marks that stand beyond a note of another voice on the same beat do not take the slur with them.
+    const beyond = (stack, { e }) => near.some((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < EPS && this.outerStaff(o, up) === this.outerStaff(e, up) && d * ((up ? o.top : o.bottom) - stack.edge) > SP / 4);
+    const over = all.map((stack, i) => (stack && !beyond(stack, ends[i]) ? this.offLine(d * Math.max(...stack.marks.flatMap((m) => m.ink.slice(2)).map((v) => d * v)) + d * SLUR_GAP, up) + off(ends[i]) : null));
     // The open end of half a slur keeps level with its note's.
     const outside = ([x, y], i) => [x, over[i] ?? ([A, Z][i] || over[1 - i] === null ? y : d * Math.max(d * y, d * over[1 - i]))];
-    const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => !e.rest && e.heads);
     const inner = near.filter((e) => e.voice === q.from.e.voice && e.notes.some((n) => n.staff === s.staff) && e.at > q.from.e.at + EPS && e.at < q.to.e.at - EPS);
     const run = inner.length > 0 && inner.every((e) => e.accented === (up ? 'above' : 'below'));
     // The notes of other voices are no obstacle for the fit when they lie beyond the slur.
@@ -1999,7 +2012,7 @@ export class SystemDrawer {
     for (const q of list) {
       const a = inside(q.from.e.at);
       const z = inside(q.to.e.at);
-      const home = ({ e, g }) => this.staves[((g ? g.notes : e.heads ? e.notes : [])[0]?.staff || e.staff).index];
+      const home = ({ e, g }) => (!g && e.heads && e.notes.length ? this.outerStaff(e, q.up) : this.staves[(g?.notes[0]?.staff || e.staff).index]);
       // Half of a slur broken over two lines lies on the staff of its one note.
       const half = a !== z ? (a ? q.from : q.to) : null;
       // A stem that ends in a beam between two staves, on the slur's side.
@@ -2007,8 +2020,8 @@ export class SystemDrawer {
       const cross = half ? half.e.crossStaff || tip(half) : a && (q.from.e.crossStaff || q.to.e.crossStaff || tip(q.from) || tip(q.to) || q.from.e.staff !== q.to.e.staff || home(q.from) !== home(q.to));
       const s = half ? home(half) : cross ? home(q.from) : this.staves[q.from.e.staff.index];
       // That tip, and the way to another staff, are known once the staves are placed.
-      const spread = ({ e, g }) => !g && Boolean(e.heads) && e.notes.some((n) => n.staff !== e.notes[0].staff);
-      const wait = cross && ((half ? [half] : [q.from, q.to]).some((o) => tip(o) || spread(o)) || (!half && home(q.from) !== home(q.to)));
+      const outer = ({ e, g }) => !g && e.split && e.value.stem && e.stemDown !== q.up;
+      const wait = cross && ((half ? [half] : [q.from, q.to]).some((o) => tip(o) || outer(o)) || (!half && home(q.from) !== home(q.to)));
       const placed = ({ e, g }) => (g ? g.absX !== undefined : e.x !== undefined);
       if ((a && !placed(q.from)) || (z && !placed(q.to))) continue; // eslint-disable-line no-continue
       const run = () => {
@@ -2040,7 +2053,7 @@ export class SystemDrawer {
           if (cross) {
             // Level with a note that hangs on a beam between the staves, clear of its neighbours' heads.
             const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => e.heads && home({ e }) === s && e.x + HEAD_W > xa && e.x < xz);
-            return up ? Math.min(y, ...near.map((e) => off({ e }) + e.top - 6)) : Math.max(y, ...near.map((e) => off({ e }) + e.bottom + 6));
+            return up ? Math.min(y, ...near.map((e) => off({ e }) + this.noteEdge(e, up) - 6)) : Math.max(y, ...near.map((e) => off({ e }) + this.noteEdge(e, up) + 6));
           }
           const ink = short ? 40 : reach(x0, x1);
           return up ? Math.min(y, -6, ink - 6) : Math.max(y, 86, ink + 6);
@@ -2048,8 +2061,14 @@ export class SystemDrawer {
         const level = A || Z ? null : open(up ? -6 : 86, xa, xz);
         let ya = A ? A.y : level ?? open(Z.y, xa, Math.min(xz, xa + 2 * SP));
         let yz = Z ? Z.y : level ?? open(A.y, Math.max(xa, xz - 2 * SP), xz);
-        const [from, to] = [[xa, ya], [xz, yz]];
         const span = xz - xa;
+        // An end at the tip of a stem far from the other end moves out until the slur is no steeper than 45 degrees.
+        if (A && Z && !small) {
+          const d = up ? -1 : 1;
+          if (tip(q.from)) ya = d * Math.max(d * ya, d * yz - span);
+          if (tip(q.to)) yz = d * Math.max(d * yz, d * ya - span);
+        }
+        const [from, to] = [[xa, ya], [xz, yz]];
         // The end nearer an obstacle moves. Half a slur moves its open end alone, or both.
         const ends = (late) => {
           if (!half) return [!late, late];
