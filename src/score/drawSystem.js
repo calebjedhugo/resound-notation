@@ -645,7 +645,7 @@ export class SystemDrawer {
         for (let p = -edge; p >= pos; p -= 2) this.ledger(ledger, target, p, hx, h.w);
       }
       if (target) this.onStaff(target.index, piece.join(''), hx - 4, hx + h.w + 4, h.y - h.r, h.y + h.r);
-      else { parts.push(...piece); s.sky.add(hx, hx + h.w, h.y - h.r, h.y + h.r); }
+      else { parts.push(...piece); s.sky.add(hx, hx + h.w, h.y - h.r, h.y + h.r, { noteOf: e }); }
     }
     for (const [key, [a, b]] of ledger) {
       const [si, p] = key.split('|');
@@ -718,7 +718,7 @@ export class SystemDrawer {
     }
     parts.push(svg);
     if (e.tremoloInk) s.sky.add(...e.tremoloInk);
-    s.sky.add(e.stemX - 1, e.stemX + (e.value.flags ? 20 : 1), top, bottom);
+    s.sky.add(e.stemX - 1, e.stemX + (e.value.flags ? 20 : 1), top, bottom, { noteOf: e });
   }
 
   /** The highest and the lowest staff these notes are printed on. */
@@ -884,7 +884,7 @@ export class SystemDrawer {
     if (home === s.staff) beam.strokes = out.strokes;
     const target = home === s.staff ? this.voiceOut(s, beam.voice) : t.late;
     target.push(out.svg);
-    notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom)));
+    notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom), { noteOf: e }));
     notes.forEach((e) => { if (e.tremoloInk) t.sky.add(...e.tremoloInk); });
     this.beamSky(t, out);
   }
@@ -1390,7 +1390,7 @@ export class SystemDrawer {
       for (let i = 0; i < 8; i += 1) {
         const [[x0, y0], [x1, y1]] = [at(i / 8), at((i + 1) / 8)];
         const top = ya + d * Math.max(y0, y1);
-        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice });
+        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, at: src.at });
       }
     }
   }
@@ -1692,7 +1692,7 @@ export class SystemDrawer {
     const inner = near.filter((e) => e.voice === q.from.e.voice && e.notes.some((n) => n.staff === s.staff) && e.at > q.from.e.at + EPS && e.at < q.to.e.at - EPS);
     const run = inner.length > 0 && inner.every((e) => e.accented === (up ? 'above' : 'below'));
     // The notes of other voices are no obstacle for the fit when they lie beyond the slur.
-    const heads = near.filter((e) => ![q.from.e.voice, q.to.e.voice].includes(e.voice)).flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).map((h) => [e.x + h.dx + h.w / 2, h.y + off(ends[0])]));
+    const heads = near.filter((e) => !this.ownInk(q, e)).flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).map((h) => [e.x + h.dx + h.w / 2, h.y + off(ends[0])]));
     const meetsHead = (shape) => this.slurPoints(...shape).some(([x, y]) => heads.some(([cx, cy]) => Math.abs(x - cx) < 13 && Math.abs(y - cy) < 11));
     for (const stacks of run ? [] : [[all[0], rises ? all[1] : null], [all[0], null]]) {
       const shift = [0, 0];
@@ -1785,15 +1785,31 @@ export class SystemDrawer {
   }
 
   /**
+   * Does what starts at a beat in a voice belong to the slur? Where it leads to
+   * another voice, both are its own, but what one holds or strikes together with
+   * the slur's end in the other is not.
+   */
+  ownInk({ from, to }, { voice, at }) {
+    if (from.e.voice === to.e.voice) return voice === from.e.voice;
+    if (voice === from.e.voice) return at < to.e.at - EPS || at <= from.e.at + EPS;
+    return voice === to.e.voice && (at > from.e.at + EPS || at >= to.e.at - EPS);
+  }
+
+  /** Is this ink a note of another voice on the beat of one of the slur's ends? It never pushes the slur off its own note. */
+  besideEnd(q, { noteOf, accidentalOf }) {
+    const o = noteOf || accidentalOf;
+    return Boolean(o) && !this.ownInk(q, o) && [q.from, q.to].some(({ e }) => Math.abs(e.at - o.at) < EPS);
+  }
+
+  /**
    * Ink of the notes under a slur between two staves: of one staff in its own
    * units, or of all staves, once they are placed, in those of the system. Given
    * the `stacks` its ends stand under, the other marks of its notes count too.
    */
   crossInk(q, only, step, stacks) {
     const ink = new Skyline(0, this.endX + 40, step);
-    const voices = [q.from.e.voice, q.to.e.voice];
     const list = this.staves.flatMap((s) => this.staffEntries(s))
-      .filter((e) => e.heads && voices.includes(e.voice) && e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS);
+      .filter((e) => e.heads && this.ownInk(q, e) && e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS);
     const top = (staff) => (only ? 0 : this.staves[staff.index].y);
     const lead = q.from.g && !q.from.g.after; // it starts left of its own note's accidentals
     for (const e of list) {
@@ -1822,12 +1838,11 @@ export class SystemDrawer {
    */
   slurInk(q, s, up, [xa, ya], [xz, yz], others, stacks) {
     const ink = this.crossInk(q, s, 2);
-    const voices = [q.from.e.voice, q.to.e.voice];
     const signs = []; // already there, by their real shape
     const graces = [];
     const own = (e) => stacks.find((k) => k === e.stack);
     for (const e of this.staffEntries(s)) {
-      if (!voices.includes(e.voice) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
+      if (!this.ownInk(q, e) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
       const under = own(e); // the slur ends under its marks
       if (e.top !== undefined && !e.crossStaff) ink.add(e.x, e.x + (e.rest ? 20 : e.headW), under && up ? under.edge : e.top, under && !up ? under.edge : e.bottom);
       for (const h of e.heads || []) if (h.accidental) signs.push(e.x + h.accidental.dx);
@@ -1840,10 +1855,10 @@ export class SystemDrawer {
       }
     }
     for (const b of s.sky.boxes) {
-      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0) || (b.markOf && own(b.markOf))) continue; // eslint-disable-line no-continue
+      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0) || (b.markOf && own(b.markOf)) || this.besideEnd(q, b)) continue; // eslint-disable-line no-continue
       if (graces.some((g) => b.x0 === g.absX || Math.abs(b.x0 - g.stemX) < 2)) continue; // eslint-disable-line no-continue
       const chord = ya + (yz - ya) * (((b.x0 + b.x1) / 2 - xa) / Math.max(1, xz - xa));
-      if (voices.includes(b.voice || (b.markOf && b.markOf.voice)) || (others && (up ? b.y1 > chord : b.y0 < chord))) ink.add(b.x0, b.x1, b.y0, b.y1);
+      if (this.ownInk(q, b.markOf || b) || (others && (up ? b.y1 > chord : b.y0 < chord))) ink.add(b.x0, b.x1, b.y0, b.y1);
     }
     return ink;
   }
@@ -1856,10 +1871,12 @@ export class SystemDrawer {
   passBy(q, s, shape, from, to, top) {
     const [a, z, up, h1, h2] = shape;
     const d = up ? -1 : 1;
-    const voices = [q.from.e.voice, q.to.e.voice];
-    const others = this.staffEntries(s).filter((e) => e.heads && !voices.includes(e.voice) && e.x < z[0] && e.x + 2 * e.headW > a[0]);
+    const others = this.staffEntries(s).filter((e) => e.heads && !this.ownInk(q, e) && e.x < z[0] && e.x + 2 * e.headW > a[0]);
     const onBeat = (e) => [q.from, q.to].some((o) => Math.abs(o.e.at - e.at) < EPS);
-    const heads = others.flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).map((h) => [e.x + h.dx, e.x + h.dx + h.w, h.y - 9, h.y + 9, onBeat(e)]));
+    const heads = others.flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).flatMap((h) => [
+      [e.x + h.dx, e.x + h.dx + h.w, h.y - 9, h.y + 9, onBeat(e)],
+      ...(h.accidental && onBeat(e) ? signInk(h.accidental.glyph, e.x + h.accidental.dx, h.y, e.scale).map((b) => [...b, true]) : []),
+    ]));
     const stems = others.filter((e) => e.stemTip !== undefined && !e.crossStaff).map((e) => [e.stemX, e.stemX, Math.min(e.top, e.stemTip), Math.max(e.bottom, e.stemTip)]);
     const meets = (points, boxes) => points.some(([x, y]) => boxes.some(([x0, x1, y0, y1]) => x > x0 - 3 && x < x1 + 3 && y > y0 - 3 && y < y1 + 3));
     const hit = top ? heads.filter((h) => meets(this.slurPoints(...shape), [h])) : [];
@@ -2011,7 +2028,11 @@ export class SystemDrawer {
         const music = this.x0 + this.preludeW;
         const xz = Z ? Z.x : this.x1 - 3;
         const xa = A ? (Z ? A.x : Math.min(A.x, xz - SP)) : Math.max(music - SP / 2, Math.min(music, Z ? Z.x - 2 * SP : music));
-        const sky = (x0, x1) => (up ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1));
+        const reach = (x0, x1) => {
+          const sky = new Skyline(0, this.endX + 40);
+          for (const b of s.sky.boxes) if (!this.besideEnd(q, b)) sky.add(b.x0, b.x1, b.y0, b.y1);
+          return up ? sky.topIn(x0, x1) : sky.bottomIn(x0, x1);
+        };
         // Its height is that of the slur's note here, or higher to clear the staff and what is near.
         // A short half keeps its ends level.
         const short = xz - xa < 3 * SP;
@@ -2021,7 +2042,7 @@ export class SystemDrawer {
             const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => e.heads && home({ e }) === s && e.x + HEAD_W > xa && e.x < xz);
             return up ? Math.min(y, ...near.map((e) => off({ e }) + e.top - 6)) : Math.max(y, ...near.map((e) => off({ e }) + e.bottom + 6));
           }
-          const ink = short ? 40 : sky(x0, x1);
+          const ink = short ? 40 : reach(x0, x1);
           return up ? Math.min(y, -6, ink - 6) : Math.max(y, 86, ink + 6);
         };
         const level = A || Z ? null : open(up ? -6 : 86, xa, xz);
@@ -2061,7 +2082,7 @@ export class SystemDrawer {
         this.slurPoints(...shape).forEach(([x1, y1], i, all) => {
           if (!i) return;
           const [x0, y0] = all[i - 1];
-          s.sky.add(x0, x1, Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, { voice: q.from.e.voice });
+          s.sky.add(x0, x1, Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, { voice: q.from.e.voice, at: q.from.e.at });
         });
       };
       if (wait) this.later.push(run); else run();
