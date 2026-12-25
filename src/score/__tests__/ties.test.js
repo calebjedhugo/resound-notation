@@ -141,3 +141,77 @@ describe('ties', () => {
     expect(ties[1].x).toBeGreaterThan(heads[1].x);
   });
 });
+
+describe('the side of a tie', () => {
+  const half = (pitch, extra) => q(pitch, { length: '1/2', ...extra });
+  const halves = (pitches, extra) => pitches.map((pitch) => half(pitch, extra));
+  const two = (...voices) => ({ timeSignature: [4, 4], voices: voices.map((notes, i) => ({ id: `v${i}`, staff: 's', clef: 'treble', keySignature: 'C', notes })) });
+  /** From the highest tie down. */
+  const sides = (song, width) => [...draw(song, width).ties].sort((a, b) => a.y - b.y).map((t) => (t.up ? 'up' : 'down'));
+
+  test.each([['up', 'down'], ['down', 'up']])('between opposite stems it lies above, from head to head (%s, %s)', (first, second) => {
+    for (const width of [375, 700]) {
+      const { ties: [tie], heads: [a, b] } = draw(one([half('B4', { stem: first, ...start }), half('B4', { stem: second, ...stop })]), width);
+      expect(tie.up).toBe(true);
+      expect(a.y - tie.y).toBeGreaterThan(14);
+      // Only a stem that stands on its side moves an end.
+      expect(tie.x - a.x).toBeLessThan(first === 'down' ? 24 : 42);
+      expect(b.x - tie.x1).toBeLessThan(first === 'down' ? 16 : 2);
+    }
+  });
+
+  test('only the tied notes of a chord share the sides out', () => {
+    const lone = one([[half('C4'), half('E4'), half('A4', start)], half('A4', stop)]);
+    expect(sides(lone)).toEqual(['down']);
+    const pair = one([[half('C4'), half('G4', start), half('B4', start)], halves(['G4', 'B4'], stop)]);
+    expect(sides(pair)).toEqual(['up', 'down']);
+  });
+
+  test('inside a chord the two ties of a second part, the others go away from the middle line', () => {
+    const tied = (...pitches) => sides(one([halves(pitches, start), halves(pitches, stop)]));
+    expect(tied('C4', 'F4', 'G4', 'D5')).toEqual(['up', 'up', 'down', 'down']);
+    expect(tied('E4', 'B4', 'F5')).toEqual(['up', 'up', 'down']);
+    expect(tied('C4', 'G4', 'E5')).toEqual(['up', 'down', 'down']);
+  });
+
+  test('two ties on one pitch part', () => {
+    expect(sides(one([halves(['G4', 'G4'], start), halves(['G4', 'G4'], stop)]))).toEqual(['up', 'down']);
+  });
+
+  test('from a note alone it does not run into the chord it reaches', () => {
+    const song = (rest) => one([half('F5', start), [half('F5', stop), ...rest.map((pitch) => half(pitch))]]);
+    expect(sides(song(['A5', 'C6']))).toEqual(['down']);
+    expect(sides(song(['D5', 'A5']))).toEqual(['up']);
+  });
+
+  test('it leads into a voice on the side of that voice', () => {
+    const into = (stem, other) => two(
+      [half('B4', { stem: 'down', ...start }), half('B4', { stem, ...stop })],
+      [{ rest: true, hidden: true, length: '1/2' }, half(other, { stem: stem === 'up' ? 'down' : 'up' })],
+    );
+    expect(sides(into('up', 'E4'))).toEqual(['up']);
+    expect(sides(into('down', 'F5'))).toEqual(['down']);
+  });
+
+  test('both halves of a broken tie lie on one side', () => {
+    const whole = (stem, extra) => half('B4', { stem, ...extra });
+    const song = one([half('D5'), whole('up', start), whole('down', stop), half('D5')]);
+    const { ties } = read(new ScoreRenderer({ lineBreaks: [0, 1] }).setSong(song).toSvg(null, 500));
+    expect(ties.map((t) => t.up)).toEqual([true, true]);
+  });
+
+  test('where voices cross it keeps clear of the other stem', () => {
+    const { ties, stems } = draw(two([half('E4', { stem: 'up', ...start }), half('E4', { stem: 'up', ...stop })], [half('A4', { stem: 'down', ...start }), half('A4', { stem: 'down', ...stop })]));
+    expect(ties).toHaveLength(2);
+    for (const t of ties) for (const { x } of stems) expect(x < t.x - 8 || x > t.x1 + 8).toBe(true);
+  });
+
+  test('a let-ring tie does not seem to reach a note of its own pitch', () => {
+    const gap = (next) => {
+      const { ties: [tie], heads } = draw(one([half('C5', { letRing: true }), half(next)]), 400);
+      return heads[1].x - tie.x1;
+    };
+    expect(gap('C5')).toBeGreaterThan(28);
+    expect(gap('E5')).toBeLessThan(20);
+  });
+});

@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -128,6 +128,9 @@ const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" h
 
 /** Where the song keeps the marks of a note, or of a grace note. */
 const marksOf = (e) => e.el || e.src;
+
+/** Is the note printed with a stem? */
+const hasStem = (e) => e.value.stem && marksOf(e).stem !== 'none';
 
 /** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below, a sharp all four beside its two stems. */
 const signInk = (glyph, x, y, scale = 1) => {
@@ -1348,32 +1351,20 @@ export class SystemDrawer {
       if (src.sys !== this || !src.heads) continue; // eslint-disable-line no-continue
       const target = note.staff === s.staff ? s : this.staves[note.staff.index];
       const y = yOf(note.pos);
-      const chord = src.heads.filter((h) => h.note.staff === note.staff).map((h) => h.note.pos);
-      // Where the stems split no voices, a tie into another stem or into a split voice
-      // keeps its note's stem side, on both lines if it is broken.
-      const lead = t.from.stemSide ? t.from : src;
-      const far = lead === t.from ? t.to : t.from;
-      const turns = lead.stemSide && far && (far.stemDown !== lead.stemDown || (far.forced && !far.stemSide));
       const small = t.g && graceTieSide(t.from, t.g, t.note);
-      let up;
-      if (small) up = small.up;
-      else if (turns) up = !lead.stemDown;
-      else if (src.forced && !src.alone) up = (src.forced === 'up') !== Boolean(src.crossed);
-      else if (chord.length > 1) up = this.chordTieUp(chord, note.pos);
-      else up = src.stemDown;
+      const up = small ? small.up : this.tieUp(t);
       // Between two notes of a chord it lies in the gap between them, else outside the head.
       const d = up ? -1 : 1;
       const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
       // Also from the left head of a second without a stem, when the chord has marks on that side: they stand under its neighbour.
       const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
       const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
-      // Beside a harmonic's diamond too.
-      const inner = small ? small.inner : within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
+      const inner = small ? small.inner : within(t.from) || within(t.to) || aside;
       const own = src.heads.find((h) => h.note === note);
       const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * (small ? 1 : src.scale);
       let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
       let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
-      if (!t.to) xz = this.ringEnd(t.from, note.staff, xa, ya, t.g);
+      if (!t.to) xz = this.ringEnd(t.from, note, xa, ya, t.g);
       // From the line before: from just after the signatures, nearer to them when its note is close.
       if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
       // Where the notes stand close it comes nearer to them, but is always there to see.
@@ -1396,15 +1387,40 @@ export class SystemDrawer {
   }
 
   /**
-   * Side of a tie in a chord. The outer ones go outward, the others away from the
-   * middle line, but not toward a second or into a gap that holds one already.
+   * Which way a tie curves, on both lines if it is broken. In a bar with two voices
+   * that is the side of its voice, or of the one a single tied note leads into; where
+   * the stems divide no voices, the side of its stem. A chord shares its ties out. One
+   * tied note of a single voice has its tie away from the stem, above if the stems
+   * change. From a note alone it does not run into the chord it reaches.
    */
-  chordTieUp(chord, pos) {
-    const list = [...new Set(chord)].sort((a, b) => b - a);
+  tieUp({ from, to, note, toNote }) {
+    const divided = (e) => Boolean(e.forced) && !e.alone;
+    const role = (e) => (e && divided(e) && !e.stemSide ? (e.forced === 'up') !== Boolean(e.crossed) : null);
+    if (role(from) !== null) return role(from);
+    const heads = from.notes.filter((n) => n.staff === note.staff);
+    const tied = heads.filter((n) => tiedOn(n) || n === note);
+    if (tied.length > 1) return divided(from) ? !from.stemDown : this.chordTieUp(tied, note);
+    if (divided(from)) return role(to) ?? !from.stemDown;
+    const turns = Boolean(to) && hasStem(from) && hasStem(to) && to.stemDown;
+    const up = role(to) ?? (from.stemDown || turns);
+    const beyond = (side) => to.notes.some((n) => n.staff === toNote.staff && (side ? n.pos > toNote.pos : n.pos < toNote.pos));
+    return to && heads.length === 1 && beyond(up) && !beyond(!up) ? !up : up;
+  }
+
+  /**
+   * Side of a tie among the tied notes of a chord. The outer ones go outward, two on
+   * one pitch part, as do the two of a second, the others go away from the middle
+   * line; but none goes into a gap that holds one already.
+   */
+  chordTieUp(chord, note) {
+    const list = [...chord].sort((a, b) => b.pos - a.pos);
     let up = true;
-    for (let i = 1; i < list.length && list[i - 1] !== pos; i += 1) {
-      const free = up && list[i - 1] - list[i] > 1;
-      up = i < list.length - 1 && free && (list[i] >= 0 || list[i] - list[i + 1] === 1);
+    for (let i = 1; i < list.length && list[i - 1] !== note; i += 1) {
+      const { pos } = list[i];
+      const over = list[i - 1].pos - pos;
+      const under = i + 1 < list.length ? pos - list[i + 1].pos : Infinity;
+      const outward = (over === 1) === (under === 1) ? pos >= 0 : under === 1;
+      up = under === 0 || (up && over > 0 && under < Infinity && outward);
     }
     return up;
   }
@@ -1416,8 +1432,9 @@ export class SystemDrawer {
     const d = up ? -1 : 1;
     const middle = e.x + own.dx + (own.w || HEAD_W) / 2;
     // A stem on the tie's side, with its flag, or the tremolo of a note without one.
-    const stemmed = e.value.stem && e.el.stem !== 'none';
-    const stem = e.stemDown !== up && (stemmed || tremoloSign(e)) ? (stemmed ? e.stemX : middle) : null;
+    const stem = e.stemDown !== up && (hasStem(e) || tremoloSign(e)) ? (hasStem(e) ? e.stemX : middle) : null;
+    // Where voices cross, the other one's stem passes there too.
+    const others = e.crossed ? e.staff.bars[e.bar].entries.filter((o) => o !== e && !o.hidden && o.heads && Math.abs(o.at - e.at) < EPS && hasStem(o) && o.stemDown !== up).map((o) => o.stemX) : [];
     // A tenuto in the next space of the staff leaves no way under it, only beside it.
     const mark = own.y + d * SP;
     const beside = !inner && stem === null && mark > 0 && mark < 80 && own.y % SP !== 0 && e.articulations.some((k) => k === 'tenuto' || k === 'portato');
@@ -1427,29 +1444,36 @@ export class SystemDrawer {
       let x = middle + (beside ? 17 : 7);
       if (stem !== null && stem > x - 8) x = stem + 16;
       if (stem !== null && e.value.flags && !e.beam) x = Math.max(x, stem + 26 * e.scale);
+      x = Math.max(x, ...others.map((v) => v + 16));
       if (inner) x = Math.max(...near.map((h) => e.x + h.dx + h.w + 16), e.dots ? e.x + e.dotX + (e.dots - 1) * DOT_PITCH * e.scale + 24 : 0);
       return x;
     }
     let x = inner ? Math.min(...near.map((h) => e.x + h.dx - 14)) : middle - (beside ? 17 : 6);
     if (stem !== null && stem < x + 8) x = Math.min(x, stem - 15);
+    x = Math.min(x, ...others.map((v) => v - 15));
     for (const h of e.heads) if (h.accidental && h.note.staff === note.staff && Math.abs(h.y + d * 12 - own.y) < 36) x = Math.min(x, e.x + h.accidental.dx - 5);
     return x;
   }
 
-  /** A tie that only rings on reaches toward what its staff shows next, or to the barline. */
-  ringEnd(e, staff, xa, y, g) {
+  /**
+   * A tie that only rings on reaches toward what its staff shows next, or to the
+   * barline. It ends well before a note of its own pitch, or it would seem to tie it.
+   */
+  ringEnd(e, { staff, pos }, xa, y, g) {
     const b = this.bars.find((q) => e.at < q.bar.start + q.bar.beats - EPS);
     const after = staff.bars[b.bi + 1];
     const past = g && !g.after ? e.at : e.at + e.dur;
-    let end = Math.min(...this.staves[staff.index].cells.filter((c) => c.opens && c.x0 > xa).map((c) => c.x0));
+    const stop = (x, gap = 0.8 * SP, least = 2 * SP) => x - Math.max(5, Math.min(gap, x - xa - least));
+    let end = Math.min(...this.staves[staff.index].cells.filter((c) => c.opens && c.x0 > xa).map((c) => stop(c.x0)));
     for (const o of this.staves.flatMap((q) => q.staff.bars[b.bi].entries)) {
       if (o.hidden || o.at < past - EPS || !(o.rest ? o.staff === staff : o.notes.some((n) => n.staff === staff))) continue; // eslint-disable-line no-continue
       const ink = (o.heads || []).flatMap((h) => [h.dx, h.accidental ? h.accidental.dx : 0]);
-      end = Math.min(end, this.entryX(o) + Math.min(0, ...ink), ...o.graces.map((q) => q.absX).filter((x) => x > xa));
+      const same = (o.heads || []).filter((h) => h.note.staff === staff && h.note.pos === pos).map((h) => stop(this.entryX(o) + h.dx, 1.5 * SP, TIE_MIN));
+      end = Math.min(end, stop(this.entryX(o) + Math.min(0, ...ink)), ...same, ...o.graces.map((q) => q.absX).filter((x) => x > xa).map((x) => stop(x)));
     }
     // Also toward the strokes of a tremolo at its height.
-    for (const k of this.staves[staff.index].sky.boxes) if (k.floatsFrom >= e.at - EPS && k.y0 < y + SP && k.y1 > y - SP) end = Math.min(end, k.x0);
-    if (end < Infinity) return end - Math.max(5, Math.min(0.8 * SP, end - xa - 2 * SP));
+    for (const k of this.staves[staff.index].sky.boxes) if (k.floatsFrom >= e.at - EPS && k.y0 < y + SP && k.y1 > y - SP) end = Math.min(end, stop(k.x0));
+    if (end < Infinity) return end;
     return b.x1 - Math.max(3, b.size.barlineW / this.k) - (after && after.clefBefore ? clefWidth(after.clefBefore) * 0.7 + 10 : 0);
   }
 
@@ -1499,7 +1523,7 @@ export class SystemDrawer {
    * All marks of a note in one stack: dot or line nearest, then the accent.
    * Dots and lines alone may sit in a space of the staff; a stack with an
    * accent or a harmonic's diamond stands wholly outside it. The diamond goes
-   * over dots and lines, under an accent, and a slur meets it at its side.
+   * over dots and lines, under an accent.
    * A slur that ends on the note stays there, under a stack with an accent. With
    * two spaces free in the staff the stack is drawn after it (`afterSlurs`); with
    * less it keeps its place, and drawSlurs moves the slur's end clear of `e.stack`.
@@ -1542,7 +1566,8 @@ export class SystemDrawer {
       if (stemSide) y = above ? Math.min(tip, y) : Math.max(tip, y);
       if (strong) {
         // Clear of the staff and of what stands right over the note, not of what is beside it.
-        const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) + 1;
+        // A diamond is pointed: what is beside its point is not under it.
+        const half = Math.max(...list.map((a) => (a === 'harmonic' ? width(HARMONIC) / 4 : width(`${a}Above`) / 2 + 1)));
         const ink = t.sky.reach(mx - half, mx + half, above, e);
         y = above ? Math.min(y, 0, ink) : Math.max(y, 80, ink);
       }
@@ -1555,10 +1580,11 @@ export class SystemDrawer {
           const w = (b.x1 - b.x0) / 2;
           const mid = y + dir * (0.4 * SP + b.y1);
           t.late.push(this.glyph(HARMONIC, mx - w, mid, 1, ' class="harmonic"'));
+          const foot = y;
           y = mid + dir * b.y1;
-          // A little narrower than it is: ties and slurs start right beside it.
+          // A little narrower than it is: ties start right beside it.
           t.sky.add(mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1, { markOf: e });
-          if (i === list.length - 1) e.diamond = { above, y: mid, x: mx, w };
+          if (i === list.length - 1) e.diamond = { above, x: mx, w, foot, edge: y };
           gap = 0.4 * SP;
           return;
         }
@@ -1642,25 +1668,30 @@ export class SystemDrawer {
     return Boolean(from.g && !to.g && to.e.heads && to.e.at < from.e.at + from.e.dur + EPS);
   }
 
-  /** Where a slur meets a note, on the given side. */
-  slurAnchor(end, up, isStart) {
+  /** Where a slur meets a note, on the given side; `under` a harmonic's diamond or over it. */
+  slurAnchor(end, up, isStart, under) {
     const { e, g } = end;
     if (g && g.tip !== undefined && up !== Boolean(g.stemDown)) return { x: g.stemX + (isStart ? 5 : -2), y: g.tip + (up ? -7 : 7) };
     if (g) return { x: g.absX + (HEAD_W * GRACE) / 2, y: this.offLine(up ? g.top - 9 : g.bottom + 9, up) };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
-    if (e.diamond && e.diamond.above === up) return { x: e.diamond.x + (isStart ? 1 : -1) * (e.diamond.w + 4), y: e.diamond.y };
     const stemTip = e.split ? e.outerTip : e.stemTip;
     const stemThere = e.value.stem && stemTip !== undefined && (up ? !e.stemDown : e.stemDown);
     const d = up ? -1 : 1;
+    // A harmonic's diamond is the outermost head on its side.
+    const diamond = e.diamond && e.diamond.above === up ? e.diamond : null;
+    if (diamond && under && !stemThere) return { x: diamond.x + (isStart ? 8 : -8), y: this.offLine(diamond.foot + d * 8, up), under: diamond };
+    const outside = diamond && { x: diamond.x, y: this.offLine(diamond.edge + d * SLUR_GAP, up), diamond };
+    if (outside && !under) return outside;
     if (stemThere) {
       const beam = e.beam ? e.beam.entries.filter((o) => o.stemTip !== undefined && !o.hidden) : [];
       const over = beam.length > 1 ? e !== beam[isStart ? beam.length - 1 : 0] : isStart && e.value.flags;
       // Over a beam or a flag; else beside the stem, on the side the slur goes.
+      if (over && outside) return outside;
       if (over || (e.beam && e.beam.cross)) return { x: e.stemX + (isStart ? 2 : -2), y: stemTip + d * (e.beam && e.beam.cross ? 7 : SLUR_GAP) };
-      const head = e.split ? this.noteEdge(e, up) : up ? e.top : e.bottom;
+      const head = diamond ? d * Math.max(...e.heads.map((h) => d * h.y + h.r)) : e.split ? this.noteEdge(e, up) : up ? e.top : e.bottom;
       const y = d * Math.max(d * head + SLUR_GAP, d * stemTip - 18);
       const strokes = e.tremoloInk ? e.tremoloInk[1] - e.stemX + 4 : 0;
-      return { x: e.stemX + (isStart ? Math.max(12, strokes) : -Math.max(up ? 9 : 13, strokes)), y, beside: true };
+      return { x: e.stemX + (isStart ? Math.max(12, strokes) : -Math.max(up ? 9 : 13, strokes)), y, beside: true, under: diamond };
     }
     return { x: e.x + e.headW / 2, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
   }
@@ -1864,14 +1895,15 @@ export class SystemDrawer {
     const ink = this.crossInk(q, s, 2);
     const signs = []; // already there, by their real shape
     const graces = [];
-    const own = (e) => stacks.find((k) => k === e.stack);
+    const own = (e) => stacks.find((k) => k === e.stack || k === e.diamond);
     // Near an end it shares with a slur inside it the two may touch.
     const same = (end, o) => end.e === o.e && end.g === o.g;
     const meeting = ({ slur, x0, x1 }) => slur && ((same(slur.from, q.from) && x0 < xa + 3 * SP) || (same(slur.to, q.to) && x1 > xz - 3 * SP));
     for (const e of this.staffEntries(s)) {
       if (!this.ownInk(q, e) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
       const under = own(e); // the slur ends under its marks
-      if (e.top !== undefined && !e.crossStaff) ink.add(e.x, e.x + (e.rest ? 20 : e.headW), under && up ? under.edge : e.top, under && !up ? under.edge : e.bottom);
+      const edge = under && (under.foot ?? under.edge);
+      if (e.top !== undefined && !e.crossStaff) ink.add(e.x, e.x + (e.rest ? 20 : e.headW), under && up ? edge : e.top, under && !up ? edge : e.bottom);
       for (const h of e.heads || []) if (h.accidental) signs.push(e.x + h.accidental.dx);
       for (const g of e.graces) {
         if (g.absX === undefined) continue; // eslint-disable-line no-continue
@@ -1953,6 +1985,24 @@ export class SystemDrawer {
     if (hit.every((h) => h[4])) return shape;
     const moves = ([, y], home) => Array.from({ length: 5 }, (_, i) => 5 * i).filter((v) => !v || v + d * (y - home[1]) <= 2 * SP);
     return best(bows(8).flatMap((h) => moves(a, from).flatMap((da) => moves(z, to).map((dz) => [[a[0], a[1] + d * da], [z[0], z[1] + d * dz], up, ...h]))), heads.filter((h) => !h[4])) || shape;
+  }
+
+  /** What a slur runs through of other voices on the beat of one of its ends: 2 a head, 1 a stem, 0 nothing. */
+  meetsOther(q, s, shape) {
+    const others = this.staffEntries(s).filter((e) => e.heads && !this.ownInk(q, e) && [q.from, q.to].some((o) => Math.abs(o.e.at - e.at) < EPS));
+    const heads = others.flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).map((h) => [e.x + h.dx, e.x + h.dx + h.w, h.y - h.r, h.y + h.r]));
+    const stems = others.filter((e) => e.stemTip !== undefined && !e.crossStaff).map((e) => [e.stemX - 3, e.stemX + 3, Math.min(e.top, e.stemTip), Math.max(e.bottom, e.stemTip)]);
+    const points = this.slurPoints(...shape);
+    const hit = (boxes) => boxes.some(([x0, x1, y0, y1]) => points.some(([x, y]) => x > x0 && x < x1 && y > y0 && y < y1));
+    return hit(heads) ? 2 : Number(hit(stems));
+  }
+
+  /** The diamond of another voice's harmonic on the beat of a slur's end, through which it would run on its way to the other end. */
+  diamondOver({ e: own }, s, up, [x, y], other) {
+    const d = up ? -1 : 1;
+    const met = this.staffEntries(s).find(({ diamond, voice, at }) => diamond && diamond.above === up && voice !== own.voice && Math.abs(at - own.at) < EPS
+      && Math.abs(diamond.x - x) < diamond.w && d * y < d * diamond.edge && d * other[1] > d * diamond.foot);
+    return met && met.diamond;
   }
 
   /** The outer edge of a slur: its point at t, from 0 to 1. */
@@ -2062,11 +2112,13 @@ export class SystemDrawer {
       const wait = cross && ((half ? [half] : [q.from, q.to]).some((o) => tip(o) || outer(o)) || (!half && home(q.from) !== home(q.to)));
       const placed = ({ e, g }) => (g ? g.absX !== undefined : e.x !== undefined);
       if ((a && !placed(q.from)) || (z && !placed(q.to))) continue; // eslint-disable-line no-continue
-      const run = () => {
+      // `over`: what the way over a harmonic's diamond meets, when that under it is tried; -1 if that was no better.
+      const run = (over) => {
+        const inner = over >= 0;
         const { up } = q;
         this.useStaff(wait ? null : s);
-        const A = a ? this.slurAnchor(q.from, up, true) : null;
-        const Z = z ? this.slurAnchor(q.to, up, false) : null;
+        const A = a ? this.slurAnchor(q.from, up, true, inner) : null;
+        const Z = z ? this.slurAnchor(q.to, up, false, inner) : null;
         // From a grace note to its own note or the next one: to the head, not to the stem's end.
         const small = Boolean(A && Z && this.graceSlur(q));
         if (small) this.graceAnchors(A, Z, q.from, q.to, up);
@@ -2104,7 +2156,12 @@ export class SystemDrawer {
         // Between two staves an end at a head stays there: it would come among the notes of the other staff.
         const free = [q.from, q.to].map((end) => home(q.from) === home(q.to) || tip(end));
         const ease = (one, other) => (small || half ? [one, other] : this.ease(one, other, up, free, wait));
-        const [from, to] = ease([xa, ya], [xz, yz]);
+        let [from, to] = ease([xa, ya], [xz, yz]);
+        // It starts or ends outside the diamond of another voice that is in its way, and goes round it.
+        const round = A && Z && !cross && !small ? [this.diamondOver(q.from, s, up, from, to), this.diamondOver(q.to, s, up, to, from)] : [];
+        if (round[0]) from = [round[0].x - round[0].w - 8, from[1]];
+        if (round[1]) to = [round[1].x + round[1].w + 8, to[1]];
+        if (round.some(Boolean)) [from, to] = ease(from, to);
         // The end nearer an obstacle moves. Over one in the middle the slur gets level first, then
         // both its ends move. Half a slur moves its open end alone, or both.
         const ends = (at, lag) => {
@@ -2128,13 +2185,21 @@ export class SystemDrawer {
           // By half spaces first; where that leaves no way between two staves, by the notes' own width.
           for (const others of wait ? [undefined, 2] : cross ? [undefined] : [!(Z && Z.under), false]) {
             const ink = cross ? this.crossInk(q, wait ? null : s, others, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
+            for (const m of round) if (m) ink.add(m.x - m.w, m.x + m.w, Math.min(m.foot, m.edge), Math.max(m.foot, m.edge));
             const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : others ? { limit: 2 * SP } : {});
             if (shape) return { shape, ink: cross || others || (Z && Z.under) ? ink : null };
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
         };
         const under = this.underStacks(q, { s, from, to, A, Z, off, bend, ease, climbs: small });
-        const shape = under || this.passBy(q, s, bend(from, to, []).shape, from, to, cross ? 0 : top);
+        const shape = under || this.passBy(q, s, bend(from, to, [A, Z].flatMap((end) => (end && end.under) || [])).shape, from, to, cross ? 0 : top);
+        // Steeper than a slur may be, or through a head of another voice: it goes under the
+        // diamond to the note itself, if it does not meet more there.
+        if (inner || (over === undefined && !cross && [A, Z].some((end) => end && end.diamond))) {
+          const met = this.meetsOther(q, s, shape);
+          const steep = A && Z && Math.abs(A.y - Z.y) > xz - xa && (up === (A.y < Z.y) ? A : Z).diamond;
+          if (inner ? met > over : steep || met === 2) { run(inner ? -1 : met); return; }
+        }
         const svg = this.slurPath(...shape, q.dashed, grace ? GRACE_SLUR : SLUR_THICK);
         if (wait) { this.overlay.push(svg); return; }
         s.late.push(svg);
@@ -2144,7 +2209,7 @@ export class SystemDrawer {
           s.sky.add(x0, x1, Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, { voice: q.from.e.voice, at: q.from.e.at, slur: q });
         });
       };
-      if (wait) this.later.push(run); else run();
+      if (wait) this.later.push(() => run()); else run();
     }
   }
 
