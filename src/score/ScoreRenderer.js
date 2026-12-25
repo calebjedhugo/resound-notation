@@ -406,7 +406,7 @@ export class ScoreRenderer {
       for (const h of open.values()) found.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
     this.hairpins = withoutOverlaps(found);
-    model.hairpins = this.hairpins;
+    for (const h of this.hairpins) h.staff.bars.find(({ bar }) => h.from < bar.start + bar.beats - EPS).hairpins.push(h);
     // One that leads to a dynamic behind grace notes runs on under these.
     for (const h of this.hairpins) {
       const at = nextDynamic(h, h.to - EPS);

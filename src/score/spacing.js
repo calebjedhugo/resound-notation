@@ -69,7 +69,7 @@ export const DYN_EDGE = 0.2 * SP; // from a dynamic to a barline
 export const HAIRPIN_LEAST = 2.5 * SP; // the shortest hairpin, and the shortest piece of one at a line break
 export const HAIRPIN_AFTER = { gap: 0.8 * SP, least: 0.5 * SP }; // from a mark to the hairpin that starts there
 export const HAIRPIN_BEFORE = { gap: SP, least: 0.6 * SP }; // from a hairpin to the mark that it leads to
-export const HAIRPIN_APART = 4; // between two hairpins that follow each other
+export const HAIRPIN_APART = 0.6 * SP; // between two hairpins that follow each other
 export const HAIRPIN_EDGE = 0.5 * SP; // from the end of a hairpin to a barline
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
@@ -899,8 +899,7 @@ export function measureBar(model, bi) {
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
     }
     for (const above of [true, false]) {
-      const hairpins = model.hairpins.filter((h) => h.staff === staff && h.above === above && h.from > bar.start - EPS && h.from < bar.start + bar.beats - EPS)
-        .map((h) => ({ from: h.from - bar.start, to: h.to - bar.start }));
+      const hairpins = sb.hairpins.filter((h) => h.above === above).map((h) => ({ from: h.from - bar.start, to: h.to - bar.start }));
       for (const [from, to, room] of levelNeeds(dynamics.filter((d) => d.above === above), hairpins, bar.beats)) {
         const [i, a] = placeOf(from);
         const [k, z] = placeOf(to);
