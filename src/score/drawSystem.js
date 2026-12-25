@@ -72,6 +72,8 @@ const [NEST_NEAR, NEST_FAR] = [0.25 * SP, 0.6 * SP]; // from a tie to a slur tha
 const SLUR_THICK = 6.65; // between the control points of a slur's two edges
 const GRACE_SLUR = 4.8; // the same for the small slur of a grace note
 const TIE_THICK = 5; // and for a tie
+const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the stem of a grace with a flag: before it, past the flag, short of its tip
+const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
 const TIE_CUT = SP / 2; // from its blunt end to the signature that interrupts it
 const WORD_AIR = 0.4 * SP; // from words to the ink after them
@@ -139,6 +141,8 @@ const curvePart = (values, t0, t1) => [[t0, t0, t0], [t0, t0, t1], [t0, t1, t1],
 
 /** Is the note printed with a stem? */
 const hasStem = (e) => e.value.stem && marksOf(e).stem !== 'none';
+/** Has this grace a flag of its own, on a stem that points to this side? */
+const graceFlag = (g, up) => g.value.flags > 0 && !(g.beam && g.beam.length > 1) && g.tip !== undefined && g.src.stem !== 'none' && up !== Boolean(g.stemDown);
 
 /** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below, a sharp all four beside its two stems. */
 const signInk = (glyph, x, y, scale = 1) => {
@@ -1730,6 +1734,8 @@ export class SystemDrawer {
   /** Where a slur meets a note, on the given side; `under` a harmonic's diamond or over it. */
   slurAnchor(end, up, isStart, under) {
     const { e, g } = end;
+    // Into a grace: before its stem, under the flag.
+    if (g && !isStart && graceFlag(g, up)) return { x: g.stemX - GRACE_FLAG.left, y: g.tip + (up ? 1 : -1) * GRACE_FLAG.down };
     if (g && g.tip !== undefined && up !== Boolean(g.stemDown)) return { x: g.stemX + (isStart ? 5 : -2), y: g.tip + (up ? -7 : 7) };
     if (g) return { x: g.absX + (HEAD_W * GRACE) / 2, y: this.offLine(up ? g.top - 9 : g.bottom + 9, up) };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
@@ -1873,10 +1879,16 @@ export class SystemDrawer {
   }
 
   /** Ends of a slur from a grace note to the note it leads to: from head to head, or from the stem tip above. */
-  graceAnchors(A, Z, { e: from, g }, { e }, up) {
+  graceAnchors(A, Z, { g }, { e }, up) {
     const mid = e.x + e.headW / 2;
+    const head = { x: mid, y: this.offLine(this.noteEdge(e, up) + (up ? -1 : 1) * SLUR_GAP, up), beside: false, stack: this.stackAt(e, up) };
     if (up) {
-      Object.assign(Z, { x: mid, y: this.offLine(this.noteEdge(e, up) - SLUR_GAP, up), beside: false, stack: this.stackAt(e, up) });
+      // Down to a note whose stem points up too: from stem to stem.
+      if (Z.beside && hasStem(e) && !e.beam && Math.min(...g.heads.map((h) => h.y)) < Math.min(...e.heads.map((h) => h.y))) {
+        if (graceFlag(g, up)) Object.assign(A, { x: g.stemX + GRACE_FLAG.right, y: g.tip + GRACE_FLAG.down });
+        return;
+      }
+      Object.assign(Z, head);
       if (g.tip === undefined || g.stemDown) return;
       // From the stem's tip, however far that is below the note: the curve rises steeply beside the head.
       Object.assign(A, { x: g.stemX + 7, y: g.tip - 5 });
@@ -1887,15 +1899,19 @@ export class SystemDrawer {
       if (A.y < low) Object.assign(A, { x: g.stemX + 15, y: low });
       return;
     }
-    if (!e.value.stem || !e.stemDown) return;
+    if (!hasStem(e)) Object.assign(Z, head); // also where it hangs on a beam without a stem of its own
+    if (!hasStem(e) || !e.stemDown) return;
     // Left of a stem that points down, close under the two heads and the note's accidental.
     const low = Math.max(this.noteEdge(e, up), ...e.heads.filter((n) => n.accidental).map((n) => n.y + box(n.accidental.glyph).y1));
     Object.assign(Z, { x: e.stemX - 5, y: this.offLine(low + 4, up), beside: false, stack: this.stackAt(e, up) });
     if (g.tip === undefined || !g.stemDown) A.y = this.offLine(g.bottom + 3, up);
-    // The flag of a single grace leaves no way up steeper than 45 degrees: a short slur ends level by the stem, a long one climbs as far as it is long.
+    if (graceFlag(g, true)) this.levelHook(A, Z, up);
+  }
+
+  /** A flag leaves a short slur no way as steep as it would have to be: it stays level with its start. */
+  levelHook(A, Z, up) {
     const len = Z.x - A.x;
-    const flag = g.value.flags && from.graces.filter((o) => Boolean(o.after) === Boolean(g.after)).length === 1;
-    if (flag && A.y - Z.y > 1.1 * Math.max(len, 1.5 * SP)) Z.y = this.offLine(A.y - (len < 2 * SP ? 0 : len), up);
+    if (len < GRACE_HOOK && (up ? Z.y - A.y : A.y - Z.y) > 1.1 * Math.max(len, 1.5 * SP)) Z.y = A.y;
   }
 
   /**
@@ -1934,7 +1950,7 @@ export class SystemDrawer {
         if (h.accidental && (e.at > q.from.e.at + EPS || lead)) signInk(h.accidental.glyph, e.x + h.accidental.dx, y, e.scale).forEach((b) => ink.add(...b));
       }
       const foot = e.heads.find((h) => !only || h.note.staff === only.staff);
-      if (!foot || e.stemTip === undefined || (only && e.notes[0].staff !== only.staff)) continue; // eslint-disable-line no-continue
+      if (!foot || e.stemTip === undefined || (!hasStem(e) && this.graceSlur(q)) || (only && e.notes[0].staff !== only.staff)) continue; // eslint-disable-line no-continue
       const [from, to] = [top(foot.note.staff) + foot.y, top(e.notes[0].staff) + e.stemTip];
       ink.add(e.stemX, e.stemX, Math.min(from, to), Math.max(from, to));
     }
@@ -1972,7 +1988,8 @@ export class SystemDrawer {
         if (g.absX === undefined) continue; // eslint-disable-line no-continue
         graces.push(g);
         ink.add(g.absX, g.absX + HEAD_W * GRACE, g.top, g.bottom);
-        if (g.tip !== undefined) ink.add(g.stemX, g.stemX, Math.min(g.top, g.tip), Math.max(g.bottom, g.tip));
+        const beam = g.beam && this.graceSlur(q) ? 3 : 0; // over their beam the inner edge of a small slur too keeps its distance
+        if (g.tip !== undefined) ink.add(g.stemX, g.stemX, Math.min(g.top, g.tip - beam), Math.max(g.bottom, g.tip + beam));
         for (const h of g.heads) if (h.accidental) signInk(h.accidental.glyph, g.absX + h.accidental.dx, h.y, GRACE).forEach((b) => ink.add(...b));
       }
     }
@@ -2196,6 +2213,7 @@ export class SystemDrawer {
         const off = (end) => (wait ? home(end).y : 0);
         if (A) A.y += off(q.from);
         if (Z) Z.y += off(q.to);
+        if (A && Z && q.to.g && graceFlag(q.to.g, up)) this.levelHook(A, Z, up);
         // An open end stands at the barline, or just clear of the signatures: nearer
         // to them when the first note is close, but never on them.
         const music = this.x0 + this.preludeW;
@@ -2222,10 +2240,10 @@ export class SystemDrawer {
         const ya = A ? A.y : level ?? open(Z.y, xa, Math.min(xz, xa + 2 * SP));
         const yz = Z ? Z.y : level ?? open(A.y, Math.max(xa, xz - 2 * SP), xz);
         const span = xz - xa;
-        // The slur of a grace note to its own note has a rule of its own, and half a slur may be steep.
+        // Over the stem tip of a grace to its own note, and at a line break, a slur may be steep.
         // Between two staves an end at a head stays there: it would come among the notes of the other staff.
         const free = [q.from, q.to].map((end) => home(q.from) === home(q.to) || tip(end));
-        const ease = (one, other) => (small || half ? [one, other] : this.ease(one, other, up, free, wait));
+        const ease = (one, other) => ((small && up && !Z.beside) || half ? [one, other] : this.ease(one, other, up, free, wait));
         let [from, to] = ease([xa, ya], [xz, yz]);
         // It starts or ends outside the diamond of another voice that is in its way, and goes round it.
         const round = A && Z && !cross && !small ? [this.diamondOver(q.from, s, up, from, to), this.diamondOver(q.to, s, up, to, from)] : [];
