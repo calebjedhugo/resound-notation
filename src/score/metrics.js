@@ -16,15 +16,24 @@ const SHAPES = {
   arrowheadBlackUp: { d: 'M0 86H312L156 242Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
   arrowheadBlackDown: { d: 'M0 242H312L156 86Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
 };
-/** A glyph in another width and height: every pair in its outline is an x and a y. */
+const tenth = (v) => Math.round(v * 10) / 10;
+/** A glyph in another width and height: its outline is made of pairs, an x and a y, but for an x after H. */
 const resized = ({ d, bbox }, kx, ky) => ({
-  d: d.replace(/([-\d.]+) ([-\d.]+)/g, (_, x, y) => `${Math.round(x * kx * 10) / 10} ${Math.round(y * ky * 10) / 10}`),
+  d: d.replace(/H(-?[\d.]+)|(-?[\d.]+) (-?[\d.]+)/g, (_, h, x, y) => (h ? `H${tenth(h * kx)}` : `${tenth(x * kx)} ${tenth(y * ky)}`)),
   bbox: {
     xMin: bbox.xMin * kx, yMin: bbox.yMin * ky, xMax: bbox.xMax * kx, yMax: bbox.yMax * ky,
   },
 });
 /** Parentheses as Finale prints them round an accidental: 0.35 by 1.7 spaces. */
 const signParen = (g) => resized(g, 0.62, 0.86);
+
+/** Marks in the sizes of the composer's engraving, in staff spaces: Bravura's are smaller, but its tenuto is longer and thicker. */
+const MARK_SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42] };
+const marks = Object.fromEntries(Object.entries(MARK_SIZES).flatMap(([mark, [w, h]]) => ['Above', 'Below'].map((side) => {
+  const glyph = ARTICULATION_GLYPHS[mark + side];
+  const b = glyph.bbox;
+  return [mark + side, resized(glyph, (w * SP) / FU / (b.xMax - b.xMin), (h * SP) / FU / (b.yMax - b.yMin))];
+})));
 
 export const GLYPHS = {
   noteheadBlack: NOTEHEAD_BLACK_GLYPH,
@@ -34,6 +43,7 @@ export const GLYPHS = {
   dot: AUGMENTATION_DOT_GLYPH,
   brace: BRACE_GLYPH,
   ...ARTICULATION_GLYPHS,
+  ...marks,
   ...ACCIDENTAL_GLYPHS,
   ...CLEF_GLYPHS,
   ...FLAG_GLYPHS,
@@ -47,6 +57,7 @@ export const GLYPHS = {
   ...SHAPES,
   accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),
   accidentalParensRight: signParen(SCORE_GLYPHS.accidentalParensRight),
+  keyboardPedalUp: resized(SCORE_GLYPHS.keyboardPedalUp, 1.2, 1.2), // beside the sign Ped as large as Finale prints it
   noteheadParensLeft: SCORE_GLYPHS.accidentalParensLeft,
   noteheadParensRight: SCORE_GLYPHS.accidentalParensRight,
 };

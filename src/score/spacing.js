@@ -494,7 +494,7 @@ function layoutStack(entries) {
 function wideMark(e) {
   const accent = e.articulations.includes('accent');
   if (!accent && !e.articulations.some((a) => a === 'tenuto' || a === 'portato')) return null;
-  const half = width(accent ? 'accentAbove' : 'tenutoAbove') / 2;
+  const half = (width(accent ? 'accentAbove' : 'tenutoAbove') * e.scale) / 2;
   const cx = e.dx + e.axis;
   return { voice: e.voice, x0: cx - half, x1: cx + half, level: accent ? 'accent' : e.heads.map((h) => h.note.pos).join() };
 }

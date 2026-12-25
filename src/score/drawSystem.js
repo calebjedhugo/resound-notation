@@ -79,6 +79,9 @@ const LONE_GAP = {
 const LONE_TIED = 0.2 * SP; // more, where a tie begins under a tenuto
 const LATE = 1e-3; // tuplets leave tiny gaps between voices
 const NEST = 2.7; // a marcato's open end lies this far off its middle
+const NESTED = 0.8; // size of the dot in it, which stands clear of its legs
+/** Draws a glyph smaller, about its middle at x, y. */
+const shrunk = (x, y, k) => ` transform="translate(${r1(x * (1 - k))} ${r1(y * (1 - k))}) scale(${k})"`;
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
@@ -1633,8 +1636,8 @@ export class SystemDrawer {
       // The middle of the head lies beside the stem: over a rising beam that may be nearer.
       if (stemSide && !split && e.beam && e.beam.edge) y = dir * Math.max(dir * y, dir * e.beam.edge(mx));
       if (strong) {
-        // Clear of the staff and of what stands right over the note, not of what is beside it.
-        const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) + 1;
+        // Clear of the staff and of what stands right over the note, not of what is beside it, even if a sign's tip just touches that.
+        const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) * e.scale - 1;
         const [from, ink] = [above ? Math.min(y, 0) : Math.max(y, 80), [mx - half, mx + half, above, e]];
         if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
         else y = above ? Math.min(from, t.sky.reach(...ink)) : Math.max(from, t.sky.reach(...ink));
@@ -1653,11 +1656,12 @@ export class SystemDrawer {
         }
         const glyph = `${a}${above ? 'Above' : 'Below'}`;
         const b = box(glyph);
-        const h = b.y1 - b.y0;
+        const h = (b.y1 - b.y0) * e.scale;
+        const nested = dotted && a === 'staccato';
         let at = y + dir * gap;
-        let x = mx - (b.x0 + b.x1) / 2;
-        if (dotted && a === 'staccato') { at -= dir * (h / 2); x += dir * NEST; } // the dot sits in the marcato's open end
-        else if (dotted && a === 'marcato') at = y - dir * (box('staccatoAbove').y1 - box('staccatoAbove').y0) / 2;
+        let cx = mx;
+        if (nested) { at -= dir * (h / 2); cx += dir * NEST * e.scale; } // the dot sits in the marcato's open end
+        else if (dotted && a === 'marcato') at = y - (dir * e.scale * (box('staccatoAbove').y1 - box('staccatoAbove').y0)) / 2;
         // Small marks between the note and the far side of the staff sit in a space, never on
         // a line of the staff or a ledger line: from C4 up in the space over the lowest line.
         else if (!strong) {
@@ -1674,7 +1678,9 @@ export class SystemDrawer {
         }
         y = at + dir * h;
         if (strong) gap = 0.15 * SP;
-        return { name: a, glyph, x, y: at, ink: [mx - (b.x1 - b.x0) / 2, mx + (b.x1 - b.x0) / 2, Math.min(at, y), Math.max(at, y)] };
+        const half = ((b.x1 - b.x0) / 2) * e.scale;
+        // Marks are as small as their note.
+        return { name: a, glyph, size: e.scale * (nested ? NESTED : 1), x: cx - (b.x0 + b.x1) / 2, y: (at + y - b.y0 - b.y1) / 2, ink: [mx - half, mx + half, Math.min(at, y), Math.max(at, y)] };
       });
       const ties = strong || !(y > -4 && y < 84) ? t.ties.filter((k) => k[0][0] < mx + SP && k[k.length - 1][0] > mx - SP) : [];
       const out = dir * this.wayOut(ties, { above, marks });
@@ -1682,7 +1688,9 @@ export class SystemDrawer {
         m.y += out;
         m.ink[2] += out;
         m.ink[3] += out;
-        t.late.push(this.glyph(m.glyph, m.x, m.y, 1, ` class="${m.name === 'harmonic' ? 'harmonic' : 'articulation'}"`));
+        const b = box(m.glyph);
+        const look = m.size < 1 ? shrunk(m.x + (b.x0 + b.x1) / 2, m.y + (b.y0 + b.y1) / 2, m.size) : '';
+        t.late.push(this.glyph(m.glyph, m.x, m.y, 1, ` class="${m.name === 'harmonic' ? 'harmonic' : 'articulation'}"${look}`));
         t.sky.add(...m.ink, { markOf: e });
       }
       if (afterSlurs) continue; // eslint-disable-line no-continue
