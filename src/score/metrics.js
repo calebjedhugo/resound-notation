@@ -126,6 +126,11 @@ export class Skyline {
     return v;
   }
 
+  /** What stands over or under x0..x1, seen by note `e`: not what is beside it, see `reach`. */
+  over(x0, x1, e) {
+    return this.boxes.filter((b) => b.x0 < x1 && b.x1 > x0 && b.accidentalOf !== e && !(b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6));
+  }
+
   /**
    * How far the ink standing over (or under) x0..x1 reaches, by its own edges
    * and not by half spaces, for the marks of note `e`. What is beside the note
@@ -133,11 +138,16 @@ export class Skyline {
    * after, which would push each other up a stair.
    */
   reach(x0, x1, up, e) {
-    let v = up ? Infinity : -Infinity;
-    for (const b of this.boxes) {
-      const beside = b.x0 >= x1 || b.x1 <= x0 || b.accidentalOf === e || (b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6);
-      if (!beside) v = up ? Math.min(v, b.y0) : Math.max(v, b.y1);
+    return this.over(x0, x1, e).reduce((v, b) => (up ? Math.min(v, b.y0) : Math.max(v, b.y1)), up ? Infinity : -Infinity);
+  }
+
+  /** The first height from `from` outward where `tall` stands clear of that ink, also between it. */
+  slot(x0, x1, up, e, from, tall) {
+    const boxes = this.over(x0, x1, e);
+    for (let v = from; ;) {
+      const hits = boxes.filter((b) => (up ? b.y0 < v && b.y1 > v - tall : b.y1 > v && b.y0 < v + tall)); // eslint-disable-line no-loop-func
+      if (!hits.length) return v;
+      v = up ? Math.min(...hits.map((b) => b.y0)) : Math.max(...hits.map((b) => b.y1));
     }
-    return v;
   }
 }

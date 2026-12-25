@@ -62,6 +62,15 @@ const TRILL = 'ornamentTrill';
 const TRILL_NOTE = 0.65; // size of the accidental beside it
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
+const MARKS = {
+  staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
+};
+const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
+const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
+const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
+/** What such a stack needs outside the staff, with the air on both sides of it. */
+const stackRoom = (list) => 0.4 * SP + list.reduce((h, a) => h + box(`${a}Above`).y1 - box(`${a}Above`).y0 + 0.15 * SP, 0) + 0.15 * SP;
+const LATE = 1e-3; // tuplets leave tiny gaps between voices
 const NEST = 2.7; // a marcato's open end lies this far off its middle
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
@@ -308,7 +317,7 @@ export class SystemDrawer {
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.staves.forEach((s) => { this.useStaff(s); this.placeCells(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
-    this.staves.forEach((s) => this.attachMarks(s));
+    this.staves.forEach((s) => { this.attachMarks(s); this.sideMarks(s); });
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTies(s);
@@ -1365,7 +1374,7 @@ export class SystemDrawer {
       const d = up ? -1 : 1;
       const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
       // Also from the left head of a second without a stem, when the chord has marks on that side: they stand under its neighbour.
-      const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
+      const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === t.from.marksUp;
       const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
       // Beside a harmonic's diamond too.
       const inner = small ? small.inner : within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
@@ -1496,6 +1505,83 @@ export class SystemDrawer {
   }
 
   /**
+   * The side of each note's marks, `marksUp`: at the head, a marcato above. Among
+   * several voices they go over the stem where markPlace says so, all marks under
+   * one beam together, and where two notes of a voice must, all its marks in the
+   * bar. A note without a stem keeps its voice's side. Two notes of one beat never
+   * share a side.
+   */
+  sideMarks(s) {
+    for (const b of this.bars) {
+      const all = s.staff.bars[b.bi].entries.filter((e) => !e.hidden && e.x !== undefined);
+      const shared = [];
+      const moved = [];
+      for (const e of all) {
+        if (e.rest) continue; // eslint-disable-line no-continue
+        // A beam between two staves leaves only the notehead side free.
+        const cross = Boolean(e.beam && e.beam.cross);
+        const marcato = e.articulations.includes('marcato');
+        e.marksUp = Boolean(e.stemDown) || (marcato && !cross);
+        e.marksBetween = false;
+        if (cross || !e.forced || (e.alone && e.rank < 2) || !stackOf(e).length) continue; // eslint-disable-line no-continue
+        const place = this.markPlace(e, all);
+        const follows = Boolean(e.value.stem) && !marcato;
+        shared.push({ e, follows });
+        if (!e.value.stem && !e.alone) e.marksUp = e.forced === 'up';
+        else if (follows && (place.near || place.off)) moved.push(e);
+        else if (place.near || (place.blocked && !marcato)) e.marksUp = !e.marksUp;
+        else e.marksBetween = place.between;
+      }
+      const must = (e) => moved.some((o) => o === e || (o.beam && o.beam === e.beam))
+        || moved.filter((o) => o.voice === e.voice && o.stemDown === e.stemDown).length > 1;
+      for (const { e, follows } of shared) if (follows && must(e)) e.marksUp = !e.stemDown;
+      shared.forEach(({ e }, i) => shared.slice(i + 1).forEach(({ e: o }) => {
+        if (o.voice === e.voice || Math.abs(o.at - e.at) > LATE || o.marksUp !== e.marksUp) return;
+        e.marksUp = e.stemDown === o.stemDown ? e.notes[0].pos > o.notes[0].pos : o.stemDown;
+        o.marksUp = !e.marksUp;
+      }));
+    }
+  }
+
+  /**
+   * What the other voices leave of the place for a note's marks on the side
+   * `marksUp`. `near`: a head or a rest of theirs on this beat is close, and not
+   * closer on the other side, or it has marks too. `blocked`: it stands where a
+   * stack with an accent would, outside the staff; `between`: that stack finds
+   * room before a rest. `off`: the note stands a ledger line or more beyond the other
+   * edge of the staff, or a slur that starts under it is in the way of an accent.
+   */
+  markPlace(e, all) {
+    const others = all.filter((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < LATE && !o.fullMeasure);
+    const edge = (up) => (up ? e.notes[e.notes.length - 1] : e.notes[0]);
+    // `gap`: from the head's middle to theirs or to the edge of a rest. `air`: how far out a stack may reach.
+    const room = (up) => {
+      const own = edge(up);
+      const from = (y) => (up ? -1 : 1) * (y - yOf(own.pos));
+      let [gap, air, marked] = [Infinity, Infinity, false];
+      for (const o of others) {
+        const ys = (o.rest ? [o.top, o.bottom] : o.notes.filter((n) => n.staff === own.staff).map((n) => yOf(n.pos))).filter((y) => from(y) > -1);
+        gap = Math.min(gap, ...ys.map(from));
+        // Before a head the staff's edge and its ledger lines leave none.
+        air = Math.min(air, ...ys.map((y) => (o.rest ? from(y) : 0)));
+        marked = marked || (ys.length > 0 && stackOf(o).length > 0);
+      }
+      return { gap, air, marked };
+    };
+    const [here, there] = [room(e.marksUp), room(!e.marksUp)];
+    const y = yOf(edge(e.marksUp).pos);
+    const strong = isStrong(stackOf(e));
+    const free = there.gap >= here.gap;
+    const fits = here.air - Math.max(SP / 2, e.marksUp ? y : 80 - y) >= stackRoom(stackOf(e));
+    return {
+      near: free && (here.gap <= MARK_ROOM || here.marked),
+      blocked: free && strong && !fits,
+      between: strong && fits && here.air < Infinity,
+      off: e.marksUp ? y >= 80 + SP : (y <= -SP || (strong && this.slursAt(e, false).some((q) => q.from.e === e))),
+    };
+  }
+
+  /**
    * All marks of a note in one stack: dot or line nearest, then the accent.
    * Dots and lines alone may sit in a space of the staff; a stack with an
    * accent or a harmonic's diamond stands wholly outside it. The diamond goes
@@ -1505,22 +1591,17 @@ export class SystemDrawer {
    * less it keeps its place, and drawSlurs moves the slur's end clear of `e.stack`.
    */
   drawArticulations(s, afterSlurs) {
-    const NAMES = {
-      staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
-    };
     const order = ['staccato', 'staccatissimo', 'tenuto', 'harmonic', 'accent', 'marcato'];
     for (const e of this.staffEntries(s)) {
-      const list = e.articulations.flatMap((a) => NAMES[a] || []);
+      const list = stackOf(e);
       const { harmonic } = e;
       if (!afterSlurs) { e.stack = null; e.accented = null; }
       if (harmonic) list.push('harmonic');
       if (!list.length || e.rest) continue; // eslint-disable-line no-continue
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-      // A beam between two staves leaves only the notehead side free.
-      const poly = e.forced && !e.alone && !(e.beam && e.beam.cross);
       const marcato = list.includes('marcato');
-      const lifted = marcato && !poly && !e.stemDown && !(e.beam && e.beam.cross); // marcato prefers above, even past a stem
-      const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : lifted || (poly ? e.forced === 'up' : e.stemDown);
+      const lifted = marcato && e.marksUp && !e.stemDown;
+      const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : e.marksUp;
       const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
       const dotted = marcato && !harmonic && list.includes('staccato');
       const strong = list.some((a) => a === 'harmonic' || a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
@@ -1543,8 +1624,9 @@ export class SystemDrawer {
       if (strong) {
         // Clear of the staff and of what stands right over the note, not of what is beside it.
         const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) + 1;
-        const ink = t.sky.reach(mx - half, mx + half, above, e);
-        y = above ? Math.min(y, 0, ink) : Math.max(y, 80, ink);
+        const [from, ink] = [above ? Math.min(y, 0) : Math.max(y, 80), [mx - half, mx + half, above, e]];
+        if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
+        else y = above ? Math.min(from, t.sky.reach(...ink)) : Math.max(from, t.sky.reach(...ink));
       }
       let gap = strong || dotted ? 0.4 * SP : 5;
       e.diamond = null;
