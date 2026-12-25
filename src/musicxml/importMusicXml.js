@@ -6,6 +6,7 @@
  * is counted in `report.gaps`, never dropped silently.
  */
 import { dotFactor, fractionToBeats } from '../lib/durationSymbols.js';
+import { noteMarkOf } from '../lib/noteMarks.js';
 import {
   parseXml, child, childrenOf, childText,
 } from './xml.js';
@@ -1088,7 +1089,9 @@ export function importMusicXml(xml) {
             });
           }
           keepTime(items, beats);
-          let stream = items;
+          // A harmonic or a fingering goes with its own voice, every other direction with the first.
+          const markers = m.markers.filter((x) => x.staff === staff && Math.max(0, noteMarkOf(x.element) ? names.indexOf(x.voice) : 0) === slot);
+          let stream = withMarkers(items, markers);
           if (slot === 0) {
             const own = (x) => x.staff === staff || x.staff === null;
             const clefs = m.clefs.filter(own);
@@ -1113,7 +1116,7 @@ export function importMusicXml(xml) {
               ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
               ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.keyMode ? { keyMode: k.keyMode } : {}), ...(k.hidden ? { hidden: true } : {}) } })),
               ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
-              ...m.markers.filter((x) => x.staff === staff),
+              ...markers,
             ]);
           }
           slotNotes[slot].push(...nestTuplets(stream, report));

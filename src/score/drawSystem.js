@@ -18,6 +18,7 @@ import { clefParts, linesOf } from './model.js';
 import { beamLine, crossBeamRise, stemReach } from './beamLine.js';
 import { tremoloSign, flagDepth, tremoloBack, tremoloStem, tremoloAlone, pairClear, strokeCount, floatRise } from './tremolo.js';
 import { keySigns } from '../lib/keySignatures.js';
+import { noteMarkOf } from '../lib/noteMarks.js';
 
 const EPS = 1e-4;
 /** Weights of lines in staff spaces, as Finale's scores have them; `song.lineWidths` may set its own. */
@@ -60,7 +61,7 @@ const F_LEAN = 8; // an f leans this far past its width
 const HARMONIC = 'noteheadDiamondWhite';
 const TRILL = 'ornamentTrill';
 const TRILL_NOTE = 0.65; // size of the accidental beside it
-const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
+const NAME_GAP = 0.6 * SP; // between a string's letter or a finger's number and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const MARKS = {
   staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
@@ -344,7 +345,7 @@ export class SystemDrawer {
       this.useStaff(s);
       this.drawTuplets(s);
       this.drawOrnaments(s);
-      this.drawStringNames(s);
+      this.drawNoteTexts(s);
       this.drawCells(s);
       this.drawOttavas(s, true);
       this.drawLyrics(s);
@@ -1300,64 +1301,70 @@ export class SystemDrawer {
   }
 
   /**
-   * Harmonic diamonds and the letters of strings come as text at a beat, but
-   * belong to the note there: the highest one, or the lowest if they are
-   * written below. The rest of the text is left to drawTexts.
+   * Harmonic diamonds, letters of strings and numbers of fingers come as text at
+   * a beat, but belong to the note there. With a stated side it is the outermost
+   * note on it. Without one it is the note of the text's own voice, and the mark
+   * stands above, or below if another voice has a higher note on the beat. The
+   * rest of the text is left to drawTexts, with a letter that a line leads to.
    */
   attachMarks(s) {
     const outer = (e, below) => e.heads.reduce((a, b) => ((below ? b.y > a.y : b.y < a.y) ? b : a));
     s.attached = new Set();
-    s.stringNames = new Map();
+    s.noteTexts = new Map();
+    s.lineLetters = new Map();
     const entries = this.staffEntries(s).filter((e) => !e.rest && e.heads.length);
+    const lines = (this.spanners.lines.get(s.staff) || []).filter((l) => l.next && l.from < this.end - EPS && l.to > this.start + EPS);
     entries.forEach((e) => { e.harmonic = null; });
-    for (const m of this.markers(s, (el) => el.text !== undefined && !el.system)) {
-      const runs = this.runsOf(m.el);
-      const harmonic = runs.length === 1 && /^noteheadDiamond/.test(runs[0].glyph || '');
-      if (!harmonic && !(runs.length === 1 && /^\s*[A-EG]\s*$/.test(runs[0].text || ''))) continue; // eslint-disable-line no-continue
-      const below = m.el.placement === 'below';
+    for (const m of this.markers(s, (el) => !el.system && noteMarkOf(el))) {
+      const here = entries.filter((e) => Math.abs(e.at - m.at) < EPS);
+      if (!here.length) continue; // eslint-disable-line no-continue
+      const own = !m.el.placement && here.find((e) => e.voice === m.voice);
+      const below = own ? here.some((o) => outer(o).y < outer(own).y) : m.el.placement === 'below';
       const height = (e) => outer(e, below).y * (below ? -1 : 1);
-      const [e] = entries.filter((o) => Math.abs(o.at - m.at) < EPS).sort((a, b) => height(a) - height(b));
-      if (!e) continue; // eslint-disable-line no-continue
-      s.attached.add(m);
+      const e = own || here.sort((a, b) => height(a) - height(b))[0];
       const head = outer(e, below);
       const cx = e.x + head.dx + head.w / 2;
-      if (harmonic) e.harmonic = { above: !below, cx, w: head.w }; else s.stringNames.set(m, { e, cx });
+      const kind = noteMarkOf(m.el);
+      if (kind === 'string' && lines.some((l) => l.next === m)) { s.lineLetters.set(m, cx); continue; } // eslint-disable-line no-continue
+      s.attached.add(m);
+      if (kind === 'harmonic') e.harmonic = { above: !below, cx, w: head.w }; else s.noteTexts.set(m, { e, cx, kind, above: !below });
     }
   }
 
   /**
-   * String letters, before the dynamics so that these stay outside: centred
-   * on their note, below the staff in one row, above it each close to its
-   * note. Two letters of one note stand in a column.
+   * Numbers of fingers, then letters of strings, before the dynamics so that
+   * these stay outside: centred on their note, each close to it, but the letters
+   * below the staff in one row. Two of one note stand in a column.
    */
-  drawStringNames(s) {
-    const columns = new Map();
-    for (const [m, { e, cx }] of s.stringNames) {
-      const above = m.el.placement !== 'below';
-      const key = `${above}${e.at}`;
-      if (!columns.has(key)) columns.set(key, { above, cx, items: [] });
-      const [run] = this.runsOf(m.el);
-      const item = this.textItem([{ ...run, text: run.text.trim() }]);
-      columns.get(key).items.push({ ...item, h: item.h - 7 });
-    }
-    const all = [...columns.values()];
-    for (const c of all) {
-      const w = Math.max(...c.items.map((i) => i.w)) / 2;
-      c.y = c.above ? Math.min(0, s.sky.topIn(c.cx - w, c.cx + w)) - NAME_GAP : Math.max(80, s.sky.bottomIn(c.cx - w, c.cx + w)) + NAME_GAP;
-    }
-    const low = all.filter((c) => !c.above).sort((a, b) => a.y - b.y);
-    if (low.length) {
-      const usual = low[Math.floor((low.length - 1) / 2)].y;
-      const row = Math.max(...low.filter((c) => c.y <= usual + NAME_DROP).map((c) => c.y));
-      low.forEach((c) => { c.y = Math.max(c.y, row); });
-    }
-    for (const { cx, items, above, y } of all) {
-      let at = y;
-      for (const { w, h, svg } of items) {
-        const base = above ? at : at + h;
-        s.out.push(`<g class="string-name" transform="translate(${r1(cx - w / 2)} ${r1(base)})">${svg}</g>`);
-        s.sky.add(cx - w / 2, cx + w / 2, base - h, base);
-        at = above ? base - h - NAME_GAP : base + NAME_GAP;
+  drawNoteTexts(s) {
+    for (const kind of ['finger', 'string']) {
+      const columns = new Map();
+      for (const [m, { e, cx, above }] of [...s.noteTexts].filter(([, t]) => t.kind === kind)) {
+        const key = `${above}${e.at}`;
+        if (!columns.has(key)) columns.set(key, { above, cx, items: [] });
+        const [run] = this.runsOf(m.el);
+        const rows = run.text.trim().split(/\s+/).map((text) => this.textItem([{ ...run, text }]));
+        columns.get(key).items.push(...(above ? rows.reverse() : rows).map((item) => ({ ...item, h: item.h - 7 })));
+      }
+      const all = [...columns.values()];
+      for (const c of all) {
+        const w = Math.max(...c.items.map((i) => i.w)) / 2;
+        c.y = c.above ? Math.min(0, s.sky.topIn(c.cx - w, c.cx + w)) - NAME_GAP : Math.max(80, s.sky.bottomIn(c.cx - w, c.cx + w)) + NAME_GAP;
+      }
+      const low = kind === 'string' ? all.filter((c) => !c.above).sort((a, b) => a.y - b.y) : [];
+      if (low.length) {
+        const usual = low[Math.floor((low.length - 1) / 2)].y;
+        const row = Math.max(...low.filter((c) => c.y <= usual + NAME_DROP).map((c) => c.y));
+        low.forEach((c) => { c.y = Math.max(c.y, row); });
+      }
+      for (const { cx, items, above, y } of all) {
+        let at = y;
+        for (const { w, h, svg } of items) {
+          const base = above ? at : at + h;
+          s.out.push(`<g class="${kind}-name" transform="translate(${r1(cx - w / 2)} ${r1(base)})">${svg}</g>`);
+          s.sky.add(cx - w / 2, cx + w / 2, base - h, base);
+          at = above ? base - h - NAME_GAP : base + NAME_GAP;
+        }
       }
     }
   }
@@ -3130,7 +3137,7 @@ export class SystemDrawer {
       for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].m.el.text !== undefined && shared.has(`${flat(items[i].m.el)}@${items[i].m.at.toFixed(2)}`)) items.splice(i, 1);
     }
     const marks = items.map(({ m, item, above }) => {
-      let x = this.xAt(m.at);
+      let x = s.lineLetters.has(m) ? s.lineLetters.get(m) - item.w / 2 : this.xAt(m.at);
       if (x + item.w > this.endX) x = Math.max(this.x0, this.endX - item.w);
       return { x, x1: x + item.w, item, above, m };
     });

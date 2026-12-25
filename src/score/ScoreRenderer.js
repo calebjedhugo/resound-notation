@@ -15,6 +15,7 @@ import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
+import { noteMarkOf } from '../lib/noteMarks.js';
 
 const EPS = 1e-4;
 const FACE_SLACK = 1.09; // the face that shows the names may run wider than Times
@@ -303,7 +304,8 @@ export class ScoreRenderer {
     const playing = (m) => PLAYING.test(wordsOf(m.el));
     const used = new Set();
     const nexts = new Set();
-    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el))));
+    const letter = (m) => noteMarkOf(m.el) === 'string';
+    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el)) || letter(m)));
     for (const l of this.lines) l.head = l;
     const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
     joined.forEach((l, i) => {
@@ -313,15 +315,15 @@ export class ScoreRenderer {
       const bar = bars.findIndex((b) => l.from < b.start + b.beats - EPS);
       const last = l.dash !== 'solid' && joined.slice(0, i).reverse().find((q) => q.staff === l.staff && q.above === l.above && q.dash === l.dash && !q.end && l.from > q.to - EPS && l.from <= q.to + LINE_PAUSE);
       const since = last ? last.to - 0.5 : bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
-      const own = (m) => !used.has(m) && (change(m) || !m.el.system);
+      const own = (m) => !used.has(m) && !letter(m) && (change(m) || !m.el.system);
       const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && own(m)).reverse();
       const inside = pool.find((m) => m.at > l.from && m.at < l.from + ((l.to - l.from) * 2) / 3 && change(m));
       l.word = before.find(change) || before.find((m) => playing(m) && m.at > before[0].at - EPS) || inside || before[0];
       if (l.word) used.add(l.word);
       else if (last) l.head = last.head;
-      // A line about playing does not lead to a new tempo, which has a line of its own.
+      // A line about playing leads to the letter of the next string, but not to a new tempo, which has a line of its own.
       const plays = l.head.word && !change(l.head.word) && playing(l.head.word);
-      const after = pool.filter((m) => m !== l.word && !nexts.has(m) && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1 && !(plays && change(m)));
+      const after = pool.filter((m) => m !== l.word && !nexts.has(m) && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1 && !(plays ? change(m) : letter(m)));
       l.next = after.find(change) || after[0];
       if (l.next) nexts.add(l.next);
     });
