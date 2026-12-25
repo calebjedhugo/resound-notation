@@ -223,11 +223,14 @@ describe('gestures', () => {
     expect(at.p).toBeGreaterThan(LINE + 1.5 * SP);
   });
 
-  test('a hairpin does not reach in beside a low note', () => {
-    const [s] = draw(song(bar(note('F3'), wedge('crescendo').replace('</direction>', '<offset>40</offset></direction>'), note('A4'), note('A4'), wedge('stop'), note('F3'))), 700);
-    const [h] = s.hairpins;
-    const beside = s.ink.filter((o) => o.x0 < h.x1 + SP && o.x1 > h.x0 - SP);
-    expect(h.y0).toBeGreaterThan(Math.max(...beside.map((o) => o.y1)));
+  test('a hairpin that starts right after a low note does not reach in beside it', () => {
+    for (let offset = 8; offset <= 48; offset += 4) {
+      const late = wedge('crescendo').replace('</direction>', `<offset>${offset}</offset></direction>`);
+      const [s] = draw(song(bar(late, note('F3'), note('A4'), note('A4'), wedge('stop'), note('A4'))), 700);
+      const [h] = s.hairpins;
+      const near = s.ink.filter((o) => o.x0 < h.x1 + 0.8 * SP && o.x1 > h.x0 - 0.8 * SP);
+      expect(h.y0).toBeGreaterThan(Math.max(...near.map((o) => o.y1)));
+    }
   });
 });
 
