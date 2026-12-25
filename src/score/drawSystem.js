@@ -915,7 +915,8 @@ export class SystemDrawer {
     if (home === s.staff) beam.strokes = out.strokes;
     const target = home === s.staff ? this.voiceOut(s, beam.voice) : t.late;
     target.push(out.svg);
-    notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom), { noteOf: e }));
+    // A note may hang on the beam without a stem: then there is no ink between the two.
+    notes.filter((e) => e.el.stem !== 'none').forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom), { noteOf: e }));
     notes.forEach((e) => { if (e.tremoloInk) t.sky.add(...e.tremoloInk); });
     this.beamSky(t, out);
   }

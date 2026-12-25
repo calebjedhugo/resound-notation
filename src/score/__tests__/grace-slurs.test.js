@@ -162,6 +162,18 @@ describe('slurs of graces to high and low notes', () => {
     expect(s.yz - heads[1].y).toBeLessThan(1.4 * SP);
   });
 
+  test('nor does the end of the beam push it away from the last note, if that has no stem', () => {
+    const e = (pitch, beam, extra) => ({ pitch, length: '1/8', beam, stem: 'none', ...extra });
+    for (const width of [375, 1000]) {
+      const page = draw(song(e('G5', 'start', { stem: 'down' }), e('B5', 'continue'), e('G5', 'continue'), e('F#5', 'end', { grace: from('G5'), ...stop })), width);
+      const { slurs: [s], heads, beams: [[xa, ya, xz, yz]] } = page;
+      const last = heads[heads.length - 1];
+      expect(Math.abs(s.xz - (last.x + 12))).toBeLessThan(2);
+      expect(s.yz - last.y).toBeLessThan(1.4 * SP);
+      for (const [x, y] of s.points) if (x < xz) expect(y).toBeLessThan(ya + ((yz - ya) * (x - xa)) / (xz - xa));
+    }
+  });
+
   test.each([['A5', 'B4', 'down'], ['A5', 'E4', 'up'], ['A5', 'C5', 'none']])('below, down to a low note it is no steeper than 45 degrees (%s to %s, stem %s)', (grace, main, stem) => {
     const page = draw(song(note(main, { grace: from(grace), stem, ...stop }), note(main)));
     const { slurs: [s], graces: [small] } = page;
