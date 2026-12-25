@@ -83,6 +83,16 @@ describe('slur shape', () => {
     expect(slur.points.some(([x, y]) => x > stem.x0 && x < stem.x1 && y > stem.y0 && y < stem.y1)).toBe(false);
   });
 
+  test.each([236, 240, 248, 260])('under a triplet with a sharp in the middle it is no deeper than the sharp asks (%i px)', (width) => {
+    const e8 = (pitch, extra = {}) => ({ pitch, length: '1/8', ...extra });
+    const { signs, slurs: [slur] } = draw(one([{ pitch: 'B4', length: '1/2' }, q('B4'), { tuplet: [3, 2], length: '1/4', notes: [e8('C5', start('below')), e8('F#4'), e8('A4', stop)] }]), width);
+    const [{ x, y }] = signs;
+    // Clear of the sharp's two uprights, whose feet are the lowest ink, but close under them.
+    const low = slur.points.filter((p) => p[0] > x + 4 && p[0] < x + 16).map((p) => p[1]);
+    expect(Math.min(...low)).toBeGreaterThan(y + 25);
+    expect(Math.max(...slur.points.map((p) => p[1]))).toBeLessThan(y + 27.8 + 1.4 * 20);
+  });
+
   test('a slur toward the other voice stays by its own notes', () => {
     const song = one([q('G5'), q('G5'), q('G5'), q('G5')], { id: 'a', staff: 's' });
     song.voices.push({ id: 'b', staff: 's', clef: 'treble', keySignature: 'C', notes: [q('D4', start('above')), q('E4', stop), q('D4'), q('D4')] });

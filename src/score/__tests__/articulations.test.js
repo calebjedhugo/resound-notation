@@ -127,6 +127,16 @@ describe('accents, slurs and ties', () => {
     }
   });
 
+  test.each([260, 280, 320])('a short slur to a flat starts inside the accent too, from 3.6 spaces between the notes, at %i px', (width) => {
+    const notes = (pitch) => [e8(pitch, { articulation: 'accent', ...slur('start') }), e8(`${pitch[0]}b5`, slur('stop')), ...Array.from({ length: 6 }, () => e8('D5'))];
+    for (const pitch of ['F5', 'G5', 'A5']) {
+      const { marks, heads, slurs } = draw(song(voice(notes(pitch))), width);
+      expect(cuts(slurs[0], marks[0])).toBe(false);
+      expect(from(slurs[0].xa, slurs[0].ya, heads[0]).up).toBeLessThan(26);
+      expect(slurs[0].ya).toBeGreaterThan(marks[0].y0);
+    }
+  });
+
   test('where the next note leaves no clean way beside the accent the slur goes over it', () => {
     const run = ['D4', 'C#4', 'D4', 'C#4', 'D4', 'C#4', 'D4', 'C#4'].map((p, i) => ({ pitch: p, length: '1/32', stem: 'up', beam: i === 0 ? 'start' : i === 7 ? 'end' : 'continue', ...(i ? {} : { articulation: 'accent', ...slur('start') }), ...(i === 1 ? slur('stop') : {}) }));
     const { marks, heads, slurs } = draw(song(voice([...run, q('B4'), q('B4'), q('B4')])), 420);

@@ -128,12 +128,13 @@ const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" h
 /** Where the song keeps the marks of a note, or of a grace note. */
 const marksOf = (e) => e.el || e.src;
 
-/** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below. */
+/** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below, a sharp all four beside its two stems. */
 const signInk = (glyph, x, y, scale = 1) => {
   const b = box(glyph);
   const at = (x0, x1, y0, y1) => [x + x0 * scale, x + x1 * scale, y + y0 * scale, y + y1 * scale];
   if (glyph === 'flat') return [at(0, 4, b.y0, b.y1), at(4, b.x1, -12, b.y1)];
   if (glyph === 'natural') return [at(0, b.x1 - 4, b.y0, 15), at(b.x1 - 4, b.x1, -15, b.y1)];
+  if (glyph === 'sharp') return [at(0, 4, -13, 17), at(4, 13.4, -25, b.y1), at(13.4, 16, b.y0, 25), at(16, b.x1, -17, 13)];
   return [at(0, b.x1, b.y0, b.y1)];
 };
 
@@ -1709,7 +1710,7 @@ export class SystemDrawer {
         const { shape, ink } = bend(one, other, stacks.filter(Boolean));
         const hit = stacks.map((stack, i) => Boolean(stack) && this.meets(shape, stack, off(ends[i])));
         if (!hit.includes(true)) {
-          if (this.slurClean(shape, ink, one, other) && !meetsHead(shape) && !stacks.some((stack, i) => shift[i] && this.meetsOwn(shape, ends[i].e, !i, off(ends[i])))) return shape;
+          if (this.slurClean(shape, ink, one, other, this.plainBow(from, to)) && !meetsHead(shape) && !stacks.some((stack, i) => shift[i] && this.meetsOwn(shape, ends[i].e, !i, off(ends[i])))) return shape;
           break;
         }
         hit.forEach((h, i) => { if (h) shift[i] += 2; });
@@ -1718,10 +1719,10 @@ export class SystemDrawer {
     return bend(outside(from, 0), outside(to, 1), []).shape;
   }
 
-  /** Did a slur find its way with a modest bow, round all voices, its ends by their notes? */
-  slurClean([a, z, up, h1, h2], ink, from, to) {
+  /** Did a slur find its way with a modest bow, round all voices, its ends by their notes? `plain`: its bow from note to note with nothing in the way. */
+  slurClean([a, z, up, h1, h2], ink, from, to, plain) {
     const d = up ? -1 : 1;
-    if (!ink || Math.max(h1, h2) > this.plainBow(a, z) * MODEST + 6) return false;
+    if (!ink || Math.max(h1, h2) > Math.max(plain, this.plainBow(a, z)) * MODEST + 6) return false;
     if (d * (a[1] - from[1]) > 12 || d * (z[1] - to[1]) > 12) return false;
     return !this.slurPoints(a, z, up, h1, h2).some(([x, y]) => {
       const edge = up ? ink.topIn(x - 3, x + 3) : ink.bottomIn(x - 3, x + 3);
@@ -1818,7 +1819,7 @@ export class SystemDrawer {
    * all else on the staff that does not lie wholly beyond the slur. Never the staff lines.
    */
   slurInk(q, s, up, [xa, ya], [xz, yz], others, stacks) {
-    const ink = this.crossInk(q, s, 4);
+    const ink = this.crossInk(q, s, 2);
     const voices = [q.from.e.voice, q.to.e.voice];
     const signs = []; // already there, by their real shape
     const graces = [];
@@ -1876,16 +1877,29 @@ export class SystemDrawer {
     const base = Math.min(top, this.plainBow(from, to, small));
     let [a, z, h1, h2] = [from, to, base, base];
     let p = 0;
-    for (let k = 0; k < 90; k += 1) {
-      let hit = 0;
-      let at = 0;
-      for (const [x, y, t] of this.slurPoints(a, z, up, h1, h2)) {
+    const worst = (c1, c2) => {
+      let [hit, at] = [0, 0];
+      for (const [x, y, t] of this.slurPoints(a, z, up, c1, c2)) {
         const near = Math.min(x - a[0], z[0] - x);
         const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
         const over = near >= 9 && Number.isFinite(edge) ? d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4)) : 0;
-        if (over > hit) { hit = over; at = t; }
+        if (over > hit) [hit, at] = [over, t];
       }
-      if (hit < 0.5) break;
+      return [hit, at];
+    };
+    for (let k = 0; k < 90; k += 1) {
+      const [hit, at] = worst(h1, h2);
+      if (hit < 0.5) {
+        // Something near an end lifts the bow in great steps: take back what is more than it needs.
+        const bow = (part) => [h1, h2].map((h) => base + (h - base) * part);
+        let [least, most] = [0, h1 > base || h2 > base ? 1 : 0];
+        for (let i = 0; i < 6 && most > least; i += 1) {
+          const mid = (least + most) / 2;
+          if (worst(...bow(mid))[0] < 0.5) most = mid; else least = mid;
+        }
+        [h1, h2] = bow(most);
+        break;
+      }
       const last = p === pads.length - 1;
       const cap = last ? top : Math.min(top, base * MODEST + 6);
       if (Math.max(h1, h2) < cap - 0.5) {
