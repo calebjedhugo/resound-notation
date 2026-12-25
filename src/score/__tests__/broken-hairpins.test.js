@@ -1,7 +1,7 @@
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
 
-const FULL = 22; // a hairpin's full opening, where a staff space is 20
+const FULL = 30; // a hairpin's full opening, where a staff space is 20
 const quarters = (bars) => Array.from({ length: bars * 4 }, () => ({ pitch: 'B4', length: '1/4' }));
 const song = (notes) => ({ timeSignature: [4, 4], voices: [{ id: 'v', clef: 'treble', keySignature: 'C', notes }] });
 /** Every hairpin piece in reading order: its opening at the left (a) and right end (z), and its length. */

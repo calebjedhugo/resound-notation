@@ -9,7 +9,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
+  SystemDrawer, HAIRPIN_LEAST, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
 } from './drawSystem.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
@@ -122,6 +122,7 @@ export class ScoreRenderer {
     this.pairGlisses();
     this.pairTrills();
     this.pairLines();
+    this.pairHairpins();
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
@@ -320,8 +321,6 @@ export class ScoreRenderer {
     const { model } = this;
     this.ties = [];
     this.slurs = [];
-    this.hairpins = [];
-    const end = model.bars.reduce((s, b) => s + b.beats, 0);
     for (const staff of model.staves) {
       const entries = staff.bars.flatMap((b) => b.entries).filter((e) => !e.hidden).sort((a, b) => a.at - b.at || a.voice.slot - b.voice.slot);
       const byStart = new Map();
@@ -356,6 +355,33 @@ export class ScoreRenderer {
           }
         }
       }
+    }
+    // A tie does not cross the side of a box: it rings on up to it.
+    for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
+    for (const t of this.trills) Object.assign(t, this.endTrill(t));
+    this.joinLines();
+    this.leaveCrossBeams();
+    this.pairSlurs();
+    for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
+      // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
+      const old = e.ev.notes.map((n) => n.slur).filter(Boolean);
+      for (const t of old) {
+        e.voice.slurStack = e.voice.slurStack || [];
+        if (t === 'stop' && e.voice.slurStack.length) this.addSlur(e.voice.slurStack.pop(), { e }, {});
+        else if (t === 'start') e.voice.slurStack.push({ e });
+      }
+    }
+  }
+
+  /**
+   * The hairpins, one at a time on each side of a staff. Runs before the bars are
+   * measured, because they need room.
+   */
+  pairHairpins() {
+    const { model } = this;
+    const found = [];
+    const end = model.bars.reduce((s, b) => s + b.beats, 0);
+    for (const staff of model.staves) {
       const open = new Map();
       const strayStops = new Map();
       // A hairpin whose stop is missing ends at the next one or the next dynamic.
@@ -371,37 +397,41 @@ export class ScoreRenderer {
         const key = `${m.voice.id}|${el.id || ''}`;
         if (el.hairpin) {
           const last = open.get(key);
-          if ((el.stop || el.start) && last) { this.hairpins.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
+          if ((el.stop || el.start) && last) { found.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
           if (el.stop && !last) strayStops.set(key, m.at);
           if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', loose: !el.placement, stray: strayStops.get(key) }); strayStops.delete(key); }
         }
       }
       const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);
-      for (const h of open.values()) this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
+      for (const h of open.values()) found.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
-    // A tie does not cross the side of a box: it rings on up to it.
-    for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
-    for (const t of this.trills) Object.assign(t, this.endTrill(t));
-    this.joinLines();
-    this.leaveCrossBeams();
-    this.hairpins = withoutOverlaps(this.hairpins);
-    // One that ends a hair past a barline, or just past it on a dynamic, leaves no
-    // tail on a new line: where the music breaks there it ends at the barline.
+    this.hairpins = withoutOverlaps(found);
+    model.hairpins = this.hairpins;
+    // One that leads to a dynamic behind grace notes runs on under these.
     for (const h of this.hairpins) {
-      const bar = [...model.bars].reverse().find((b) => b.start < h.to - EPS);
-      const past = h.to - bar.start;
-      if (h.from < bar.start - EPS && (past < 0.1 || (past < 0.25 && nextDynamic(h, bar.start - EPS) < h.to))) h.toAtBreak = bar.start;
+      const at = nextDynamic(h, h.to - EPS);
+      h.underGraces = at < h.to + 0.25 && h.staff.bars.some((b) => b.entries.some((e) => Math.abs(e.at - at) < EPS && e.graces.some((g) => !g.after && !g.hidden)));
+      if (h.underGraces) h.to = at;
     }
-    this.pairSlurs();
-    for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
-      // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
-      const old = e.ev.notes.map((n) => n.slur).filter(Boolean);
-      for (const t of old) {
-        e.voice.slurStack = e.voice.slurStack || [];
-        if (t === 'stop' && e.voice.slurStack.length) this.addSlur(e.voice.slurStack.pop(), { e }, {});
-        else if (t === 'start') e.voice.slurStack.push({ e });
+  }
+
+  /**
+   * Where a line of music ends, no piece of a hairpin is a mere crumb: a tail that
+   * would be one is left out, so that the hairpin ends with the line, and one that
+   * would begin with one begins on the next line.
+   */
+  breakHairpins(lines) {
+    for (const h of this.hairpins) Object.assign(h, { shownFrom: h.from, shownTo: h.to });
+    lines.slice(1).forEach((line, i) => {
+      const at = line.start;
+      const crossing = this.hairpins.filter((h) => h.from < at - EPS && (h.to > at + EPS || (h.underGraces && h.to > at - EPS)));
+      for (const h of crossing) {
+        const marks = dynamicsBeside(h);
+        const [head, tail] = [lines[i].hairpinRoom(h, marks), line.hairpinRoom(h, marks)];
+        if (tail < HAIRPIN_LEAST && tail <= head) h.shownTo = at;
+        else if (head < HAIRPIN_LEAST) h.shownFrom = at;
       }
-    }
+    });
   }
 
   /** Everything that is under way at some point of a system, by staff. */
@@ -652,8 +682,10 @@ export class ScoreRenderer {
     const right = width;
     const parts = [];
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
-    const placed = systems.map((range) => {
-      const sys = { ...new SystemDrawer(this, range, this.options).draw(usable), ...this.songBars(range) };
+    const lines = systems.map((range) => new SystemDrawer(this, range, this.options).prepare(usable));
+    this.breakHairpins(lines);
+    const placed = systems.map((range, i) => {
+      const sys = { ...lines[i].draw(usable), ...this.songBars(range) };
       const ratio = (width - 4) / sys.right;
       const q = ratio > 0.999 ? 1 : ratio;
       const top = y - sys.top * q + 6;

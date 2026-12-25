@@ -83,7 +83,7 @@ describe('a hairpin that ends just past a barline inside a line', () => {
     const svg = across(0.15, [{ dynamic: 'pp' }], [{ timeSignature: [6, 4] }]);
     const [pin] = pins(svg);
     expect(pin.x1).toBeGreaterThan(barline(svg) + 20);
-    expect(dynamic(svg) - pin.x1).toBeLessThan(25);
+    expect(dynamic(svg) - pin.x1).toBeLessThan(30);
     expect(dynamic(svg)).toBeGreaterThan(pin.x1);
   });
 });

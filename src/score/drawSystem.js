@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -60,9 +60,9 @@ const LEAD_GAP = 0.6 * SP; // from "sub." to its dynamic
 const DYN_JOIN = 3; // between two dynamics on one beat
 const BESIDE = 4 * SP; // a dynamic goes this far to the left, at most, to stand before a beam between two staves
 const HAIRPIN_TRIM = 1.5 * SP; // a hairpin gives up so much at each end for a stem of such a beam
-const HAIRPIN_LEAST = 2 * SP; // if this much is left of it
-const HAIRPIN = 11; // half of a hairpin's full opening
-const F_LEAN = 8; // an f leans this far past its width
+const HAIRPIN = 0.75 * SP; // half of a hairpin's full opening
+const HAIRPIN_CRUMB = 0.8 * SP; // what is drawn of one that has no room at all
+export { HAIRPIN_LEAST };
 const HARMONIC = 'noteheadDiamondWhite';
 const TRILL = 'ornamentTrill';
 const TRILL_NOTE = 0.65; // size of the accidental beside it
@@ -347,12 +347,18 @@ export class SystemDrawer {
 
   // ---- the system ------------------------------------------------------
 
-  draw(systemWidth) {
+  /** Gives the bars their places, which other lines need to know before this one is drawn. */
+  prepare(systemWidth) {
     this.staves = this.model.staves.map((staff) => ({
       staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], floating: [], ledgers: [],
     }));
     this.hideSilent();
     this.layoutX(systemWidth);
+    return this;
+  }
+
+  draw(systemWidth) {
+    if (this.spanners) this.prepare(systemWidth); // not the first pass
     this.later = [];
     this.waves = [];
     this.crossBeams = [];
@@ -1302,7 +1308,7 @@ export class SystemDrawer {
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
     const meets = (x0, x1, pad) => (o) => o.x1 > x0 - pad && o.x0 < x1 + pad;
     const inks = beams.flatMap((c) => c.ink.map((k) => ({ ...k, c })));
-    const lean = it.size && /f$/.test(it.el.dynamic) ? F_LEAN : 0;
+    const lean = it.size ? it.size.lean : 0;
     if (!before && !inks.some(meets(it.x0, it.x1 + lean, 4))) return { x0: it.x0, x1: it.x1 };
     const [top] = this.levelInk(it);
     const low = this.staves[beams[0].lower];
@@ -2889,15 +2895,6 @@ export class SystemDrawer {
     return list;
   }
 
-  /** An f leans over its neighbour, so its advance is less than its ink. */
-  dynAdvance(c) { return box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0); }
-
-  dynamicSize(text) {
-    const letters = [...text];
-    if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return { w: textWidth(text, 32, { bold: true }), text: true };
-    return { w: letters.reduce((a, c) => a + this.dynAdvance(c), 0) - box(`dyn-${letters[0]}`).x0, letters };
-  }
-
   /** How far a dynamic reaches above and below its baseline. */
   dynamicInk({ letters }) {
     const boxes = (letters || []).map((c) => box(`dyn-${c}`));
@@ -2910,15 +2907,15 @@ export class SystemDrawer {
    * "fmp", in the order of the song, but an accent comes before the level: "sfz p".
    */
   spreadDynamics(items) {
-    const bars = this.bars.map((b, i) => [i ? b.x0 + 4 : -Infinity, b.x1 - 4]);
+    const bars = this.bars.map((b, i) => [i ? b.x0 + DYN_EDGE : -Infinity, b.x1 - DYN_EDGE]);
     const by = (it, d) => { it.x0 += d; it.x1 += d; };
     for (const side of [true, false]) {
       const joined = (a, b) => Boolean(a && b) && Math.abs(a.at - b.at) < EPS;
       const accent = (it) => /^(s|r|f+z)/.test(it.el.dynamic);
       const row = items.filter((o) => o.above === side).sort((a, b) => (joined(a, b) ? accent(b) - accent(a) : a.at - b.at));
-      const ink = (it) => it.x1 + (/f$/.test(it.el.dynamic) ? F_LEAN : 0);
-      const gap = (a, b) => (joined(a, b) ? DYN_JOIN : 5);
+      const gap = (a, b) => (joined(a, b) ? DYN_JOIN : a.size.lean + DYN_APART);
       const push = () => row.forEach((it, i) => { if (i) by(it, Math.max(0, row[i - 1].x1 + gap(row[i - 1], it) - it.x0)); });
+      const inkEnd = (it) => it.x1 + it.size.lean;
       row.forEach((it, i) => {
         if (joined(row[i - 1], it)) return;
         // Half of what follows on the same beat goes to the left of it.
@@ -2926,15 +2923,21 @@ export class SystemDrawer {
       });
       for (const it of row) {
         const [lo, hi] = bars[it.bar];
-        by(it, Math.min(0, hi - ink(it)));
+        by(it, Math.min(0, hi - inkEnd(it)));
         by(it, Math.max(0, lo - it.x0));
+      }
+      // Of two too close together the first makes way, up to DYN_GIVE, then the second.
+      for (let i = row.length - 2; i >= 0; i -= 1) {
+        const it = row[i];
+        const over = it.x1 + gap(it, row[i + 1]) - row[i + 1].x0;
+        if (over > 0) by(it, -Math.min(over, DYN_GIVE, Math.max(0, it.x0 - bars[it.bar][0])));
       }
       push();
       for (let i = row.length - 1; i >= 0; i -= 1) {
         const it = row[i];
         const next = row[i + 1];
         const [lo, hi] = bars[it.bar];
-        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - ink(it), next ? next.x0 - gap(it, next) - it.x1 : 0)));
+        by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - inkEnd(it), next ? next.x0 - gap(it, next) - it.x1 : 0)));
       }
       push();
     }
@@ -3030,7 +3033,7 @@ export class SystemDrawer {
 
   /** How far a mark on the dynamics line reaches above and below its middle. */
   levelInk(it) {
-    if (it.hairpin) return [-12, 12];
+    if (it.hairpin) return [-HAIRPIN - 1, HAIRPIN + 1];
     if (it.rule) return [5 - RULE_RISE, 11 - RULE_RISE];
     if (it.word) return [15 - it.word.h, 15];
     const [top, bottom] = this.dynamicInk(it.size).map((v) => v + 8);
@@ -3162,12 +3165,18 @@ export class SystemDrawer {
     this.dynamicLine(s, row);
   }
 
+  /** Which bar of the line a beat lies in; what stands at its very end belongs to the last. */
+  barOf(at) {
+    const i = this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS);
+    return i < 0 ? this.bars.length - 1 : i;
+  }
+
   /** The dynamics of a staff in this system, each centred on its note. One without a side (`loose`) belongs between the staves, if there is another over this one. */
   dynamicsOf(s) {
     const items = [];
     const add = (mark, at, cx, el, above, loose) => {
-      const size = this.dynamicSize(String(el.dynamic));
-      items.push({ mark, x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, loose, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
+      const size = dynamicSize(String(el.dynamic));
+      items.push({ mark, home: cx + size.w / 2, x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, loose, bar: this.barOf(at) });
     };
     const inner = this.instrument(s).indexOf(s) > 0;
     for (const m of this.markers(s, (el) => el.dynamic !== undefined)) {
@@ -3180,20 +3189,113 @@ export class SystemDrawer {
     return once;
   }
 
+  /** Where the piece of a hairpin on this line starts and ends by its beats alone. */
+  hairpinSpan(h) {
+    const opens = h.from >= this.start - EPS;
+    const closes = h.underGraces ? h.to < this.end - EPS : h.to <= this.end + EPS;
+    return { x0: opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10, x1: closes ? this.xAt(h.to, !h.underGraces) : this.x1 };
+  }
+
+  /** What the marks beside a hairpin leave of it: the one it starts from, and the one it leads to. */
+  betweenMarks({ hairpin, x0, x1 }, marks) {
+    const inkEnd = (p) => p.x1 + (p.size ? p.size.lean : 0);
+    const span = { x0, x1 };
+    for (const p of marks) {
+      const early = p.at <= hairpin.from + EPS;
+      const late = !early && p.at > hairpin.to - 0.25;
+      if (!late && inkEnd(p) > span.x0 - HAIRPIN_AFTER.gap && p.x0 < span.x0 + 14) { span.x0 = Math.max(span.x0, inkEnd(p) + HAIRPIN_AFTER.gap); span.head = p; }
+      if (!early && p.x0 < span.x1 + HAIRPIN_BEFORE.gap && (late || (p.x1 > span.x1 - 24 && p.x0 > span.x0 + 10))) { span.x1 = Math.min(span.x1, p.x0 - HAIRPIN_BEFORE.gap); span.tail = p; }
+    }
+    return span;
+  }
+
+  /** How long the piece of a hairpin on this line would be beside the given dynamics. */
+  hairpinRoom(hairpin, marks) {
+    this.useStaff(this.staves[hairpin.staff.index]);
+    const row = marks.filter((m) => m.at > this.start - EPS && m.at < this.end - EPS).sort((a, b) => a.at - b.at).map((m) => {
+      const size = dynamicSize([].concat(m.el.dynamic ?? m.el.dynamics).join(''));
+      const cx = this.xAt(m.at) + HEAD_W / 2;
+      return { at: m.at, size, x0: cx - size.w / 2, x1: cx + size.w / 2 };
+    });
+    const { x0, x1, head, tail } = this.betweenMarks({ hairpin, ...this.hairpinSpan(hairpin) }, row);
+    return this.offBarline(x1) - x0 + (head ? HAIRPIN_AFTER.gap - HAIRPIN_AFTER.least : 0) + (tail ? HAIRPIN_BEFORE.gap - HAIRPIN_BEFORE.least : 0);
+  }
+
+  /** An end of a hairpin that would lie on a barline, or right beside it, moves off it. */
+  offBarline(x, side = -1) {
+    const b = this.bars.find((q) => x > q.x1 - q.size.barlineW / this.k - HAIRPIN_EDGE && x < q.x1 + HAIRPIN_EDGE);
+    if (!b) return x;
+    return side < 0 ? b.x1 - b.size.barlineW / this.k - HAIRPIN_EDGE : b.x1 + HAIRPIN_EDGE;
+  }
+
+  /**
+   * Places the hairpins on one side of a staff, in the order of time, between the
+   * marks at their ends and the barlines. Where one would get too short, all of them
+   * come closer together and run on past their own ends; then the marks step aside.
+   */
+  fitHairpins(hairpins, marks) {
+    const inkEnd = (p) => p.x1 + (p.size ? p.size.lean : 0);
+    const row = hairpins.map((h) => {
+      const { x0, x1, head, tail } = this.betweenMarks(h, marks);
+      const it = { ...h, x0, x1: this.offBarline(x1) };
+      if (this.offBarline(x0, 1) < it.x1 - HAIRPIN_LEAST) it.x0 = this.offBarline(x0, 1);
+      const first = this.bars.findLast((b, i) => i && b.x0 < x0);
+      const last = this.bars.find((b) => b.x1 > it.x1);
+      it.walls = [first ? first.x0 + HAIRPIN_EDGE : this.x0 + this.preludeW - 10, this.offBarline(last ? last.x1 : this.x1)];
+      it.left = head || marks.findLast((p) => p !== tail && inkEnd(p) <= x0);
+      it.right = tail || marks.find((p) => p !== head && p.x0 >= x1);
+      return it;
+    });
+    // The earliest end and the latest start that leave every one its least length.
+    const measure = () => {
+      row.forEach((it, i) => {
+        it.low = Math.max(it.walls[0], i ? row[i - 1].soonest + HAIRPIN_APART : -Infinity, it.left ? inkEnd(it.left) + HAIRPIN_AFTER.least : -Infinity);
+        it.soonest = it.low + HAIRPIN_LEAST;
+      });
+      [...row].reverse().forEach((it, i, all) => {
+        it.high = Math.min(it.walls[1], i ? all[i - 1].latest - HAIRPIN_APART : Infinity, it.right ? it.right.x0 - HAIRPIN_BEFORE.least : Infinity);
+        it.latest = it.high - HAIRPIN_LEAST;
+      });
+    };
+    measure();
+    for (const it of row) {
+      for (const [p, d] of [[it.left, -1], [it.right, 1]]) {
+        if (it.low <= it.latest || !p || !p.size || p.held) continue; // eslint-disable-line no-continue
+        const free = d < 0 ? p.x0 - HAIRPIN_BEFORE.least - Math.max(...row.filter((o) => o.right === p).map((o) => o.soonest)) : Infinity;
+        const by = d * Math.max(0, Math.min(it.low - it.latest, free, this.asideRoom(p, d, marks)));
+        p.x0 += by;
+        p.x1 += by;
+        measure();
+      }
+    }
+    row.forEach((it, i) => {
+      it.x0 = Math.max(it.low, i ? row[i - 1].x1 + HAIRPIN_APART : -Infinity, Math.min(it.x0, it.latest));
+      it.x1 = Math.max(it.x0 + HAIRPIN_CRUMB, Math.min(it.high, Math.max(it.x1, it.x0 + HAIRPIN_LEAST)));
+    });
+    return row;
+  }
+
+  /** How far a dynamic may step to one side: up to DYN_GIVE off its note, not over a barline or another mark. */
+  asideRoom(p, d, marks) {
+    const bar = this.bars[p.bar];
+    const off = d * (p.x1 - p.home);
+    const wall = d > 0 ? bar.x1 - DYN_EDGE - p.x1 - p.size.lean : p.x0 - (p.bar ? bar.x0 + DYN_EDGE : -Infinity);
+    const others = marks.filter((o) => o !== p && d * (o.x0 - p.x0) > 0).map((o) => (d > 0 ? o.x0 - p.x1 - p.size.lean : p.x0 - o.x1 - (o.size ? o.size.lean : 0)) - DYN_APART);
+    return Math.max(0, Math.min(DYN_GIVE - off, wall, ...others));
+  }
+
   /** The hairpins of a staff in this system, as far as their own times take them. */
   hairpinsOf(s) {
     const inner = this.instrument(s).indexOf(s) > 0;
     const list = [];
     for (const h of this.spanners.hairpins.get(s.staff) || []) {
-      const breaks = [this.start, this.end].some((at) => Math.abs(at - h.toAtBreak) < EPS);
-      const to = breaks ? h.toAtBreak : h.to;
-      if (h.from >= this.end - EPS || to <= this.start + EPS) continue; // eslint-disable-line no-continue
-      const opens = h.from >= this.start - EPS;
-      const closes = to <= this.end + EPS;
-      const x0 = opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10;
-      const x1 = closes ? this.xAt(to, true) + (to > this.end - EPS ? -8 : 0) : this.x1 - 6;
+      const [from, to] = [h.shownFrom, h.shownTo];
+      const goesOn = to > this.start + EPS || (h.underGraces && to === h.to && to > this.start - EPS);
+      if (from >= this.end - EPS || !goesOn) continue; // eslint-disable-line no-continue
       const loose = inner && Boolean(h.loose);
-      list.push({ mark: h, hairpin: h, from: h.from, to, x0, x1, opens, closes, above: h.above || loose, loose });
+      list.push({
+        mark: h, hairpin: h, from: h.from, to, ...this.hairpinSpan(h), opens: from >= this.start - EPS, closes: to <= this.end + EPS, above: h.above || loose, loose,
+      });
     }
     return list;
   }
@@ -3223,20 +3325,14 @@ export class SystemDrawer {
     }
     this.levelWords(s, items);
     const points = items.filter((it) => !it.apart);
-    for (const h of s.hairpins) {
-      let { x0, x1 } = h;
-      for (const p of points) {
-        if (p.above !== h.above) continue; // eslint-disable-line no-continue
-        if (p.x1 > x0 - 6 && p.x0 < x0 + 14) x0 = Math.max(x0, p.x1 + 7);
-        if (p.x0 < x1 + 8 && p.x1 > x1 - 24 && p.x0 > x0 + 10) x1 = Math.min(x1, p.x0 - 7);
-      }
-      const before = [...items].reverse().find((i) => i.hairpin && i.above === h.above);
-      if (before) x0 = Math.max(x0, before.x1 + 3);
-      for (const w of waves(h.above)) if (h.closes && x1 > w - 10 && x1 < w + 40 && x0 < w - 26) x1 = w - 10;
-      if (x1 - x0 < 16) x1 = x0 + 16;
-      const it = { ...h, x0, x1 };
-      const room = h.above ? it : this.roomBetween(s, it, []);
-      if (!room) { lower().hairpins.push(h); continue; } // eslint-disable-line no-continue
+    const placed = [true, false].flatMap((above) => {
+      const beside = (o) => o.above === above;
+      return this.fitHairpins(s.hairpins.filter(beside).sort((a, b) => a.from - b.from), points.filter(beside).sort((a, b) => a.x0 - b.x0));
+    });
+    for (const it of placed) {
+      for (const w of waves(it.above)) if (it.closes && it.x1 > w - 10 && it.x1 < w + 40 && it.x0 < w - 26) it.x1 = w - 10;
+      const room = it.above ? it : this.roomBetween(s, it, []);
+      if (!room) { lower().hairpins.push({ ...it, ...this.hairpinSpan(it.hairpin) }); continue; } // eslint-disable-line no-continue
       this.takeRoom(it, room);
       items.push(it);
     }
@@ -3273,7 +3369,7 @@ export class SystemDrawer {
     if (it.hairpin) {
       const [a, z] = hairpinEnds(it);
       s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="${this.pen.wedge}"/>`);
-      s.sky.add(it.x0, it.x1, mid - 12, mid + 12, ink);
+      s.sky.add(it.x0, it.x1, mid - HAIRPIN - 1, mid + HAIRPIN + 1, ink);
       return;
     }
     const y = mid + 8;
@@ -3288,7 +3384,7 @@ export class SystemDrawer {
     if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
       let x = x0 - box(`dyn-${it.size.letters[0]}`).x0;
-      s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
+      s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += dynamicAdvance(c); return g; }).join('')}</g>`);
     }
     const [top, bottom] = this.dynamicInk(it.size);
     s.sky.add(x0, it.x1, y + top, y + bottom, ink);
