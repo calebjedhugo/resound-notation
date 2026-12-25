@@ -52,4 +52,4 @@ Take no time; sit in `notes[]` before the note they belong to. `offset` moves on
 
 Key changes: naturals before the new key cancel the signs that disappear; all the old ones where sharps give way to flats (or back), where the new key has none, and where `keyMode` changes, even if signs are added. `keyMode` need only be given where it changes. The signature that announces the change at a line end has the same naturals; the line start shows the new key alone. With `keyCancel: 'empty'` in the song, naturals stand only where the new key has no signs.
 
-`placement: 'above' | 'below'` picks the side. `system: true` prints once, above the top staff.
+`placement: 'above' | 'below'` picks the side. `system: true` prints once, above the top staff. `directive: true` makes a text a tempo mark of its own staff: it is printed above that staff, outside its other marks. A `{ tempo }` without `system` is one too. To repeat a mark over the brass or the strings, put a copy on that staff; a copy on the top staff is not printed twice.

@@ -22,6 +22,7 @@ import { keySigns } from '../lib/keySignatures.js';
 import { noteMarkOf } from '../lib/noteMarks.js';
 
 const EPS = 1e-4;
+export const SAME_BEAT = 0.01; // the copies of a mark on several staves are no farther apart
 /** Weights of lines in staff spaces, as Finale's scores have them; `song.lineWidths` may set its own. */
 const LINE_WIDTHS = {
   staff: 0.146, stem: 0.146, barline: 0.146, ledger: 0.146, wedge: 0.146, heavyBarline: 0.5,
@@ -135,9 +136,16 @@ const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
 /** A text mark's words, one string. */
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
-export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
+/** A mark of the tempo stands over the staff it is written for, and one of the whole system over the top staff. */
+export const isHeading = (el) => Boolean(el.system || el.directive);
+export const wordsAbove = (el) => isHeading(el) || (el.placement ? el.placement !== 'below' : el.expression === undefined);
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
+/** What a heading says, in whatever type. */
+const headingName = ({ tempo, rehearsal, navigation, text }) => {
+  if (tempo !== undefined) return typeof tempo === 'object' ? [tempo.text, tempo.beat, tempo.dotted, tempo.equals, tempo.bpm].join() : tempo;
+  return rehearsal ?? navigation ?? (Array.isArray(text) ? text.map((r) => r.text || r.glyph).join('') : text).trim();
+};
 const numberOf = ({ bar, bi }) => bar.number || String((bar.songBar ?? bi) + 1);
 const r1 = (v) => Math.round(v * 100) / 100;
 const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
@@ -384,7 +392,8 @@ export class SystemDrawer {
     const top = this.shown()[0];
     this.useStaff(top);
     this.drawEndings(top);
-    this.drawSystemMarks(top);
+    this.drawLineNumber(top);
+    this.shown().forEach((s) => { this.useStaff(s); this.drawHeadings(s); });
     this.drawBarNumbers();
     this.useStaff(null);
     this.placeStaves();
@@ -3255,15 +3264,9 @@ export class SystemDrawer {
 
   drawTexts(s) {
     const items = [];
-    for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !el.system)) {
+    for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !isHeading(el))) {
       if (s.attached.has(m) || s.level.has(m)) continue; // eslint-disable-line no-continue
       items.push({ m, item: this.fitted(this.textItem(this.wordRuns(m.el))), above: wordsAbove(m.el) });
-    }
-    // The part's own copy of a mark already printed for the whole system.
-    if (s === this.staves[0]) {
-      const flat = (el) => this.wordRuns(el).map((r) => r.text || r.glyph).join('').trim();
-      const shared = new Set(this.staves.flatMap((t) => this.markers(t, (el) => el.text !== undefined && el.system)).map((m) => `${flat(m.el)}@${m.at.toFixed(2)}`));
-      for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].m.el.text !== undefined && shared.has(`${flat(items[i].m.el)}@${items[i].m.at.toFixed(2)}`)) items.splice(i, 1);
     }
     const marks = items.map(({ m, item, above }) => {
       let x = s.lineLetters.has(m) ? s.lineLetters.get(m) - item.w / 2 : this.xAt(m.at);
@@ -3280,7 +3283,7 @@ export class SystemDrawer {
     }
     marks.push(...(s.guestTexts || []));
     marks.sort((p, q) => p.x - q.x);
-    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !isHeading(l) && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     // Words about the pedal, with their dashes, wait for its row.
     const staves = this.instrument(s);
     const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
@@ -3479,41 +3482,48 @@ export class SystemDrawer {
     }
   }
 
-  /** Tempo, rehearsal letters and the number of the line's first bar: once, above the top staff. */
-  drawSystemMarks(top) {
-    this.drawLineNumber(top);
-    const marks = [];
-    for (const s of this.staves) for (const m of this.markers(s, (el) => el.tempo !== undefined || el.rehearsal !== undefined || el.navigation !== undefined || (el.text !== undefined && el.system))) marks.push(m);
+  /**
+   * The tempo marks of a staff, and over the top staff those of the whole system
+   * with the rehearsal letters. A mark given both ways is printed once.
+   */
+  drawHeadings(s) {
+    const shown = this.shown();
+    const top = s === shown[0];
+    const over = (el) => el.rehearsal !== undefined || el.navigation !== undefined || (el.system && (el.tempo !== undefined || el.text !== undefined));
+    const own = (el) => !over(el) && (el.tempo !== undefined || (el.directive && el.text !== undefined));
+    // The marks of a staff that is left out go to the next one.
+    const printedAt = (t) => (t.hidden ? shown.find((q) => q.staff.index > t.staff.index) || shown[0] : t);
+    const mine = this.staves.filter((t) => printedAt(t) === s);
+    const marks = [...(top ? this.staves.flatMap((t) => this.markers(t, over)) : []), ...mine.flatMap((t) => this.markers(t, own))]
+      .filter((m) => !s.attached.has(m) && !s.level.has(m));
     // From the staff outward: instructions, then tempo, then rehearsal marks.
     const rank = ({ el }) => (el.rehearsal !== undefined ? 2 : el.tempo !== undefined || (el.text !== undefined && this.runsOf(el).some((r) => r.bold)) ? 1 : 0);
     marks.sort((a, b) => rank(a) - rank(b) || a.at - b.at);
-    const seen = new Set();
     const items = [];
     for (const m of marks) {
       const { el } = m;
+      if (items.some((t) => Math.abs(t.m.at - m.at) < SAME_BEAT && headingName(t.m.el) === headingName(el))) continue; // eslint-disable-line no-continue
       let item;
       if (el.tempo !== undefined) item = this.tempoItem(typeof el.tempo === 'object' ? el.tempo : { text: String(el.tempo) });
       else if (el.rehearsal !== undefined) item = this.rehearsalItem(el);
       else if (el.navigation !== undefined) item = this.textItem([['segno', 'coda'].includes(el.navigation) ? { glyph: el.navigation, size: 2.4 } : { text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
       else item = this.textItem(this.runsOf(el));
       item = this.fitted(item);
-      const key = item.svg + m.at.toFixed(3);
-      if (seen.has(key)) continue; // eslint-disable-line no-continue
-      seen.add(key);
       const bar = this.model.bars[m.bar];
       let x = Math.abs(m.at - bar.start) < EPS && m.bar !== this.first ? this.bars[m.bar - this.first].x0 + 4 : this.xAt(m.at);
       x = Math.min(x, this.endX - item.w - item.side);
       items.push({ x, x1: x + item.w, item, above: true, m });
     }
-    const rules = this.model.staves.flatMap((st) => this.spanners.lines.get(st) || []).filter((l) => l.system && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    const lines = (t) => this.spanners.lines.get(t) || [];
+    const rules = [...(top ? this.model.staves.flatMap(lines).filter((l) => l.system) : []), ...lines(s.staff).filter((l) => l.directive)].filter((l) => l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     const rows = this.textRows(items, rules).filter((row) => row.length > 1 || !row[0].item);
-    rows.filter((row) => !row.some((t) => t.item)).forEach((row) => this.drawRow(top, row, 'system-text', -23, 9));
+    rows.filter((row) => !row.some((t) => t.item)).forEach((row) => this.drawRow(s, row, 'system-text', -23, 9));
     const done = new Set();
     for (const t of items) {
       if (done.has(t)) continue; // eslint-disable-line no-continue
       const row = rows.find((q) => q.includes(t)) || [t];
       row.forEach((q) => done.add(q));
-      this.drawRow(top, row, 'system-text', -23, 9);
+      this.drawRow(s, row, 'system-text', -23, 9);
     }
   }
 

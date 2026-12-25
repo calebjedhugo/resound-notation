@@ -9,7 +9,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
+  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord, isHeading, SAME_BEAT,
 } from './drawSystem.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
@@ -31,6 +31,9 @@ const STAFF_FEE = 8;
 // Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
 const SNAP = 0.15;
 const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
+// Two lines of dashes on two staves are one tempo change if they end together, within so many beats; they start with less care,
+const TOGETHER = 0.5;
+const NEAR_WORD = 4; // but no farther apart than this, and no farther after their word
 const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
 
 /**
@@ -296,7 +299,7 @@ export class ScoreRenderer {
    * one beat the one about playing, "sul G". A line without a word of its own that
    * starts soon after the last one goes on with it (`head`). A bracket that opens
    * with a hook stands for itself. What touches a mark of the whole system is
-   * printed with it.
+   * printed with it, and what touches a tempo mark of one staff with that one.
    */
   joinLines() {
     const { staves, bars } = this.model;
@@ -307,15 +310,26 @@ export class ScoreRenderer {
     const letter = (m) => noteMarkOf(m.el) === 'string';
     const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el)) || letter(m)));
     for (const l of this.lines) l.head = l;
+    // A staff's own copy of a mark of the system is a tempo mark too.
+    const whole = staves.flatMap((s) => s.bars.flatMap((b) => b.markers)).filter((m) => m.el.system && m.el.text !== undefined);
+    const copies = (m, o) => Math.abs(m.at - o.at) < SAME_BEAT && wordsOf(m.el) === wordsOf(o.el);
+    for (const m of all.flat()) if (m.el.text !== undefined && !m.el.system && !levelWord(m.el) && whole.some((o) => copies(m, o))) m.el = { ...m.el, directive: true };
+    // Over the top staff the mark of the system stands for both.
+    all[0] = all[0].filter((m) => m.el.system || !m.el.directive || !whole.some((o) => copies(m, o)));
     const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
+    // A tempo mark written under a staff stands over it, and takes along its dashes, which are over the next staff.
+    for (const l of joined.filter((q) => q.above && q.staff.index)) {
+      const leads = (list, pick) => list.some((m) => pick(m.el) && m.at <= l.from + EPS && m.at >= l.from - NEAR_WORD);
+      if (!leads(all[l.staff.index], wordsAbove) && leads(all[l.staff.index - 1], (el) => el.directive && el.placement === 'below')) l.staff = staves[l.staff.index - 1];
+    }
     joined.forEach((l, i) => {
       const top = l.staff.index === 0;
       const pool = all.flatMap((list, k) => list.filter((m) => (m.el.system ? top && l.above : k === l.staff.index) && wordsAbove(m.el) === l.above));
-      pool.sort((a, b) => a.at - b.at || Boolean(a.el.system) - Boolean(b.el.system));
+      pool.sort((a, b) => a.at - b.at || isHeading(a.el) - isHeading(b.el));
       const bar = bars.findIndex((b) => l.from < b.start + b.beats - EPS);
       const last = l.dash !== 'solid' && joined.slice(0, i).reverse().find((q) => q.staff === l.staff && q.above === l.above && q.dash === l.dash && !q.end && l.from > q.to - EPS && l.from <= q.to + LINE_PAUSE);
       const since = last ? last.to - 0.5 : bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
-      const own = (m) => !used.has(m) && !letter(m) && (change(m) || !m.el.system);
+      const own = (m) => !used.has(m) && !letter(m) && (change(m) || !isHeading(m.el));
       const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && own(m)).reverse();
       const inside = pool.find((m) => m.at > l.from && m.at < l.from + ((l.to - l.from) * 2) / 3 && change(m));
       l.word = before.find(change) || before.find((m) => playing(m) && m.at > before[0].at - EPS) || inside || before[0];
@@ -327,13 +341,24 @@ export class ScoreRenderer {
       l.next = after.find(change) || after[0];
       if (l.next) nexts.add(l.next);
     });
+    // Dashes that run along with those of the system belong to the same word, also where the file leaves it out.
+    const leads = joined.filter((l) => l.staff.index === 0 && l.head === l && l.word && l.word.el.system && change(l.word));
+    for (const l of joined.filter((q) => q.staff.index && q.above && q.head === q && !(q.word && (change(q.word) || playing(q.word))))) {
+      const lead = leads.find((q) => Math.abs(q.to - l.to) < TOGETHER && Math.abs(q.from - l.from) < NEAR_WORD);
+      if (!lead) continue; // eslint-disable-line no-continue
+      const { system, ...el } = lead.word.el;
+      l.word = { ...lead.word, staff: l.staff, el: { ...el, directive: true } };
+      l.staff.bars[l.word.bar].markers.push(l.word);
+    }
     for (const head of joined.filter((l) => l.head === l).reverse()) {
       const run = joined.filter((l) => l.head === head);
       const words = [head.word, ...run.map((l) => l.next)].filter(Boolean);
       const system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
       if (system) for (const m of words) m.el = { ...m.el, system: true };
       const level = Boolean(head.word) && !system && levelWord(head.word.el);
-      for (const l of run) Object.assign(l, { system, level });
+      const directive = !system && !level && words.some((m) => m.el.directive);
+      if (directive) for (const m of words) m.el = { ...m.el, directive: true };
+      for (const l of run) Object.assign(l, { system, level, directive });
     }
   }
 

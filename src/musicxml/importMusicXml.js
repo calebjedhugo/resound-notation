@@ -340,18 +340,23 @@ function metronomeSizes(d) {
 /** How a rehearsal letter looks, as far as the file says. */
 const letterType = (d) => ({ ...(typeSize(d) ? { size: typeSize(d) } : {}), ...(d.attrs['font-weight'] ? { bold: d.attrs['font-weight'] === 'bold' } : {}) });
 
-function readDirection(el, report, where) {
+/** A letter or a number in a box marks a place in the piece; other boxed words tell a player something. */
+const REHEARSAL = /^\s*([A-Z]|\d+)\s*$/;
+
+/** `lead` is the top part, where the rehearsal letters are. */
+function readDirection(el, report, where, lead) {
   const out = [];
   const placement = el.attrs.placement;
-  const system = el.attrs.system === 'only-top' || el.attrs.system === 'also-top' || el.attrs.directive === 'yes';
-  const base = { ...(placement ? { placement } : {}), ...(system ? { system: true } : {}) };
+  const base = { ...(placement ? { placement } : {}), ...(el.attrs.system === 'only-top' || el.attrs.system === 'also-top' ? { system: true } : {}) };
+  // Finale repeats a mark of the system over other staves, and says no more of the copy than that it is a tempo mark.
+  const directive = el.attrs.directive === 'yes' && !base.system ? { directive: true } : {};
   const sound = child(el, 'sound');
   const playTempo = sound && sound.attrs.tempo ? { playTempo: Number(sound.attrs.tempo) } : {};
   let runs = null;
   const flushText = () => {
     if (runs && runs.length === 1 && placement === 'below' && (runs[0].text || '').trim() === 'n') out.push({ dynamic: 'n', ...base }); // niente
-    else if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base, ...(runs[0].size ? { size: runs[0].size, bold: Boolean(runs[0].bold) } : {}) });
-    else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
+    else if (runs && runs.length === 1 && lead && runs[0].enclosure && REHEARSAL.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base, ...(runs[0].size ? { size: runs[0].size, bold: Boolean(runs[0].bold) } : {}) });
+    else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...directive, ...playTempo });
     runs = null;
   };
   const types = childrenOf(el, 'direction-type');
@@ -413,6 +418,8 @@ function readDirection(el, report, where) {
     }
   }
   flushText();
+  // `also-top` stands over its own staff as well.
+  if (el.attrs.system === 'also-top') out.push(...out.filter((x) => x.text || x.tempo).map(({ system, ...own }) => own));
   return out;
 }
 
@@ -454,7 +461,7 @@ function takeBuzzRolls(m) {
 }
 
 /** One part's measures: timed entries and directions per staff, in beats. */
-function readPart(partEl, partId, report, grid, distances) {
+function readPart(partEl, partId, report, grid, distances, lead) {
   let divisions = 1;
   let staffCount = 1;
   let symbol; // the sign at the left of the part's own staves
@@ -554,7 +561,7 @@ function readPart(partEl, partId, report, grid, distances) {
         const beat = pos + num(childText(el, 'offset')) / divisions;
         const staff = staffUnder(el, staffCount, spread);
         const moved = staff !== num(childText(el, 'staff'), 1);
-        for (const element of readDirection(el, report, where)) {
+        for (const element of readDirection(el, report, where, lead)) {
           if (moved) element.placement = 'below';
           const mark = {
             beat, staff, element, wrap: OFFSET_RANGE / divisions, voice: childText(el, 'voice'),
@@ -1016,7 +1023,7 @@ export function importMusicXml(xml) {
     });
   }
   const distances = staffDistances(child(root, 'defaults'));
-  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid, distances) }));
+  const parts = childrenOf(root, 'part').map((p, i) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid, distances, i === 0) }));
 
   // The measure grid: a full bar, or its content where the bar is short or long.
   const meters = readMeters(parts, grid.length);
