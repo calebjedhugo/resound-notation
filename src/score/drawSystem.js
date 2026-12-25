@@ -4,6 +4,9 @@
  * against that skyline from the notes outward, and only then are the staves
  * set apart, so nothing collides whatever the line breaks are.
  */
+import {
+  LAYER, layerOf, wordsOf, isHeading, wordsAbove, levelWord,
+} from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
@@ -111,6 +114,12 @@ const BAR_NUMBER = {
   size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, apart: 2.5 * SP, // and where every bar has one; `apart` keeps the next system farther off than their own
 };
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
+const TEXT_APART = 0.6 * SP; // between two texts on one line
+const GIVE_WAY = 2 * SP; // how far a text moves to the right to stay on its line, at most
+const NEXT_TO = 2 * SP; // marks of the tempo in two bars, no farther apart, stand on one line
+const BARS_APART = 1.5 * SP; // but no nearer, or they read as one
+const LEVEL = SP; // other texts of a bar that would stand so nearly level do so too
+const OWN_NOTE = 0.5; // beats from the start of a text to that of one over another note
 const DESCENT = 7; // what a line of text keeps free under its baseline
 const DESCENDER = 0.25; // and so much more, in sizes of type, where that is larger than 2 spaces
 const SYMBOL_MOST = 2.6; // the largest type, in staff spaces, for which a symbol in a text still grows
@@ -129,18 +138,6 @@ const STAFF_BACK = SP; // staff lines that come back start so far before the not
 const PEDAL = 0.8; // size of the pedal signs
 const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
-/** Words that ask for a gradual change, and "a tempo", which ends one. */
-export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
-const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
-/** Words that say how to play, and for how long if a line follows. */
-export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
-/** A text mark's words, one string. */
-export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
-/** A mark of the tempo stands over the staff it is written for, and one of the whole system over the top staff. */
-export const isHeading = (el) => Boolean(el.system || el.directive);
-export const wordsAbove = (el) => isHeading(el) || (el.placement ? el.placement !== 'below' : el.expression === undefined);
-/** "cresc." and the like stand on the line of the dynamics. */
-export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 /** What a heading says, in whatever type. */
 const headingName = ({ tempo, rehearsal, navigation, text }) => {
   if (tempo !== undefined) return typeof tempo === 'object' ? [tempo.text, tempo.beat, tempo.dotted, tempo.equals, tempo.bpm].join() : tempo;
@@ -213,6 +210,12 @@ const bezier = (n) => {
     }));
   }
   return BEZIER.get(n);
+};
+
+/** Whether two rows of text share some of their width. */
+const meet = (p, q, apart = 0) => {
+  const side = (t) => (t.item ? t.item.side : 0);
+  return p.some((a) => q.some((b) => a.x - side(a) < b.x1 + side(b) + apart && b.x - side(b) < a.x1 + side(a) + apart));
 };
 
 export class SystemDrawer {
@@ -393,7 +396,7 @@ export class SystemDrawer {
     this.useStaff(top);
     this.drawEndings(top);
     this.drawLineNumber(top);
-    this.shown().forEach((s) => { this.useStaff(s); this.drawHeadings(s); });
+    this.shown().forEach((s) => { this.useStaff(s); s.outerTexts.forEach((row) => this.drawRow(s, row)); });
     this.drawBarNumbers();
     this.useStaff(null);
     this.placeStaves();
@@ -3198,6 +3201,8 @@ export class SystemDrawer {
     for (const r of rules) {
       const word = marks.find((t) => t.m === r.l.head.word);
       let next = marks.find((t) => t.m === r.l.next);
+      // Dashes of the tempo lead to a mark of the tempo rather than to other words in its place.
+      if (next && next.layer < LAYER.tempo && this.layer([r]) === LAYER.tempo) next = marks.find((t) => t.above && t.layer === LAYER.tempo && Math.abs(t.m.at - next.m.at) < EPS) || next;
       if (word) r.x = r.l.head === r.l ? word.x1 + RULE_GAP : Math.max(r.x, word.x1 + RULE_GAP);
       if (next) {
         // The next word gives way a little; if that is not enough it takes a line of its own.
@@ -3210,10 +3215,86 @@ export class SystemDrawer {
       rows.push([...joined.flat(), ...(r.x1 - r.x >= SP || r.l.begin || r.l.end ? [r] : [])]);
       r.x1 = Math.max(r.x1, r.x + 12);
     }
-    // Words that a line passes over stand inside it, a line about playing inside one of tempo, and an octave sign next to its note.
-    const ruled = (row) => Math.max(...row.map((t) => (t.item ? 0 : 1 + (t.l.head.word && CHANGE.test(wordsOf(t.l.head.word.el)) ? 1 : 0))));
-    const octave = (row) => row.some((t) => t.item && this.wordRuns(t.m.el).some((run) => /^ottava/.test(run.glyph)));
-    return rows.filter((row) => row.length).sort((p, q) => octave(q) - octave(p) || ruled(p) - ruled(q) || Math.min(...p.map((t) => t.x)) - Math.min(...q.map((t) => t.x)));
+    return rows.filter((row) => row.length);
+  }
+
+  /** The layer of a row: that of its tempo mark, if it has one, else that of its outermost part. */
+  layer(row) {
+    const layers = row.map((t) => (t.item ? t.layer : Math.max(LAYER.line, t.l.head.word ? layerOf(t.l.head.word.el) : isHeading(t.l) ? LAYER.tempo : 0)));
+    const tempo = layers.filter((n) => n >= LAYER.tempo);
+    return tempo.length ? Math.min(...tempo) : Math.max(...layers);
+  }
+
+  /**
+   * The rows of one side in the order from the staff outward. In one layer they
+   * read from the top down as the song has them, but above the staff a text of a
+   * later note comes under a wide one from before.
+   */
+  stacked(rows) {
+    const list = rows.map((row) => {
+      const first = row.filter((t) => t.item).sort((p, q) => p.m.at - q.m.at || p.n - q.n)[0];
+      const layer = this.early(row, rows) ? LAYER.sign + 0.5 : this.layer(row);
+      return { row, layer, ruled: row.some((t) => !t.item), at: first ? first.m.at : 0, n: first ? first.n : 0 };
+    });
+    const isSign = (r) => r.layer === LAYER.sign;
+    const reading = (p, q) => (Math.abs(p.at - q.at) < EPS ? p.n - q.n : p.at - q.at);
+    if (!list.length || !list[0].row[0].above) return list.sort((p, q) => isSign(q) - isSign(p) || p.ruled - q.ruled || q.layer - p.layer || reading(p, q)).map((r) => r.row);
+    const out = [];
+    for (const r of list.sort((p, q) => p.layer - q.layer || p.ruled - q.ruled || reading(p, q))) {
+      const over = out.findIndex((q) => q.layer === r.layer && q.ruled === r.ruled && meet(q.row, r.row));
+      out.splice(over < 0 ? out.length : over, 0, r);
+    }
+    return out.map((r) => r.row);
+  }
+
+  /** Whether a lone word of tempo would leave its note only because the texts of a note before it are so wide. */
+  early(row, rows) {
+    if (row.length > 1 || !row[0].item || row[0].layer !== LAYER.tempo) return false;
+    const under = rows.filter((q) => q !== row && this.layer(q) < LAYER.tempo && this.layer(q) > LAYER.sign && meet(q, row));
+    return under.length > 0 && under.every((q) => q.every((t) => t.item && t.m.at <= row[0].m.at - OWN_NOTE + EPS));
+  }
+
+  /**
+   * Texts above the staff that belong on one line: the marks of the tempo in one
+   * bar, or that follow each other closely, and those that would stand nearly
+   * level, as far as they are marks of the tempo or in one bar.
+   */
+  lineUp(s, rows) {
+    const barsOf = (row) => row.flatMap((t) => (t.item ? [t.x] : [t.x, t.x1])).map((x) => this.bars.findIndex((b) => x < b.x1));
+    const oneBar = (p, q) => barsOf(p).some((b) => barsOf(q).includes(b));
+    const near = (p, q) => oneBar(p, q) || Math.min(...q.map((t) => t.x)) - Math.max(...p.map((t) => t.x1)) < NEXT_TO;
+    const ofTempo = (row) => [LAYER.tempo, LAYER.heading].includes(this.layer(row));
+    const free = (row) => ![LAYER.sign, LAYER.boxed, LAYER.letter].includes(this.layer(row)) && !rows.some((q) => q !== row && this.layer(q) <= this.layer(row) && meet(q, row));
+    const alone = new Map(rows.filter(free).map((row) => [row, this.placeRow(s, row)]));
+    const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= LEVEL;
+    const lines = [];
+    const start = (row) => Math.min(...row.map((t) => t.x));
+    for (const row of [...rows].sort((p, q) => start(p) - start(q) || this.layer(p) - this.layer(q))) {
+      const host = lines.find((q) => {
+        const tempo = ofTempo(q) && ofTempo(row);
+        const close = near(q, row);
+        return tempo && close ? this.follows(row, q, oneBar(q, row) ? TEXT_APART : BARS_APART) : (tempo || close) && level(q, row);
+      });
+      if (host) host.push(...row); else lines.push(row);
+    }
+    return lines;
+  }
+
+  /** Whether a row can stand behind another one, on its line. Dashes before it, or else its first word, give way a little for that. */
+  follows(row, before, apart) {
+    const [word, next] = [...row].sort((p, q) => p.x - q.x);
+    const last = [...before].sort((p, q) => q.x1 - p.x1)[0];
+    const stop = word.x - RULE_GAP;
+    if (word.item && !last.item && !last.l.end && last.x1 > stop && last.x1 < stop + GIVE_WAY && stop - last.x >= SP) last.x1 = stop;
+    if (!meet(before, row, last.item ? apart : TEXT_APART)) return true;
+    const by = Math.max(...before.map((t) => t.x1 + (t.item ? t.item.side : 0))) + (last.item ? apart : TEXT_APART) - word.x;
+    if (!word.item || by > GIVE_WAY || word.x1 + by > this.endX) return false;
+    const x = word.x1 + by + (next && !next.item ? RULE_GAP : TEXT_APART);
+    if (next && (next.item ? next.x : next.x1 - SP) < x) return false;
+    word.x += by;
+    word.x1 += by;
+    if (next && !next.item) next.x = Math.max(next.x, x);
+    return true;
   }
 
   /** The hooks of a rule, as [x, down]. */
@@ -3222,7 +3303,7 @@ export class SystemDrawer {
   }
 
   /** One baseline for a row, clear of all ink above or below the staff. */
-  placeRow(s, row, floor = -15, pad = 7) {
+  placeRow(s, row, pad = row[0].above && this.layer(row) >= LAYER.tempo ? 9 : 7) {
     const { above } = row[0];
     const wants = [];
     const ink = (x0, x1) => {
@@ -3236,7 +3317,7 @@ export class SystemDrawer {
         wants.push(far(t.x, t.x1, RULE_CLEAR), ...this.hooks(t).filter((h) => h[1] === above).map((h) => far(h[0] - 4, h[0] + 4, RULE_CLEAR + HOOK)));
       }
     }
-    if (above) wants.push(floor);
+    if (above) wants.push(this.layer(row) >= LAYER.tempo ? -23 : -15);
     const base = above ? Math.min(...wants) : Math.max(...wants);
     // Words that would run right into the ink of the next note stand clear over it (or under it).
     const beside = row.filter((t) => t.item).flatMap(({ x1, item }) => s.sky.boxes
@@ -3253,15 +3334,19 @@ export class SystemDrawer {
     s.sky.add(t.x, t.x1, y - 3, y + 3, LABEL);
   }
 
-  drawRow(s, row, name, floor, pad, base = this.placeRow(s, row, floor, pad)) {
+  drawRow(s, row, base = this.placeRow(s, row)) {
     for (const t of row) {
       if (t.item) {
-        s.out.push(`<g class="${name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
+        s.out.push(`<g class="${t.name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
         s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + t.item.low - t.item.h, base + t.item.low, LABEL);
       } else this.drawRule(s, t, base);
     }
   }
 
+  /**
+   * The texts of a staff in rows. Those below and the inner ones above are drawn;
+   * the marks of the tempo wait in `s.outerTexts` for what else stands over the staff.
+   */
   drawTexts(s) {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !isHeading(el))) {
@@ -3271,7 +3356,7 @@ export class SystemDrawer {
     const marks = items.map(({ m, item, above }) => {
       let x = s.lineLetters.has(m) ? s.lineLetters.get(m) - item.w / 2 : this.xAt(m.at);
       if (x + item.w > this.endX) x = Math.max(this.x0, this.endX - item.w);
-      return { x, x1: x + item.w, item, above, m };
+      return { x, x1: x + item.w, item, above, m, name: 'text' };
     });
     // A text that would run into a beam between two staves goes below the lower one.
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
@@ -3281,9 +3366,13 @@ export class SystemDrawer {
       const low = this.staves[meets(t).lower];
       (low.guestTexts = low.guestTexts || []).push(t);
     }
-    marks.push(...(s.guestTexts || []));
+    marks.push(...(s.guestTexts || []), ...this.headings(s));
+    marks.forEach((t, n) => Object.assign(t, { n, layer: layerOf(t.m.el) }));
     marks.sort((p, q) => p.x - q.x);
-    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !isHeading(l) && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    const lines = (t) => this.spanners.lines.get(t) || [];
+    const top = s === this.shown()[0];
+    const rules = [...(top ? this.model.staves.flatMap(lines).filter((l) => l.system) : []), ...lines(s.staff).filter((l) => !l.system && (l.directive || (!l.level && !this.isPedal(s, l))))]
+      .filter((l) => l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     // Words about the pedal, with their dashes, wait for its row.
     const staves = this.instrument(s);
     const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
@@ -3292,7 +3381,12 @@ export class SystemDrawer {
       return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
     };
     s.pedalWords = [];
-    for (const row of this.textRows(marks, rules)) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row, 'text');
+    const rows = this.textRows(marks, rules);
+    for (const row of this.stacked(rows.filter((r) => !r[0].above))) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row);
+    const over = this.stacked(this.lineUp(s, rows.filter((r) => r[0].above)));
+    const outer = over.findIndex((row) => this.layer(row) >= LAYER.tempo && !this.early(row, over));
+    s.outerTexts = outer < 0 ? [] : over.splice(outer);
+    over.forEach((row) => this.drawRow(s, row));
   }
 
   /** The staves of the instrument that a staff belongs to, hidden ones too. A brace may also join players, who then have a name each. */
@@ -3328,7 +3422,7 @@ export class SystemDrawer {
     const spans = mine.flatMap((t) => (this.spanners.lines.get(t.staff) || []).filter((l) => this.isPedal(t, l) && l.from < this.end - EPS && l.to > this.start + EPS))
       .sort((a, b) => a.from - b.from).map((l) => this.ruleSpan(l));
     const taken = [...spans];
-    const words = s.pedalWords.filter((row) => this.fitPedalWords(row, signs, taken) || this.drawRow(s, row, 'text'));
+    const words = s.pedalWords.filter((row) => this.fitPedalWords(row, signs, taken) || this.drawRow(s, row));
     // Brackets stop short of each other and of the signs.
     const rules = [];
     spans.forEach((r, i) => {
@@ -3346,13 +3440,13 @@ export class SystemDrawer {
       ...rules.flatMap((r) => [{ x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
     ];
     if (!items.length && !words.length) return;
-    const y = Math.max(s.dynamicBase || 0, 88 + DYN_LINE, ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
+    const y = Math.max(s.dynamicBase || 0, 88 + DYN_LINE, ...words.map((row) => this.placeRow(s, row, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
     for (const g of signs) {
       s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
       s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y, LABEL);
     }
     for (const r of rules) this.drawRule(s, r, y + RULE_RISE);
-    for (const row of words) this.drawRow(s, row, 'text', 0, 0, y);
+    for (const row of words) this.drawRow(s, row, y);
   }
 
   /** Words stand behind the sign they would touch. False if the row of pedalling has no room for them. */
@@ -3486,7 +3580,7 @@ export class SystemDrawer {
    * The tempo marks of a staff, and over the top staff those of the whole system
    * with the rehearsal letters. A mark given both ways is printed once.
    */
-  drawHeadings(s) {
+  headings(s) {
     const shown = this.shown();
     const top = s === shown[0];
     const over = (el) => el.rehearsal !== undefined || el.navigation !== undefined || (el.system && (el.tempo !== undefined || el.text !== undefined));
@@ -3496,9 +3590,6 @@ export class SystemDrawer {
     const mine = this.staves.filter((t) => printedAt(t) === s);
     const marks = [...(top ? this.staves.flatMap((t) => this.markers(t, over)) : []), ...mine.flatMap((t) => this.markers(t, own))]
       .filter((m) => !s.attached.has(m) && !s.level.has(m));
-    // From the staff outward: instructions, then tempo, then rehearsal marks.
-    const rank = ({ el }) => (el.rehearsal !== undefined ? 2 : el.tempo !== undefined || (el.text !== undefined && this.runsOf(el).some((r) => r.bold)) ? 1 : 0);
-    marks.sort((a, b) => rank(a) - rank(b) || a.at - b.at);
     const items = [];
     for (const m of marks) {
       const { el } = m;
@@ -3512,19 +3603,9 @@ export class SystemDrawer {
       const bar = this.model.bars[m.bar];
       let x = Math.abs(m.at - bar.start) < EPS && m.bar !== this.first ? this.bars[m.bar - this.first].x0 + 4 : this.xAt(m.at);
       x = Math.min(x, this.endX - item.w - item.side);
-      items.push({ x, x1: x + item.w, item, above: true, m });
+      items.push({ x, x1: x + item.w, item, above: true, m, name: 'system-text' });
     }
-    const lines = (t) => this.spanners.lines.get(t) || [];
-    const rules = [...(top ? this.model.staves.flatMap(lines).filter((l) => l.system) : []), ...lines(s.staff).filter((l) => l.directive)].filter((l) => l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
-    const rows = this.textRows(items, rules).filter((row) => row.length > 1 || !row[0].item);
-    rows.filter((row) => !row.some((t) => t.item)).forEach((row) => this.drawRow(s, row, 'system-text', -23, 9));
-    const done = new Set();
-    for (const t of items) {
-      if (done.has(t)) continue; // eslint-disable-line no-continue
-      const row = rows.find((q) => q.includes(t)) || [t];
-      row.forEach((q) => done.add(q));
-      this.drawRow(s, row, 'system-text', -23, 9);
-    }
+    return items;
   }
 
   // ---- vertical ----------------------------------------------------------

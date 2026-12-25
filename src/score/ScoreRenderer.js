@@ -8,9 +8,10 @@ import { layoutLyrics } from './lyrics.js';
 import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
+import { SystemDrawer, SAME_BEAT } from './drawSystem.js';
 import {
-  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord, isHeading, SAME_BEAT,
-} from './drawSystem.js';
+  CHANGE, PLAYING, wordsOf, wordsAbove, levelWord, isHeading,
+} from './texts.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
