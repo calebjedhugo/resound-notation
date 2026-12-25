@@ -69,9 +69,8 @@ const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still l
 const STACK_SLOPE = 0.7; // the steepest way out from under them
 const STACK_LEFT = 1.5 * SP; // what must be left of a slur that makes way for such marks
 const [NEST_NEAR, NEST_FAR] = [0.25 * SP, 0.6 * SP]; // from a tie to a slur that shares a note with it: there, and far from it
-const SLUR_THICK = 6.65; // between the control points of a slur's two edges
-const GRACE_SLUR = 4.8; // the same for the small slur of a grace note
-const TIE_THICK = 5; // and for a tie
+const ARC_THICK = 4; // between the control points of the two edges of a slur or tie; the middle has 3/4 of it and the outline
+const ARC_EDGE = 0.8; // weight of that outline, all that is left at the tips
 const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the stem of a grace with a flag: before it, past the flag, short of its tip
 const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
@@ -142,7 +141,7 @@ const curvePart = (values, t0, t1) => [[t0, t0, t0], [t0, t0, t1], [t0, t1, t1],
 /** Is the note printed with a stem? */
 const hasStem = (e) => e.value.stem && marksOf(e).stem !== 'none';
 /** Has this grace a flag of its own, on a stem that points to this side? */
-const graceFlag = (g, up) => g.value.flags > 0 && !(g.beam && g.beam.length > 1) && g.tip !== undefined && g.src.stem !== 'none' && up !== Boolean(g.stemDown);
+const graceFlag = (g, up) => g.value.flags > 0 && !g.beam && g.tip !== undefined && g.src.stem !== 'none' && up !== Boolean(g.stemDown);
 
 /** The ink of an accidental in boxes: a flat or a natural leaves a corner free above, a natural one below, a sharp all four beside its two stems. */
 const signInk = (glyph, x, y, scale = 1) => {
@@ -1401,7 +1400,7 @@ export class SystemDrawer {
       if (z) xz += Math.min(10, a ? lack / 2 : lack);
       for (const [e, there] of [[origin, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
       const h = this.tieHeight(target.staff, ya, d, (xz - xa) / SP);
-      target.late.push(`<path class="tie" d="${this.tiePath(target, [xa, xz], ya, d * h, d * (h - TIE_THICK))}" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`);
+      target.late.push(`<path class="tie" d="${this.tiePath(target, [xa, xz], ya, d * h, d * (h - ARC_THICK))}" stroke="currentColor" stroke-width="${ARC_EDGE}" stroke-linejoin="round"/>`);
       // In eight pieces, so that a slur can follow the tie's curve.
       const at = (k) => [xa + (xz - xa) * tieRun(k), 3 * h * k * (1 - k)];
       for (let i = 0; i < 8; i += 1) {
@@ -1545,7 +1544,7 @@ export class SystemDrawer {
     const h = SP * Math.max(0.75, Math.min(0.75 + (len - 7) * 0.15, 1.5 + (len - 12) * 0.045, 2.08));
     const lines = staff.lines === 5 ? [0, 20, 40, 60, 80] : staff.lines === 1 ? [40] : [];
     const top = ya + d * 0.75 * h;
-    const [clear, thick] = [this.pen.staff / 2 + 3, 0.75 * TIE_THICK];
+    const [clear, thick] = [this.pen.staff / 2 + 3, 0.75 * ARC_THICK];
     // How far the band of ink at the top is from standing free, inward or outward.
     for (const y of lines) {
       const past = d * (top - y);
@@ -1572,14 +1571,14 @@ export class SystemDrawer {
   }
 
   /** A slur with the two heights of its bow, tapered to its ends. */
-  slurPath(from, to, up, h1, h2, dashed, thick = SLUR_THICK) {
+  slurPath(from, to, up, h1, h2, dashed) {
     const side = (t) => this.bow(from, to, up, h1 - t, h2 - t).map(r1);
     const [a, z] = [from.map(r1).join(' '), to.map(r1).join(' ')];
     const [x1, y1, x2, y2] = side(0);
     const outer = `M${a}C${x1} ${y1} ${x2} ${y2} ${z}`;
-    if (dashed) return `<path class="slur" d="${outer}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="9 7"/>`;
-    const [i1, j1, i2, j2] = side(thick);
-    return `<path class="slur" d="${outer}C${i2} ${j2} ${i1} ${j1} ${a}Z" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round"/>`;
+    if (dashed) return `<path class="slur" d="${outer}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}" stroke-dasharray="9 7"/>`;
+    const [i1, j1, i2, j2] = side(ARC_THICK);
+    return `<path class="slur" d="${outer}C${i2} ${j2} ${i1} ${j1} ${a}Z" stroke="currentColor" stroke-width="${ARC_EDGE}" stroke-linejoin="round"/>`;
   }
 
   /**
@@ -1891,7 +1890,7 @@ export class SystemDrawer {
       Object.assign(Z, head);
       if (g.tip === undefined || g.stemDown) return;
       // From the stem's tip, however far that is below the note: the curve rises steeply beside the head.
-      Object.assign(A, { x: g.stemX + 7, y: g.tip - 5 });
+      if (!g.beam) Object.assign(A, { x: g.stemX + 7, y: g.tip - 5 });
       Z.x = Math.max(g.stemX + 24, mid);
       // Under the note's own beam: it stays below that, and then starts right of the flag.
       Z.under = Boolean(e.beam && !e.beam.cross && !e.stemDown && e.stemTip !== undefined);
@@ -2288,7 +2287,7 @@ export class SystemDrawer {
           const steep = A && Z && Math.abs(A.y - Z.y) > xz - xa && (up === (A.y < Z.y) ? A : Z).diamond;
           if (inner ? met > over : steep || met === 2) { run(inner ? -1 : met); return; }
         }
-        const svg = this.slurPath(...shape, q.dashed, grace ? GRACE_SLUR : SLUR_THICK);
+        const svg = this.slurPath(...shape, q.dashed);
         if (wait) { this.overlay.push(svg); return; }
         s.late.push(svg);
         this.slurPoints(...shape).forEach(([x1, y1], i, all) => {
@@ -2338,7 +2337,7 @@ export class SystemDrawer {
       if (bracket && x1 - x0 > w + 16) {
         const by = mid;
         const hook = above ? 11 : -11;
-        parts.push(`<path d="M${r1(x0)} ${r1(by + hook)}V${r1(by)}H${r1(cx - w / 2 - 6)}M${r1(cx + w / 2 + 6)} ${r1(by)}H${r1(x1)}V${r1(by + hook)}" fill="none" stroke="currentColor" stroke-width="2.4"/>`);
+        parts.push(`<path d="M${r1(x0)} ${r1(by + hook)}V${r1(by)}H${r1(cx - w / 2 - 6)}M${r1(cx + w / 2 + 6)} ${r1(by)}H${r1(x1)}V${r1(by + hook)}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}"/>`);
         s.sky.add(x0, x1, by - 2, by + 2);
       }
       s.sky.add(cx - w / 2, cx + w / 2, mid - 15, mid + 15);
@@ -2530,7 +2529,7 @@ export class SystemDrawer {
     }
     if (x1 - x0 < 8) return;
     const stroke = (y0, y1) => {
-      if (q.line !== 'wavy') return line(x0, y0, x1, y1, 2.4, ' class="glissando"');
+      if (q.line !== 'wavy') return line(x0, y0, x1, y1, this.pen.staff, ' class="glissando"');
       return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wave(Math.hypot(x1 - x0, y1 - y0), true)}</g>`;
     };
     const [from, to] = [q.from.n.staff.index, q.to.n.staff.index].map((i) => this.staves[i]);
@@ -3051,7 +3050,7 @@ export class SystemDrawer {
   /** A rectangle round a text, if it has one. `side` is how far it stands out. */
   boxed(parts, w, top, enclosure) {
     if (!enclosure) return { h: top + 7, side: 0, svg: parts.join('') };
-    return { h: top + 15, side: 8, svg: `${parts.join('')}<rect x="-7" y="${r1(-top - 6)}" width="${r1(w + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="2.4"/>` };
+    return { h: top + 15, side: 8, svg: `${parts.join('')}<rect x="-7" y="${r1(-top - 6)}" width="${r1(w + 14)}" height="${r1(top + 14)}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}"/>` };
   }
 
   /**
@@ -3384,7 +3383,7 @@ export class SystemDrawer {
     const close = (x1, hook) => {
       const x0 = open.x;
       const [y0, y1] = this.outside(s, x0, x1, true, 40, 6, 20);
-      s.out.push(`<path class="ending" d="M${r1(x0 + 1)} ${open.start ? r1(y1) : r1(y0)}${open.start ? `V${r1(y0)}` : ''}H${r1(x1)}${hook ? `V${r1(y1)}` : ''}" fill="none" stroke="currentColor" stroke-width="2.6"/>${open.start ? `<text x="${r1(x0 + 9)}" y="${r1(y0 + 28)}" font-size="28">${esc(open.label)}</text>` : ''}`);
+      s.out.push(`<path class="ending" d="M${r1(x0 + 1)} ${open.start ? r1(y1) : r1(y0)}${open.start ? `V${r1(y0)}` : ''}H${r1(x1)}${hook ? `V${r1(y1)}` : ''}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}"/>${open.start ? `<text x="${r1(x0 + 9)}" y="${r1(y0 + 28)}" font-size="28">${esc(open.label)}</text>` : ''}`);
       open = null;
     };
     const before = this.model.bars.slice(0, this.first).flatMap((b) => b.endings || []).pop();

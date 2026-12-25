@@ -66,6 +66,19 @@ describe('line weights', () => {
       expect(Math.min(...stems.map((x) => Math.abs(x + (stem * SP) / 2 - x1)))).toBeLessThan(0.02);
     }
   });
+
+  test.each([1, 0.7])('tuplet brackets, straight glissandi, endings, boxes and dashed slurs are as fine as the staff lines (staff size %d)', (size) => {
+    const notes = [
+      { tuplet: [3, 2], length: '1/2', notes: ['C5', 'D5', 'E5'].map((p) => n(p)) }, n('F5', '1/4', { gliss: { id: 1, type: 'start', line: 'straight' } }), n('A4', '1/4', { gliss: { id: 1, type: 'stop' } }),
+      n('C5', '1/2', { slurs: { id: 1, type: 'start', dashed: true } }), n('D5', '1/2', { slurs: { id: 1, type: 'stop' } }),
+    ];
+    for (const staff of [0.1, 0.146]) {
+      const { body, weights } = layout(song({ lineWidths: { staff }, measures: [{ beats: 4, endings: [{ type: 'start', number: '1' }] }, { beats: 4, endings: [{ type: 'stop' }] }] }, { size, notes: [{ rehearsal: 'A' }, ...notes] }), PRINT);
+      const of = (pattern) => { const [part] = body.match(pattern); return Number(part.match(/stroke-width="([\d.]+)"/)[1]) / SP; };
+      each(weights.staff, staff);
+      each([/class="tuplet">.*?<path d="[^>]*>/, /<line [^>]*class="glissando"/, /<path class="ending"[^>]*>/, /<rect [^>]*stroke[^>]*>/, /<path class="slur"[^>]*stroke-dasharray/].map(of), staff);
+    }
+  });
 });
 
 describe('on screen', () => {

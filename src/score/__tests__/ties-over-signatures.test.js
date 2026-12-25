@@ -31,7 +31,7 @@ describe('ties over signatures', () => {
     const [left, right] = tie;
     expect(digits[0] - left.x1).toBeGreaterThan(6);
     expect(digits[0] - left.x1).toBeLessThan(14);
-    expect(left.blunt).toBeGreaterThan(1);
+    expect(left.blunt).toBeGreaterThan(0.8);
     expect(right.x0).toBeGreaterThan(digits[1] + 25);
     expect(right.x1).toBeGreaterThan(right.x0 + 10);
     expect(right.x1).toBeLessThan(heads[1] + 12);
