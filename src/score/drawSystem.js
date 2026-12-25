@@ -72,6 +72,7 @@ const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
 /** Marcato and dot as two signs, not the one with the dot inside: they go to the notehead's side, the dot next to the head. */
 const dotApart = (e) => Boolean(e.el.dotApart) && ['marcato', 'staccato'].every((a) => e.articulations.includes(a));
 const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
+const MARK_LOST = 4 * SP; // a mark so far from its note, past a note another voice holds, would be read as that note's
 const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
 const MARK_GAP = 0.4 * SP; // from a note or the staff to a stack with an accent
 const BETWEEN = 0.15 * SP; // between the marks of such a stack
@@ -186,6 +187,19 @@ const KEY_SHIFT = {
 };
 
 const SHORT_LINE = 1.5; // how far a last line too short to reach the margin is stretched
+
+const BEZIER = new Map();
+/** The weights of a curve's four points at n + 1 places along it, and these places: worked out once for each n, as slurs ask for them all the time. */
+const bezier = (n) => {
+  if (!BEZIER.has(n)) {
+    BEZIER.set(n, Array.from({ length: n + 1 }, (_, i) => {
+      const t = i / n;
+      const m = 1 - t;
+      return [m * m * m, 3 * m * m * t, 3 * m * t * t, t * t * t, t];
+    }));
+  }
+  return BEZIER.get(n);
+};
 
 export class SystemDrawer {
   constructor(score, range, options) {
@@ -323,6 +337,7 @@ export class SystemDrawer {
     this.layoutX(systemWidth);
     this.later = [];
     this.waves = [];
+    this.slurNotes = null;
     this.crossBeams = [];
     this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => {
@@ -334,10 +349,11 @@ export class SystemDrawer {
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.staves.forEach((s) => { this.useStaff(s); this.placeCells(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
-    this.staves.forEach((s) => { this.attachMarks(s); this.sideMarks(s); });
+    this.staves.forEach((s) => this.attachMarks(s));
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawTies(s);
+      this.sideMarks(s);
       this.drawArticulations(s, false);
     });
     this.staves.forEach((s) => { this.useStaff(s); this.drawGraceMarks(s); });
@@ -750,7 +766,7 @@ export class SystemDrawer {
     }
     parts.push(svg);
     if (e.tremoloInk) s.sky.add(...e.tremoloInk);
-    s.sky.add(e.stemX - 1, e.stemX + (e.value.flags ? 20 : 1), top, bottom);
+    s.sky.add(e.stemX - 1, e.stemX + (e.value.flags ? 20 : 1), top, bottom, e.forced ? { stemOf: e } : undefined);
   }
 
   /** The highest and the lowest staff these notes are printed on. */
@@ -1405,7 +1421,7 @@ export class SystemDrawer {
       const d = up ? -1 : 1;
       const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
       // Also from the left head of a second without a stem, when the chord has marks on that side: they stand under its neighbour.
-      const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === t.from.marksUp;
+      const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
       const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
       // Beside a harmonic's diamond too.
       const inner = small ? small.inner : within(t.from) || within(t.to) || aside || [t.from, t.to].some((e) => e && e.harmonic);
@@ -1432,7 +1448,7 @@ export class SystemDrawer {
         const top = ya + d * Math.max(y0, y1);
         target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, tie: true });
       }
-      target.ties.push(Array.from({ length: 41 }, (_, i) => at(i / 40)).map(([x, y]) => [x, ya + d * y]));
+      target.ties.push({ x0: xa, x1: xz, points: () => Array.from({ length: 41 }, (_, i) => at(i / 40)).map(([x, y]) => [x, ya + d * y]) });
     }
   }
 
@@ -1540,7 +1556,8 @@ export class SystemDrawer {
    * The side of each note's marks, `marksUp`: at the head, a marcato above. Among
    * several voices they go over the stem where markPlace says so, all marks under
    * one beam together, and where two notes of a voice must, all its marks in the
-   * bar. A note without a stem keeps its voice's side. Two notes of one beat never
+   * bar, or where the mark would be lost among another voice's notes (markLost).
+   * A note without a stem keeps its voice's side. Two notes of one beat never
    * share a side.
    */
   sideMarks(s) {
@@ -1548,6 +1565,7 @@ export class SystemDrawer {
       const all = s.staff.bars[b.bi].entries.filter((e) => !e.hidden && e.x !== undefined);
       const shared = [];
       const moved = [];
+      const lost = [];
       for (const e of all) {
         if (e.rest) continue; // eslint-disable-line no-continue
         // A beam between two staves leaves only the notehead side free.
@@ -1562,8 +1580,13 @@ export class SystemDrawer {
         if (!e.value.stem && !e.alone) e.marksUp = e.forced === 'up';
         else if (follows && (place.near || place.off)) moved.push(e);
         else if (place.near || (place.blocked && !marcato)) e.marksUp = !e.marksUp;
-        else e.marksBetween = place.between;
+        else {
+          e.marksBetween = place.between;
+          if (follows && this.markLost(s, e, all)) lost.push(e);
+        }
       }
+      // Such a mark goes too, unless others under its beam stay at their heads.
+      moved.push(...lost.filter((e) => !e.beam || shared.every(({ e: o }) => o.beam !== e.beam || lost.includes(o) || moved.includes(o))));
       const must = (e) => moved.some((o) => o === e || (o.beam && o.beam === e.beam))
         || moved.filter((o) => o.voice === e.voice && o.stemDown === e.stemDown).length > 1;
       for (const { e, follows } of shared) if (follows && must(e)) e.marksUp = !e.stemDown;
@@ -1580,8 +1603,9 @@ export class SystemDrawer {
    * `marksUp`. `near`: a head or a rest of theirs on this beat is close, and not
    * closer on the other side, or it has marks too. `blocked`: it stands where a
    * stack with an accent would, outside the staff; `between`: that stack finds
-   * room before a rest. `off`: the note stands a ledger line or more beyond the other
-   * edge of the staff, or a slur that starts under it is in the way of an accent.
+   * room before a rest, and would not stand beyond a slur of the note. `off`: the
+   * note stands a ledger line or more beyond the other edge of the staff, or a slur
+   * that starts under it is in the way of an accent.
    */
   markPlace(e, all, [top, bottom]) {
     const others = all.filter((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < LATE && !o.fullMeasure);
@@ -1604,13 +1628,38 @@ export class SystemDrawer {
     const y = yOf(edge(e.marksUp).pos);
     const strong = isStrong(stackOf(e));
     const free = there.gap >= here.gap;
-    const fits = here.air - Math.max(SP / 2, e.marksUp ? y - top : bottom - y) >= stackRoom(stackOf(e));
+    const inner = e.marksUp ? y - top : bottom - y;
+    // Two spaces inside the staff the stack stands beyond a slur of its note, and would come out behind the rest.
+    const beyond = here.air < Infinity && inner - SP / 2 >= 2 * SP && this.slursAt(e, e.marksUp).length > 0;
+    const fits = !beyond && here.air - Math.max(SP / 2, inner) >= stackRoom(stackOf(e));
     return {
       near: free && (here.gap <= MARK_ROOM || here.marked),
       blocked: free && strong && !fits,
       between: strong && fits && here.air < Infinity,
       off: e.marksUp ? y >= bottom + SP : (y <= top - SP || (strong && this.slursAt(e, false).some((q) => q.from.e === e))),
     };
+  }
+
+  /**
+   * Whether a stack with an accent would end up on the side `marksUp` far from its
+   * note and past one that another voice holds there: beyond the whole staff, or
+   * beyond that voice's stem, beam or tie; or nearly as far and in one row with
+   * the marks of a chord that lies wholly outside the staff.
+   */
+  markLost(s, e, all) {
+    if (!isStrong(stackOf(e))) return false;
+    const up = e.marksUp;
+    const dir = up ? -1 : 1;
+    const head = yOf((up ? e.notes[e.notes.length - 1] : e.notes[0]).pos);
+    const held = all.filter((o) => o.voice !== e.voice && !o.rest && o.at < e.at - LATE && o.at + o.dur > e.at + LATE && o.heads && o.heads.some((h) => dir * (h.y - head) > 1));
+    if (!held.length) return false;
+    const mx = e.x + e.axis;
+    const [top, bottom] = this.staffEdges(s, mx);
+    const edge = up ? top : bottom;
+    const ink = [mx - SP / 2, mx + SP / 2, up, e];
+    const from = (up ? Math.min : Math.max)(edge, s.sky.reach(...ink));
+    const away = dir * (s.sky.pastTies(...ink, from, stackRoom(stackOf(e))) - head);
+    return away >= MARK_LOST || (away >= MARK_LOST - SP && held.some((o) => stackOf(o).length > 0 && o.heads.every((h) => dir * (h.y - edge) > 1)));
   }
 
   /**
@@ -1710,8 +1759,8 @@ export class SystemDrawer {
         // Marks are as small as their note.
         return { name: a, glyph, size: e.scale * (nested ? NESTED : 1), x: cx - (b.x0 + b.x1) / 2, y: (at + y - b.y0 - b.y1) / 2, ink: [mx - half, mx + half, Math.min(at, y), Math.max(at, y)] };
       });
-      const ties = strong || !(y > top - 4 && y < bottom + 4) ? t.ties.filter((k) => k[0][0] < mx + SP && k[k.length - 1][0] > mx - SP) : [];
-      const out = dir * this.wayOut(ties, { above, marks });
+      const ties = strong || !(y > top - 4 && y < bottom + 4) ? t.ties.filter((k) => k.x0 < mx + SP && k.x1 > mx - SP) : [];
+      const out = ties.length ? dir * this.wayOut(ties.flatMap((k) => k.points()), { above, marks }) : 0;
       for (const m of marks) {
         m.y += out;
         m.ink[2] += out;
@@ -1894,8 +1943,8 @@ export class SystemDrawer {
   }
 
   /** How far these marks move out to clear the ties there. Far only over the tie of another voice. */
-  wayOut(ties, stack) {
-    for (let out = 0; out < 5 * SP; out += 1) if (!this.meets(ties.flat(), stack, 0, out)) return out;
+  wayOut(points, stack) {
+    for (let out = 0; out < 5 * SP; out += 1) if (!this.meets(points, stack, 0, out)) return out;
     return 0;
   }
 
@@ -1939,8 +1988,12 @@ export class SystemDrawer {
   crossInk(q, only, step, stacks) {
     const ink = new Skyline(0, this.endX + 40, step);
     const voices = [q.from.e.voice, q.to.e.voice];
-    const list = this.staves.flatMap((s) => this.staffEntries(s))
-      .filter((e) => e.heads && voices.includes(e.voice) && e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS);
+    // A slur tries many ways past its notes: these are looked up once for it.
+    if (!this.slurNotes || this.slurNotes.q !== q) {
+      this.slurNotes = { q, list: this.staves.flatMap((s) => this.staffEntries(s))
+        .filter((e) => e.heads && voices.includes(e.voice) && e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS) };
+    }
+    const { list } = this.slurNotes;
     const top = (staff) => (only ? 0 : this.staves[staff.index].y);
     const lead = q.from.g && !q.from.g.after; // it starts left of its own note's accidentals
     for (const e of list) {
@@ -2049,13 +2102,9 @@ export class SystemDrawer {
   /** Points of a slur's outer edge. */
   slurPoints(from, to, up, h1, h2) {
     const [x1, y1, x2, y2] = this.bow(from, to, up, h1, h2);
-    const n = Math.max(12, Math.ceil((to[0] - from[0]) / 5));
-    return Array.from({ length: n + 1 }, (_, i) => {
-      const t = i / n;
-      const m = 1 - t;
-      const mix = (a, b, c, e) => m * m * m * a + 3 * m * m * t * b + 3 * m * t * t * c + t * t * t * e;
-      return [mix(from[0], x1, x2, to[0]), mix(from[1], y1, y2, to[1]), t];
-    });
+    const [xa, ya] = from;
+    const [xz, yz] = to;
+    return bezier(Math.max(12, Math.ceil((xz - xa) / 5))).map(([a, b, c, d, t]) => [a * xa + b * x1 + c * x2 + d * xz, a * ya + b * y1 + c * y2 + d * yz, t]);
   }
 
   /** Height of the control points of a slur that has nothing in its way. */
@@ -2081,8 +2130,9 @@ export class SystemDrawer {
       let [hit, at] = [0, 0];
       for (const [x, y, t] of this.slurPoints(a, z, up, c1, c2)) {
         const near = Math.min(x - a[0], z[0] - x);
+        if (near < 9) continue; // eslint-disable-line no-continue
         const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
-        const over = near >= 9 && Number.isFinite(edge) ? d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4)) : 0;
+        const over = Number.isFinite(edge) ? d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4)) : 0;
         if (over > hit) [hit, at] = [over, t];
       }
       return [hit, at];

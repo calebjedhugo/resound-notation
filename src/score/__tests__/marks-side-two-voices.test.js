@@ -121,6 +121,57 @@ describe('an accent under the other voice', () => {
   });
 });
 
+describe('an accent that would end up far away, past a note the other voice holds', () => {
+  test.each(WIDTHS)('stands over the stem when the whole staff lies between, at %i px', (width) => {
+    const song = staffOf([2, 4], [n('G5', '1/2', 'up')], [n('G3', '1/4', 'down'), n('E4', '1/4', 'down', 'accent')]);
+    expect(names(draw(song, width))).toEqual(['accentBelow']);
+  });
+
+  test('stays at the head when it is nearer', () => {
+    const song = staffOf([2, 4], [n('G5', '1/2', 'up')], [n('G3', '1/4', 'down'), n('G4', '1/4', 'down', 'accent')]);
+    expect(names(draw(song))).toEqual(['accentAbove']);
+  });
+
+  test('a dot or tenuto stays at the head', () => {
+    const song = staffOf([2, 4], [n('G5', '1/2', 'up')], [n('G3', '1/4', 'down'), n('E4', '1/4', 'down', 'tenuto')]);
+    expect(names(draw(song))).toEqual(['tenutoAbove']);
+  });
+
+  test('stays too when a mark under its beam does', () => {
+    const song = staffOf([2, 4], [n('G5', '1/2', 'up')], [n('G3', '1/4', 'down'), n('F4', '1/8', 'down', 'tenuto'), n('E4', '1/8', 'down', 'accent')]);
+    expect(names(draw(song))).toEqual(['tenutoAbove', 'accentAbove']);
+  });
+
+  test.each(WIDTHS)('goes over the stem under a beam of the other voice at %i px', (width) => {
+    const song = staffOf([2, 4],
+      [n('A5', '1/8', 'up', null, { dotted: true }), n('C6', '1/16', 'up'), n('B5', '1/4', 'up')],
+      [n('F4', '1/8', 'down'), n('G4', '1/4', 'down', 'accent', { dotted: true })]);
+    expect(names(draw(song, width))).toEqual(['accentBelow']);
+  });
+
+  test('stands over the stem, not in one row with the accent of a note held below the staff', () => {
+    const song = staffOf([4, 4],
+      [rest('1/4'), n('D5', '1/4', 'up', 'accent'), n('E5', '1/2', 'up', 'accent')],
+      [n('C4', '1/1', null, 'accent')]);
+    expect(names(draw(song))).toEqual(['accentBelow', 'accentAbove', 'accentAbove']);
+  });
+});
+
+test.each(WIDTHS)('an accent beyond its slur goes over the stem, not behind the rest of the other voice, at %i px', (width) => {
+  const song = staffOf([2, 4],
+    [{ ...rest('1/4'), restAt: 'F6' }, n('G6', '1/4', 'up')],
+    [n('G4', '1/8', 'down', 'accent', { slurs: { id: 1, type: 'start', side: 'above' } }), n('F4', '1/8', 'down', null, { slurs: { id: 1, type: 'stop' } }), n('E4', '1/4', 'down')]);
+  expect(names(draw(song, width))).toEqual(['accentBelow']);
+});
+
+test.each(WIDTHS)('a marcato over the note of another voice stands over its stem at %i px', (width) => {
+  const box = draw(staffOf([1, 4], [n('C6', '1/4', 'up')], [n('G4', '1/4', 'down', 'marcato')]), width);
+  const [mark] = marks(box);
+  const tip = Math.min(...[...box.querySelectorAll('.note-stem')].flatMap((l) => [num(l, 'y1'), num(l, 'y2')]));
+  expect(mark.name).toBe('marcatoAbove');
+  expect(mark.y).toBeLessThan(tip);
+});
+
 describe('unchanged', () => {
   test('one voice alone has its marks at the head', () => {
     const song = staffOf([2, 4], [n('C5', '1/4', 'down', 'tenuto'), n('F4', '1/4', 'up', 'tenuto')]);

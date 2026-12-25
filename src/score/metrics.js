@@ -115,7 +115,7 @@ export class Skyline {
     return [lo, hi];
   }
 
-  /** `tag` says what some ink is: { voice } for a slur or tie, { tie: true } for the latter, { markOf: entry } for an articulation, { accidentalOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
+  /** `tag` says what some ink is: { voice } for a slur or tie, { tie: true } for the latter, { markOf: entry } for an articulation, { accidentalOf: entry }, { stemOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
     this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
@@ -144,9 +144,12 @@ export class Skyline {
     return this.boxes.reduce((v, b) => (b.x0 >= x1 || b.x1 <= x0 ? v : up ? Math.min(v, b.y0) : Math.max(v, b.y1)), up ? Infinity : -Infinity);
   }
 
-  /** What stands over or under x0..x1, seen by note `e`: no ties, nor what is beside the note, see `reach`. */
+  /** What stands over or under x0..x1, seen by note `e`: no ties, nor what is beside the note, see `reach`; but another voice's stem on its beat, right beside the marks. */
   over(x0, x1, e) {
-    return this.boxes.filter((b) => b.x0 < x1 && b.x1 > x0 && b.accidentalOf !== e && !b.tie && !(b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6));
+    const beside = ({ stemOf }) => stemOf && stemOf.voice !== e.voice && Math.abs(stemOf.at - e.at) < 1e-3;
+    const [from, to] = [x0 - 0.2 * SP, x1 + 0.2 * SP];
+    return this.boxes.filter((b) => b.x0 < to && b.x1 > from && ((b.x0 < x1 && b.x1 > x0) || beside(b))
+      && b.accidentalOf !== e && !b.tie && !(b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6));
   }
 
   /**
@@ -161,7 +164,15 @@ export class Skyline {
 
   /** The first height from `from` outward where `tall` stands clear of that ink, also between it. */
   slot(x0, x1, up, e, from, tall) {
-    const boxes = this.over(x0, x1, e);
+    return this.clear(this.over(x0, x1, e), up, from, tall);
+  }
+
+  /** Where a stack that ink pushes to `from` comes to lie: beyond the ties of other voices that it meets there. */
+  pastTies(x0, x1, up, e, from, tall) {
+    return this.clear(this.boxes.filter((b) => b.tie && b.voice !== e.voice && b.x0 < x1 && b.x1 > x0), up, from, tall);
+  }
+
+  clear(boxes, up, from, tall) {
     for (let v = from; ;) {
       const hits = boxes.filter((b) => (up ? b.y0 < v && b.y1 > v - tall : b.y1 > v && b.y0 < v + tall)); // eslint-disable-line no-loop-func
       if (!hits.length) return v;
