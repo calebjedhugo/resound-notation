@@ -18,6 +18,7 @@ const draw = (song, width = 700, options = {}) => {
   return [...div.querySelectorAll('.system')].map((sys) => ({
     heads: [...sys.querySelectorAll('.note-head')].map((h) => ({ x: num(h, 'x') + 12, y: num(h, 'y') + dy(h) })).filter((h) => h.x > 12).sort((a, b) => a.x - b.x),
     stems: [...sys.querySelectorAll('.staff line')].filter((l) => num(l, 'x1') === num(l, 'x2')).map((l) => ({ x: num(l, 'x1'), y0: Math.min(num(l, 'y1'), num(l, 'y2')) + dy(l) })).sort((a, b) => a.x - b.x),
+    crossStems: [...sys.querySelectorAll('line')].filter((l) => num(l, 'x1') === num(l, 'x2') && !l.closest('.staff')).map((l) => ({ x: num(l, 'x1'), y0: Math.min(num(l, 'y1'), num(l, 'y2')), y1: Math.max(num(l, 'y1'), num(l, 'y2')) })),
     hairpins: [...sys.querySelectorAll('.hairpin')].map((h) => Math.min(...h.getAttribute('d').match(/-?[\d.]+/g).map(Number).filter((_, i) => i % 2)) + dy(h)),
     slurs: [...sys.querySelectorAll('.slur')].map((p) => {
       const v = p.getAttribute('d').match(/-?[\d.]+/g).map(Number).map((n, i) => (i % 2 ? n + dy(p) : n));
@@ -87,6 +88,19 @@ describe('slurs under a beam between two staves', () => {
         const near = s.points.reduce((a, b) => (Math.abs(b[0] - h.x) < Math.abs(a[0] - h.x) ? b : a));
         expect(above ? h.y - near[1] : near[1] - h.y).toBeGreaterThan(9);
       }
+    }
+  });
+
+  test.each([['up', ['A3', 'E5', 'D5', 'C5'], [0], 1], ['down', ['C5', 'F2', 'G2', 'A2'], [1, 2, 3], -1]])('its end at the tip of a stem goes farther than 3 spaces if it must, never past the other end (%s)', (_, pitches, lower, dir) => {
+    const side = dir > 0 ? 'above' : 'below';
+    const notes = pitches.map((p, i) => s16(p, i ? (i === 3 ? 'end' : 'continue') : 'start', { ...(lower.includes(i) ? low : {}), ...(i ? (i === 3 ? stop : {}) : start(side)) }));
+    for (const width of [320, 700, 1100]) {
+      const [{ slurs: [s], heads, crossStems }] = draw(piano([...notes, rest('1/4'), rest()]), width);
+      const first = crossStems.reduce((a, b) => (Math.abs(b.x - s.xa) < Math.abs(a.x - s.xa) ? b : a));
+      const tip = dir > 0 ? first.y0 : first.y1;
+      expect(dir * (tip - s.ya)).toBeGreaterThan(60 + 7);
+      expect(dir * (s.ya - s.yz)).toBeGreaterThanOrEqual(-0.1);
+      expect(meetsHead(s, heads)).toBe(false);
     }
   });
 

@@ -1876,8 +1876,9 @@ export class SystemDrawer {
    * the side of the obstacle, up to `top`; only then an end moves, as `ends` says.
    * Far from its ends it keeps a good distance (`pads`) if a modest bow gives it that.
    * Null: an end would have to go beyond `limit`. If no more than `spare` is wanting it stays there.
+   * An end at the tip of a stem (`tips`) may go beyond it until it is level with the other end.
    */
-  fitSlur(from, to, up, ink, { pads, top, ends, small, limit = Infinity, spare = 0 }) {
+  fitSlur(from, to, up, ink, { pads, top, ends, small, limit = Infinity, spare = 0, tips = [] }) {
     const d = up ? -1 : 1;
     const base = Math.min(top, this.plainBow(from, to, small));
     let [a, z, h1, h2] = [from, to, base, base];
@@ -1907,8 +1908,9 @@ export class SystemDrawer {
         if (first) a = [a[0], a[1] + by];
         if (second) z = [z[0], z[1] + by];
         const [da, dz] = [d * (a[1] - from[1]), d * (z[1] - to[1])];
-        if (Math.max(da, dz) > limit + spare) return null;
-        if (Math.max(da, dz) > limit) return [[a[0], from[1] + d * Math.min(da, limit)], [z[0], to[1] + d * Math.min(dz, limit)], up, h1, h2];
+        const most = [tips[0] ? Math.max(limit, d * (z[1] - from[1])) : limit, tips[1] ? Math.max(limit, d * (a[1] - to[1])) : limit];
+        if (da > most[0] + spare || dz > most[1] + spare) return null;
+        if (da > most[0] || dz > most[1]) return [[a[0], from[1] + d * Math.min(da, most[0])], [z[0], to[1] + d * Math.min(dz, most[1])], up, h1, h2];
       }
     }
     return [a, z, up, h1, h2];
@@ -1986,7 +1988,7 @@ export class SystemDrawer {
           // By half spaces first; where that leaves no way between two staves, by the notes' own width.
           for (const others of wait ? [undefined, 2] : cross ? [undefined] : [!(Z && Z.under), false]) {
             const ink = cross ? this.crossInk(q, wait ? null : s, others, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
-            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0 } : others ? { limit: 2 * SP } : {});
+            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : others ? { limit: 2 * SP } : {});
             if (shape) return { shape, ink: cross || others || (Z && Z.under) ? ink : null };
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
