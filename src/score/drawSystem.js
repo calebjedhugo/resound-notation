@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
+  GLISS_GAP, HEAD_W, GRACE, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -803,7 +803,7 @@ export class SystemDrawer {
       const half = this.pen.graceStem / 2;
       const tips = list.map((g) => {
         const ys = g.heads.map((h) => h.y);
-        return dir > 0 ? Math.max(...ys) + 46 : Math.min(...ys) - 46;
+        return dir > 0 ? Math.max(...ys) + GRACE_STEM : Math.min(...ys) - GRACE_STEM;
       });
       let a = tips[0];
       let z = tips[tips.length - 1];
@@ -2258,9 +2258,10 @@ export class SystemDrawer {
     }
   }
 
-  /** Put a mark just outside everything drawn so far. */
-  outside(s, x0, x1, above, h, pad = 7, floor = 6) {
-    const y = above ? Math.min(-floor, s.sky.topIn(x0, x1) - pad) : Math.max(80 + floor, s.sky.bottomIn(x0, x1) + pad);
+  /** Put a mark just outside everything drawn so far, or with `air` only what is nearer than that to it sideways. */
+  outside(s, x0, x1, above, h, pad = 7, floor = 6, air = null) {
+    const ink = air !== null ? (above ? Math.min : Math.max)(above ? 0 : 80, s.sky.edge(x0 - air, x1 + air, above)) : above ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1);
+    const y = above ? Math.min(-floor, ink - pad) : Math.max(80 + floor, ink + pad);
     const box_ = above ? [y - h, y] : [y, y + h];
     s.sky.add(x0, x1, box_[0], box_[1]);
     return box_;
@@ -2281,7 +2282,7 @@ export class SystemDrawer {
       if (e.articulations.includes('fermata')) {
         const under = e.el.fermataSide ? e.el.fermataSide === 'below' : below;
         const spot = `${under}|${Math.round(e.at * 1000)}`;
-        if (!held.has(spot)) put(`fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, !under);
+        if (!held.has(spot)) this.putOrnament(s, `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, cx, !under, Infinity, FERMATA_AIR / 2);
         held.add(spot); // two voices may share one fermata
       }
     }
@@ -2312,11 +2313,11 @@ export class SystemDrawer {
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
   }
 
-  /** An ornament or the like centred on cx; its baseline is no lower than `floor`. Returns the baseline. */
-  putOrnament(s, name, cx, above, floor = Infinity) {
+  /** An ornament or the like centred on cx; its baseline is no lower than `floor`; `air` as in `outside`. Returns the baseline. */
+  putOrnament(s, name, cx, above, floor = Infinity, air = null) {
     const b = box(name);
     const w = b.x1 - b.x0;
-    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, Math.max(6, -floor - b.y1));
+    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, Math.max(6, -floor - b.y1), air);
     s.out.push(this.glyph(name, cx - w / 2 - b.x0, y0 - b.y0, 1, ' class="ornament"'));
     return y0 - b.y0;
   }

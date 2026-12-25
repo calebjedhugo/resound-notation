@@ -16,6 +16,8 @@ const EPS = 1e-4;
 const LATE = 3e-3; // tuplets leave tiny gaps between notes
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
+export const GRACE_STEM = 46; // from the head's middle to the tip
+export const FERMATA_AIR = 0.2 * SP; // between a fermata and the graces beside it; what comes nearer than half of it is cleared upward
 // Room around barlines and signatures, measured from Finale engravings.
 const LEAD = 28; // barline to a notehead or rest
 const LEAD_INK = 20; // barline to an accidental, grace note or arpeggio
@@ -342,6 +344,13 @@ function graceTieRoom(e, list) {
 
 const graceStemDown = (e) => e.forced === 'down' && !e.alone;
 
+/** Where the graces before a note have to end, so that a flag, stem or head that reaches up to its fermata stands beside the arc. */
+function besideFermata(e, list) {
+  if (!e.articulations.includes('fermata') || e.el.fermataSide === 'below' || e.axis === undefined) return Infinity;
+  const top = Math.min(...list.map((g) => Math.min(...g.heads.map((h) => h.y)) - (g.value.stem && !g.stemDown ? GRACE_STEM : 0)));
+  return top < Math.min(0, ...e.heads.map((h) => h.y - 10)) ? e.dx + e.axis - width('fermataAbove') / 2 - FERMATA_AIR : Infinity;
+}
+
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
 function layoutStack(entries) {
   let left = 0;
@@ -460,7 +469,8 @@ function layoutStack(entries) {
   for (const e of entries) {
     const before = e.hidden ? [] : e.graces.filter((g) => !g.after && !g.hidden);
     if (!before.length) continue; // eslint-disable-line no-continue
-    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e)) - graceTieRoom(e, before);
+    const run = graceRun(before, graceStemDown(e));
+    const from = Math.min(Math.min(left, ledgerL) - graceTieRoom(e, before), besideFermata(e, before) + GRACE_GAP) - run;
     before.forEach((g) => { g.x += from - (e.dx || 0); });
     left = from;
     graced = true;

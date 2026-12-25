@@ -137,6 +137,11 @@ export class Skyline {
     return v;
   }
 
+  /** How far the ink between x0 and x1 reaches up or down, by its own edges and not by half spaces. */
+  edge(x0, x1, up) {
+    return this.boxes.reduce((v, b) => (b.x0 >= x1 || b.x1 <= x0 ? v : up ? Math.min(v, b.y0) : Math.max(v, b.y1)), up ? Infinity : -Infinity);
+  }
+
   /** What stands over or under x0..x1, seen by note `e`: no ties, nor what is beside the note, see `reach`. */
   over(x0, x1, e) {
     return this.boxes.filter((b) => b.x0 < x1 && b.x1 > x0 && b.accidentalOf !== e && !b.tie && !(b.markOf && Math.abs(b.markOf.at - e.at) > 1e-6));
