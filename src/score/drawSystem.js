@@ -74,6 +74,7 @@ const ARC_EDGE = 0.8; // weight of that outline, all that is left at the tips
 const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the stem of a grace with a flag: before it, past the flag, short of its tip
 const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
+const TIE_PAST = 1.8; // a tie whose top would come so far over a staff line goes past it, else it stays short of it
 const TIE_CUT = SP / 2; // from its blunt end to the signature that interrupts it
 const WORD_AIR = 0.4 * SP; // from words to the ink after them
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
@@ -1379,36 +1380,68 @@ export class SystemDrawer {
       const target = note.staff === s.staff ? s : this.staves[note.staff.index];
       const y = yOf(note.pos);
       const small = t.g && graceTieSide(t.from, t.g, t.note);
-      const up = small ? small.up : this.tieUp(t);
-      // Between two notes of a chord it lies in the gap between them, else outside the head.
-      const d = up ? -1 : 1;
-      const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
-      // Also from the left head of a second without a stem, when the chord has marks on that side: they stand under its neighbour.
-      const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
-      const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
-      const inner = small ? small.inner : within(t.from) || within(t.to) || aside;
-      const own = src.heads.find((h) => h.note === note);
-      const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * (small ? 1 : src.scale);
-      let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
-      let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
-      if (!t.to) xz = this.ringEnd(t.from, note, xa, ya, t.g);
-      // From the line before: from just after the signatures, nearer to them when its note is close.
-      if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
-      // Where the notes stand close it comes nearer to them, but is always there to see.
-      const lack = Math.max(0, TIE_MIN - (xz - xa));
-      if (a) xa -= Math.min(10, z ? lack / 2 : lack);
-      if (z) xz += Math.min(10, a ? lack / 2 : lack);
+      const shape = (up) => this.tieShape(target, t, { a, z, up, small, origin, src, note, y });
+      let tie = shape(small ? small.up : this.tieUp(t));
+      if (t.to && !small && a !== z) {
+        const other = shape(!tie.up);
+        if (this.tieTurns(target, t, a, tie, other)) tie = other;
+      }
+      const { up, d, xa, xz, ya, h } = tie;
       for (const [e, there] of [[origin, a], [t.to, z]]) if (there) e[up ? 'tieAbove' : 'tieBelow'] = true;
-      const h = this.tieHeight(target.staff, ya, d, (xz - xa) / SP);
       target.late.push(`<path class="tie" d="${this.tiePath(target, [xa, xz], ya, d * h, d * (h - ARC_THICK))}" stroke="currentColor" stroke-width="${ARC_EDGE}" stroke-linejoin="round"/>`);
       // In eight pieces, so that a slur can follow the tie's curve.
-      const at = (k) => [xa + (xz - xa) * tieRun(k), 3 * h * k * (1 - k)];
+      const at = this.tieCurve(tie);
       for (let i = 0; i < 8; i += 1) {
         const [[x0, y0], [x1, y1]] = [at(i / 8), at((i + 1) / 8)];
-        const top = ya + d * Math.max(y0, y1);
-        target.sky.add(x0, x1, Math.min(ya, top), Math.max(ya, top), { voice: src.voice, at: src.at, tie: t, rim: [ya + d * y0, ya + d * y1] });
+        target.sky.add(x0, x1, Math.min(ya, y0, y1), Math.max(ya, y0, y1), { voice: src.voice, at: src.at, tie: t, up, rim: [y0, y1] });
       }
     }
+  }
+
+  /** The outer edge of a tie: its point at k, from 0 to 1. */
+  tieCurve({ d, xa, xz, ya, h }) { return (k) => [xa + (xz - xa) * tieRun(k), ya + d * 3 * h * k * (1 - k)]; }
+
+  /** A tie, or half of one, on the given side: its two ends, their level and its height. */
+  tieShape(target, t, { a, z, up, small, origin, src, note, y }) {
+    // Between two notes of a chord it lies in the gap between them, else outside the head. Half a tie looks at the chord on its own line.
+    const d = up ? -1 : 1;
+    const within = (e) => Boolean(e) && Boolean(e.heads) && e.heads.some((h) => h.note.staff === note.staff && d * (note.pos - h.note.pos) > 0);
+    // Also from the left head of a second without a stem, when the chord has marks on that side: they stand under its neighbour.
+    const marked = a && t.from.articulations.some((k) => ['accent', 'tenuto', 'portato', 'staccato', 'staccatissimo'].includes(k)) && up === (t.from.forced && !t.from.alone ? t.from.forced === 'up' : Boolean(t.from.stemDown));
+    const aside = marked && !(t.from.value.stem && t.from.el.stem !== 'none') && t.from.heads.some((h) => h.note === note && h.dx < 0);
+    const inner = small ? small.inner : (within(t.from) && (a || !t.to)) || (within(t.to) && z) || aside;
+    const own = src.heads.find((h) => h.note === note);
+    const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * (small ? 1 : src.scale);
+    let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
+    let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
+    if (!t.to) xz = this.ringEnd(t.from, note, xa, ya, t.g);
+    // From the line before: from just after the signatures, nearer to them when its note is close.
+    if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
+    // Where the notes stand close it comes nearer to them, but is always there to see.
+    const lack = Math.max(0, TIE_MIN - (xz - xa));
+    if (a) xa -= Math.min(10, z ? lack / 2 : lack);
+    if (z) xz += Math.min(10, a ? lack / 2 : lack);
+    return { up, d, y, inner, xa, xz, ya, h: this.tieHeight(target.staff, ya, d, (xz - xa) / SP) };
+  }
+
+  /**
+   * Does half a tie at a line break leave the side of the whole one? It does where a
+   * note, a rest or an accidental stands in its way there; and the half that begins a
+   * line does so too where its note is that of the other one of two voices in the new
+   * bar, or where it would lie across the outer line of the staff. The other side has to be free.
+   */
+  tieTurns(target, { from, to }, a, own, other) {
+    const music = this.x0 + this.preludeW;
+    const mine = a ? from : to; // its stem and flag are no obstacle: tieEnd keeps clear of them
+    const met = (tie) => {
+      const at = this.tieCurve(tie);
+      const points = Array.from({ length: 17 }, (_, i) => at(i / 16));
+      return target.sky.boxes.some((b) => b.x1 > music && !(b.tie && b.up === tie.up) && !(b.noteOf === mine && b.x0 === mine.stemX - 1) && points.some(([x, y]) => x > b.x0 + 1 && x < b.x1 - 1 && y > b.y0 + 2 && y < b.y1 - 2));
+    };
+    const voice = a || to.crossed ? null : this.tieRole(to);
+    const edge = own.up ? 80 : 0;
+    const across = !a && this.tieRole(to) === null && !other.inner && target.staff.lines === 5 && own.d * (edge - own.y) > 0 && Math.abs(edge - own.ya) < 0.35 * SP;
+    return ((voice !== null && voice !== own.up) || across || met(own)) && !met(other);
   }
 
   /**
@@ -1449,7 +1482,7 @@ export class SystemDrawer {
   }
 
   /**
-   * Which way a tie curves, on both lines if it is broken. In a bar with two voices
+   * Which way a tie curves, on both lines if it is broken (but see tieTurns). In a bar with two voices
    * that is the side of its voice, or of the one a single tied note leads into; where
    * the stems divide no voices, the side of its stem. A chord shares its ties out. One
    * tied note of a single voice has its tie away from the stem, above if the stems
@@ -1457,7 +1490,7 @@ export class SystemDrawer {
    */
   tieUp({ from, to, note, toNote }) {
     const divided = (e) => Boolean(e.forced) && !e.alone;
-    const role = (e) => (e && divided(e) && !e.stemSide ? (e.forced === 'up') !== Boolean(e.crossed) : null);
+    const role = (e) => this.tieRole(e);
     if (role(from) !== null) return role(from);
     const heads = from.notes.filter((n) => n.staff === note.staff);
     const tied = heads.filter((n) => tiedOn(n) || n === note);
@@ -1468,6 +1501,9 @@ export class SystemDrawer {
     const beyond = (side) => to.notes.some((n) => n.staff === toNote.staff && (side ? n.pos > toNote.pos : n.pos < toNote.pos));
     return to && heads.length === 1 && beyond(up) && !beyond(!up) ? !up : up;
   }
+
+  /** The side of a note's voice where two share the staff: above, or not. Null: they do not. */
+  tieRole(e) { return e && e.forced && !e.alone && !e.stemSide ? (e.forced === 'up') !== Boolean(e.crossed) : null; }
 
   /**
    * Side of a tie among the tied notes of a chord. The outer ones go outward, two on
@@ -1513,7 +1549,10 @@ export class SystemDrawer {
     let x = inner ? Math.min(...near.map((h) => e.x + h.dx - 14)) : middle - (beside ? 17 : 6);
     if (stem !== null && stem < x + 8) x = Math.min(x, stem - 15);
     x = Math.min(x, ...others.map((v) => v - 15));
-    for (const h of e.heads) if (h.accidental && h.note.staff === note.staff && Math.abs(h.y + d * 12 - own.y) < 36) x = Math.min(x, e.x + h.accidental.dx - 5);
+    // An accidental stops it only at its own height.
+    const reach = [inner ? 5 : 15.6, 30].map((v) => own.y + d * v);
+    const stops = (sign) => { const { y0, y1 } = signBox(sign); return y0 - 4 < Math.max(...reach) && y1 + 4 > Math.min(...reach); };
+    for (const h of e.heads) if (h.accidental && h.note.staff === note.staff && Math.abs(h.y + d * 12 - own.y) < 36 && stops(h.accidental)) x = Math.min(x, e.x + h.accidental.dx - 5);
     return x;
   }
 
@@ -1545,10 +1584,10 @@ export class SystemDrawer {
     const lines = staff.lines === 5 ? [0, 20, 40, 60, 80] : staff.lines === 1 ? [40] : [];
     const top = ya + d * 0.75 * h;
     const [clear, thick] = [this.pen.staff / 2 + 3, 0.75 * ARC_THICK];
-    // How far the band of ink at the top is from standing free, inward or outward.
+    // The band of ink at the top stands free of the line: short of it, or past it if it is well over it.
     for (const y of lines) {
       const past = d * (top - y);
-      if (past > -clear && past < clear + thick) return h + (past + clear < clear + thick - past ? -(past + clear) : clear + thick - past) / 0.75;
+      if (past > -clear && past < clear + thick) return h + (past < TIE_PAST ? -(past + clear) : clear + thick - past) / 0.75;
     }
     return h;
   }
