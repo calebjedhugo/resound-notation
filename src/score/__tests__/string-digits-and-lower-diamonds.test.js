@@ -59,14 +59,18 @@ describe('the diamond of the lower voice', () => {
   test.each(WIDTHS)('stands under it where the upper voice has a note too, at %i px', (width) => {
     const high = [DIAMOND, ...stems(['A5', 'A5', 'A5', 'A5'], 'up')];
     const low = [DIAMOND, ...stems(['D5', 'A4', 'A4', 'A4'], 'down')];
-    for (const lists of [[high, low], [low, high]]) {
-      const { diamonds, heads } = draw(song(...lists), width);
-      expect(diamonds).toHaveLength(2);
-      const [upper, lower] = diamonds.sort((a, b) => a.y0 - b.y0);
-      expect(upper.y1).toBeLessThan(Math.min(...heads.map((h) => h.y0)));
-      expect(lower.y0).toBeGreaterThan(80);
-      expect(lower.y0).toBeLessThan(80 + 20);
-    }
+    const { diamonds, heads } = draw(song(high, low), width);
+    expect(diamonds).toHaveLength(2);
+    const [upper, lower] = diamonds.sort((a, b) => a.y0 - b.y0);
+    expect(upper.y1).toBeLessThan(Math.min(...heads.map((h) => h.y0)));
+    expect(lower.y0).toBeGreaterThan(80);
+    expect(lower.y0).toBeLessThan(80 + 20);
+  });
+
+  test('stands over the upper one if it comes in the first voice, which carries all that names none', () => {
+    const { diamonds } = draw(song([DIAMOND, ...stems(['A4', 'A4', 'A4', 'A4'], 'down')], stems(['D5', 'D5', 'D5', 'D5'], 'up')));
+    expect(diamonds).toHaveLength(1);
+    expect(diamonds[0].y1).toBeLessThan(0);
   });
 
   test('stands over a note that sounds alone on its beat, or higher than the other voice', () => {

@@ -1303,9 +1303,10 @@ export class SystemDrawer {
   /**
    * Harmonic diamonds, letters of strings and numbers of fingers come as text at
    * a beat, but belong to the note there. With a stated side it is the outermost
-   * note on it. Without one it is the note of the text's own voice, and the mark
-   * stands above, or below if another voice has a higher note on the beat. The
-   * rest of the text is left to drawTexts, with a letter that a line leads to.
+   * note on it. Without one the mark stands above the highest; but one written in
+   * another voice than the staff's first, which carries what names no voice, goes
+   * with its own voice, and below if that is not the highest on the beat. The rest
+   * of the text is left to drawTexts, with a letter that a line leads to.
    */
   attachMarks(s) {
     const outer = (e, below) => e.heads.reduce((a, b) => ((below ? b.y > a.y : b.y < a.y) ? b : a));
@@ -1318,7 +1319,7 @@ export class SystemDrawer {
     for (const m of this.markers(s, (el) => !el.system && noteMarkOf(el))) {
       const here = entries.filter((e) => Math.abs(e.at - m.at) < EPS);
       if (!here.length) continue; // eslint-disable-line no-continue
-      const own = !m.el.placement && here.find((e) => e.voice === m.voice);
+      const own = !m.el.placement && m.voice !== s.staff.voices[0] && here.find((e) => e.voice === m.voice);
       const below = own ? here.some((o) => outer(o).y < outer(own).y) : m.el.placement === 'below';
       const height = (e) => outer(e, below).y * (below ? -1 : 1);
       const e = own || here.sort((a, b) => height(a) - height(b))[0];
