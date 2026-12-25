@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
-import { box } from '../metrics.js';
+import { box, textWidth } from '../metrics.js';
 
 const WIDTHS = [320, 375, 1000];
 const SP = 20;
@@ -179,5 +179,23 @@ describe('beams between two staves', () => {
     expect(rules[0].staff).toBe(1);
     expect(rules[0].y).toBeCloseTo(text('do not').y - RISE, 1);
     expect(rules[0].y).toBeGreaterThan(80);
+  });
+});
+
+describe('words beside the next note', () => {
+  const tenuto = '<notations><articulations><tenuto/></articulations></notations></note>';
+  const music = song([`${direction('<words>bend it</words>')}${note('B4')}${note('B5', { stem: 'down' }).replace('</note>', tenuto)}${note('B4')}${note('B4')}`, four('B4')]);
+
+  test('keep clear of it, or stand over it and its mark', () => {
+    const over = new Set();
+    for (let width = 300; width <= 420; width += 3) {
+      const [{ text, ink }] = draw(music, width, { lineBreaks: [0] });
+      const words = text('bend');
+      const end = words.x + textWidth('bend it', num(words.el.querySelector('text') || words.el, 'font-size') || 0);
+      const next = Math.min(...ink.filter((b) => b.y0 < -25).map((b) => b.x0));
+      over.add(words.y < -50);
+      if (words.y >= -50) expect(next - end).toBeGreaterThanOrEqual(0.4 * SP);
+    }
+    expect(over).toEqual(new Set([true, false]));
   });
 });

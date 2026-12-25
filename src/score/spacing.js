@@ -58,6 +58,8 @@ const LEDGER_LEAST = 3;
 const LINES_STOP = 26;
 export const LINES_BACK = 72;
 const LINE_RUNS_ON = 44;
+const MARK_AIR = 5; // between the accents or tenutos of neighbouring notes
+const MARK_GIVE = 4; // how much of that a line that is full may take back
 const MARK = 8; // barline to a ledger line, dynamic or fermata
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
@@ -412,6 +414,7 @@ function layoutStack(entries) {
       ledgers[side] = [Math.min(a, x0), Math.max(b, x1), Math.min(give, (LEDGER - LEDGER_LEAST) * e.scale)];
     }
   }
+  const marks = sounding.map(wideMark).filter(Boolean);
   for (const e of sounding) if (leavesBar(e)) markR = Math.max(markR, e.dx + HEAD_W * e.scale + BEAM_END);
   const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
   if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
@@ -477,8 +480,21 @@ function layoutStack(entries) {
   const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
   const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
-    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, graced, fermata,
+    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, marks, graced, fermata,
   };
+}
+
+/**
+ * The accent or tenuto of a note, as wide as its head or wider: side by side at
+ * one height they must not run together. Accents all stand outside the staff,
+ * tenutos alone are level only over equal notes.
+ */
+function wideMark(e) {
+  const accent = e.articulations.includes('accent');
+  if (!accent && !e.articulations.some((a) => a === 'tenuto' || a === 'portato')) return null;
+  const half = width(accent ? 'accentAbove' : 'tenutoAbove') / 2;
+  const cx = e.dx + e.headW / 2;
+  return { voice: e.voice, x0: cx - half, x1: cx + half, level: accent ? 'accent' : e.heads.map((h) => h.note.pos).join() };
 }
 
 /** Whether a tie of this note lies beside it: on the stem's side, within a chord, or to nothing. */
@@ -788,6 +804,10 @@ export function measureBar(model, bi) {
         const [mine, other] = [s, next].map((o) => o && o.ledgers && o.ledgers[side]);
         if (mine && other) needs.push([i, index.get(next.key), (mine[1] - other[0]) * s.size + 5, 0, (mine[2] + other[2]) * s.size]);
       }
+      for (const mark of s.marks || []) {
+        const other = next && next.marks && next.marks.find((m) => m.voice === mark.voice && m.level === mark.level);
+        if (other) needs.push([i, index.get(next.key), (mark.x1 - other.x0 + MARK_AIR) * s.size, 0, MARK_GIVE * s.size]);
+      }
       if (!next || next.key === Infinity) needs.push([i, n, Math.max(s.right * s.size + TAIL, s.markR * s.size + MARK), s.textR * s.size]);
       if (!next && s.staff.bars[bi].linesStop) {
         const x = s.right + LINES_STOP;
@@ -923,12 +943,39 @@ function closest(ideal, needs) {
   return ideal.map((_, i) => x[i + 1] - x[i]);
 }
 
+/** Width of a bar's columns stretched by `f`, those in runs that need it by `lift` at least. */
+const widthAt = ({ min, ideal, rise }, f, lift) => {
+  let s = 0;
+  for (let i = 0; i < ideal.length; i += 1) s += Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0));
+  return s;
+};
+
+/**
+ * How far the gaps of a run may open for its sake on a line stretched by `f`: `even`
+ * times that. On a line below TIGHTEST the bar gets no more than a tenth wider by it,
+ * for the other bars of the line pay with the last of their air.
+ */
+export function liftAt(bar, f) {
+  if (!bar.rise || f <= 0) return f;
+  const full = bar.even * f;
+  if (f >= TIGHTEST) return full;
+  const most = EVEN_COST * widthAt(bar, f, f);
+  if (widthAt(bar, f, full) <= most) return full;
+  let [lo, hi] = [f, full];
+  for (let k = 0; k < 20; k += 1) {
+    const mid = (lo + hi) / 2;
+    if (widthAt(bar, f, mid) > most) hi = mid; else lo = mid;
+  }
+  // The limit sets in over the first tenth, so that a line never jumps.
+  return lo + (full - lo) * Math.max(0, 1 - (TIGHTEST - f) / 0.1);
+}
+
 /**
  * The distance from column `i` of a bar to the next when its line is stretched
  * by `f`. From 0 down to -1 the ink gives way: from even runs to the closest columns.
  */
-export const gapWidth = ({ min, least = min, ideal, rise, even }, i, f) => (f < 0 ? min[i] + f * (min[i] - least[i])
-  : Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], even * f) : 0)));
+export const gapWidth = ({ min, least = min, ideal, rise }, i, f, lift) => (f < 0 ? min[i] + f * (min[i] - least[i])
+  : Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0)));
 
 /** How far ledger lines reach past the head on a line stretched by `f`. */
 export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEAST);
@@ -936,7 +983,10 @@ export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEA
 /** Width of a run of columns when every spring is scaled by `f`. */
 const stretched = (bars, f) => {
   let s = 0;
-  for (const b of bars) for (let i = 0; i < b.ideal.length; i += 1) s += gapWidth(b, i, f);
+  for (const b of bars) {
+    const lift = liftAt(b, f);
+    for (let i = 0; i < b.ideal.length; i += 1) s += gapWidth(b, i, f, lift);
+  }
   return s;
 };
 

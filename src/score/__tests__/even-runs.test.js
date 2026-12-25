@@ -1,5 +1,7 @@
 /** Equal notes in one run stand at equal distances, read back from the drawn SVG. */
 import { ScoreRenderer } from '../ScoreRenderer.js';
+import { gapWidth, liftAt } from '../spacing.js';
+import { width as glyphWidth } from '../metrics.js';
 
 const run = (count, length, extra = {}) => Array.from({ length: count }, () => ({ pitch: 'C5', length, ...extra }));
 const voice = (notes, extra = {}) => ({ clef: 'treble', keySignature: 'C', notes, ...extra });
@@ -48,6 +50,22 @@ test('a long run opens a little for one crowded grace note, and does not swell',
   const [plain, crowded] = [bars({}), bars(grace)];
   expect(crowded[2] / plain[2]).toBeLessThan(1.3);
   expect(crowded[8] / crowded[2]).toBeLessThan(1.8);
+});
+
+test.each([['accent', 'accentAbove'], ['tenuto', 'tenutoAbove']])('the %ss of neighbouring notes do not run together', (articulation, glyph) => {
+  const { gaps } = draw(song(voice([...run(16, '1/16', { articulation }), ...run(2, '1/2')])), 300);
+  for (const gap of gaps.slice(0, 14)) expect(gap - glyphWidth(glyph)).toBeGreaterThan(4.5);
+});
+
+// Tested on the numbers of a real bar: a full line with runs like these takes several staves to build.
+test('on a tight line too, an opened run makes its bar at most a tenth wider', () => {
+  const bar = { ideal: [...Array(4).fill(55), ...Array(8).fill(34)], min: [55, 43, 43, 43, 29, 29, 43, 43, 43, 29, 29, 38], rise: Array(12).fill(1.6), even: 2 };
+  const wide = (f, lift) => bar.ideal.reduce((sum, _, i) => sum + gapWidth(bar, i, f, lift), 0);
+  for (const f of [0.4, 0.62, 0.8]) expect(wide(f, liftAt(bar, f))).toBeLessThanOrEqual(1.101 * wide(f, f));
+  expect(liftAt(bar, 1)).toBeCloseTo(2); // with room again: up to twice the stretch of the line
+  // Between the two it grows without a jump, else some lines could not be filled exactly.
+  const widths = Array.from({ length: 1001 }, (_, i) => wide(0.4 + i / 1000, liftAt(bar, 0.4 + i / 1000)));
+  widths.slice(1).forEach((w, i) => { expect(w).toBeGreaterThanOrEqual(widths[i] - 0.01); expect(w / widths[i]).toBeLessThan(1.01); });
 });
 
 describe('a bar too full for its line', () => {

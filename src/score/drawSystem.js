@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -72,6 +72,7 @@ const SLUR_THICK = 6.65; // between the control points of a slur's two edges
 const GRACE_SLUR = 4.8; // the same for the small slur of a grace note
 const TIE_THICK = 5; // and for a tie
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
+const WORD_AIR = 0.4 * SP; // from words to the ink after them
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
@@ -206,9 +207,10 @@ export class SystemDrawer {
       if (k) x += size.head;
       b.headX = b.x0;
       x += size.lead;
+      const lift = liftAt(size, f);
       b.colX = size.cols.map((c, i) => {
         const at = x;
-        x += gapWidth(size, i, f);
+        x += gapWidth(size, i, f, lift);
         return at;
       });
       b.contentEnd = x;
@@ -2901,7 +2903,12 @@ export class SystemDrawer {
       }
     }
     if (above) wants.push(floor);
-    return above ? Math.min(...wants) : Math.max(...wants);
+    const base = above ? Math.min(...wants) : Math.max(...wants);
+    // Words that would run right into the ink of the next note stand clear over it (or under it).
+    const beside = row.filter((t) => t.item).flatMap(({ x1, item }) => s.sky.boxes
+      .filter((b) => !b.label && b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && b.y0 < base + 7 && b.y1 > base + 7 - item.h)
+      .map((b) => (above ? b.y0 - pad - 7 : b.y1 + pad + item.h - 7)));
+    return above ? Math.min(base, ...beside) : Math.max(base, ...beside);
   }
 
   drawRule(s, t, base) {
