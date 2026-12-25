@@ -71,6 +71,8 @@ export const HAIRPIN_AFTER = { gap: 0.8 * SP, least: 0.5 * SP }; // from a mark 
 export const HAIRPIN_BEFORE = { gap: SP, least: 0.6 * SP }; // from a hairpin to the mark that it leads to
 export const HAIRPIN_APART = 0.6 * SP; // between two hairpins that follow each other
 export const HAIRPIN_EDGE = 0.5 * SP; // from the end of a hairpin to a barline
+export const WORD_GAP = 0.6 * SP; // from a dynamic to the word that is one mark with it
+const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may stand so far to the right of its note
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
@@ -615,14 +617,16 @@ export const dynamicSize = (text) => {
  * The room that the dynamics and hairpins on one side of a staff need side by side
  * in a bar, as clearances between beats: [from, to, width]. Hairpins may move
  * between the dynamics and barlines beside them, and dynamics may step aside a little.
+ * `before` a dynamic is the room of the words that lead to it.
  */
 function levelNeeds(dynamics, hairpins, beats) {
   const inside = hairpins.map(({ from, to }) => [from + 0.25, to - 0.25]);
   const marks = [];
-  for (const { beat, size } of [...dynamics].sort((a, b) => a.beat - b.beat)) {
+  for (const { beat, size, before } of [...dynamics].sort((a, b) => a.beat - b.beat)) {
+    const [left, right] = [size.w / 2 + before, size.w / 2 + size.lean];
     const last = marks[marks.length - 1];
     if (inside.some(([from, to]) => beat > from && beat < to)) continue; // eslint-disable-line no-continue
-    if (last && beat - last.beat < EPS) { last.left += size.w / 2; last.right += size.w / 2 + size.lean; } else marks.push({ beat, left: size.w / 2, right: size.w / 2 + size.lean, dynamic: true });
+    if (last && beat - last.beat < EPS) { last.left += left; last.right += right; } else marks.push({ beat, left, right, dynamic: true });
   }
   // Dynamics are centred on the heads that start at their beats.
   const row = [{ beat: 0, right: -HEAD_W / 2 }, ...marks, { beat: beats, left: HEAD_W / 2 }];
@@ -892,10 +896,13 @@ export function measureBar(model, bi) {
     const dynamics = [
       ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => ({ beat: m.at - bar.start, text: m.el.dynamic, above: m.el.placement === 'above' })),
       ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((text) => ({ beat: e.beat, text, above: false }))),
-    ].map((d) => ({ ...d, size: dynamicSize(String(d.text)) }));
-    for (const { beat, size } of dynamics) {
+    ].map((d) => {
+      const leading = staff.words.filter((q) => q.leads && q.above === d.above && Math.abs(q.at - bar.start - d.beat) < EPS);
+      return { ...d, size: dynamicSize(String(d.text)), before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) };
+    });
+    for (const { beat, size, before } of dynamics) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
-      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2) * staff.size + MARK);
+      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + Math.max(0, before - WORD_GIVE)) * staff.size + MARK);
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
     }
     for (const above of [true, false]) {

@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -56,7 +56,6 @@ const DYN_GESTURE = 8 * SP; // marks closer together than this belong to one ges
 const DYN_SHARE = 1.5 * SP; // a gesture goes this much farther out than it has to, at most, to be level with others
 const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
 const DYN_ASIDE = SP; // and by so much at most
-const LEAD_GAP = 0.6 * SP; // from "sub." to its dynamic
 const DYN_JOIN = 3; // between two dynamics on one beat
 const BESIDE = 4 * SP; // a dynamic goes this far to the left, at most, to stand before a beam between two staves
 const HAIRPIN_TRIM = 1.5 * SP; // a hairpin gives up so much at each end for a stem of such a beam
@@ -107,13 +106,23 @@ const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
-const SUDDEN = /^sub(\.|ito)?$/i;
+/** Words that are one mark with the dynamic after them. */
+export const LEADING = /^(sub|subito|pi[uù]|meno|poco)\.?$/i;
+export const OUTSIDE = /^(sempre|molto)\.?$/i; // these stay outside the dynamics
+export const PEDALLING = /\bped(\b|al)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 /** Words that say how to play, and for how long if a line follows. */
 export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
 /** A text mark's words, one string. */
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
+const typeSize = (run, most = 52) => Math.max(22, Math.min(most, (run.size || 1.75) * SP));
+/** The width of a text mark if it is one line of plain words, and whether these are bold. */
+export const plainWords = (el) => {
+  const runs = SystemDrawer.prototype.wordRuns(el);
+  if (!/[a-z]{2}/i.test(wordsOf(el)) || runs.some((r) => r.glyph || r.enclosure || /\n/.test(r.text.trim()))) return null;
+  return { w: runs.reduce((w, r) => w + textWidth(r.text.replace(/\s+/g, ' '), typeSize(r), r), 0), bold: runs.some((r) => r.bold) };
+};
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 /**
@@ -198,8 +207,8 @@ const signInk = (glyph, x, y, scale = 1) => {
 };
 
 /**
- * How far a hairpin is open (half) at its two ends. Broken over lines, each
- * piece shows its direction, however little of the time it covers: the narrow
+ * How far a hairpin is open (half) at its two ends. Broken over lines, or by a
+ * dynamic, each piece shows its direction, however little of the time it covers: the narrow
  * end at the break is a third open and the wide one full, but a diminuendo
  * goes on two thirds open, so that it does not read as a new one.
  */
@@ -3042,13 +3051,30 @@ export class SystemDrawer {
 
   /** "sub." is one mark with the dynamic that it stands before, on the same baseline. */
   leadDynamics(s, items) {
-    for (const m of this.markers(s, (el) => SUDDEN.test(wordsOf(el)))) {
-      const near = (it) => Math.abs(it.at - m.at);
-      const [it] = items.filter((o) => !o.lead && o.above === wordsAbove(m.el) && o.at > m.at - 0.25 && o.at < m.at + 1).sort((a, b) => near(a) - near(b));
+    for (const { m, above, at } of s.staff.words.filter((w) => w.leads)) {
+      const it = items.find((o) => !o.lead && o.above === above && Math.abs(o.at - at) < EPS);
       if (!it) continue; // eslint-disable-line no-continue
       it.lead = this.textItem(this.wordRuns(m.el));
-      it.x0 -= it.lead.w + LEAD_GAP;
+      it.x0 -= it.lead.w + WORD_GAP;
       s.attached.add(m);
+    }
+  }
+
+  /** A remark stands beside its dynamic, on the same baseline, if the next mark leaves it room and no ink pushes it out. */
+  besideDynamics(s, points) {
+    const d = (above) => (above ? -1 : 1);
+    const level = (it) => Math.max(it.above ? DYN_LINE : 80 + DYN_LINE, d(it.above) * this.dynamicLevel(s, it, DYN_CLEAR));
+    for (const { m, above, at } of s.staff.words.filter((w) => !w.leads)) {
+      const same = points.filter((p) => p.above === above);
+      const own = same.findLast((p) => p.size && Math.abs(p.at - at) < EPS);
+      if (!own || own.held) continue; // eslint-disable-line no-continue
+      const word = this.textItem(this.wordRuns(m.el));
+      const x0 = Math.max(this.xAt(m.at), own.x1 + own.size.lean + WORD_GAP);
+      const it = { x0, x1: x0 + word.w, word, above };
+      const next = [...same.filter((p) => p.x0 > own.x0), ...s.hairpins.filter((h) => h.above === above && h.x1 > own.x1).map((h) => ({ x0: h.x0 + SP }))];
+      if (it.x1 > Math.min(this.endX, ...next.map((p) => p.x0 - RULE_GAP)) || level(it) > level(own) + SP) continue; // eslint-disable-line no-continue
+      points.push(it);
+      s.level.set(m, it);
     }
   }
 
@@ -3078,6 +3104,8 @@ export class SystemDrawer {
       const r = this.ruleSpan(l);
       const own = s.level.get(l.head.word);
       if (own) r.x = l.head === l ? own.x1 + RULE_GAP : Math.max(r.x, own.x1 + RULE_GAP);
+      const after = l.head === l && !l.word && points.findLast((p) => p.size && p.above === l.above && p.at < l.from + EPS);
+      if (after) r.x = after.x1 + after.size.lean + SP / 2;
       const row = points.filter((p) => p.above === l.above && p !== own && Boolean(p.apart) === Boolean(own && own.apart) && p.x1 > r.x - 8).sort((a, b) => a.x0 - b.x0);
       let { x } = r;
       const piece = (x1) => { if (x1 - x >= SP) out.push({ x0: x, x1, rule: l, above: l.above, apart: own && own.apart, own }); };
@@ -3275,6 +3303,26 @@ export class SystemDrawer {
     return row;
   }
 
+  /**
+   * A dynamic inside a hairpin interrupts it. Where that would leave crumbs, a
+   * diminuendo starts from the dynamic near its start, and any other dynamic
+   * stands between the notes and the hairpin (`inner`).
+   */
+  aroundDynamic(it, items) {
+    const inkEnd = (p) => p.x1 + p.size.lean;
+    const p = it.held ? null : items.find((o) => o.size && !o.held && o.above === it.above && o.x0 < it.x1 && inkEnd(o) > it.x0);
+    if (!p) return [it];
+    const pieces = [
+      { ...it, x1: p.x0 - HAIRPIN_BEFORE.gap, closes: false },
+      { ...it, x0: inkEnd(p) + HAIRPIN_AFTER.gap, opens: false },
+    ];
+    const [before, after] = pieces.map((q) => q.x1 - q.x0 >= HAIRPIN_LEAST);
+    if (before && after) return [pieces[0], ...this.aroundDynamic(pieces[1], items)];
+    if (after && it.opens && it.hairpin.type === 'diminuendo') return this.aroundDynamic({ ...pieces[1], opens: true }, items);
+    p.inner = true;
+    return [it];
+  }
+
   /** How far a dynamic may step to one side: up to DYN_GIVE off its note, not over a barline or another mark. */
   asideRoom(p, d, marks) {
     const bar = this.bars[p.bar];
@@ -3324,6 +3372,7 @@ export class SystemDrawer {
       lower().dynamics.push(it);
     }
     this.levelWords(s, items);
+    this.besideDynamics(s, items);
     const points = items.filter((it) => !it.apart);
     const placed = [true, false].flatMap((above) => {
       const beside = (o) => o.above === above;
@@ -3334,11 +3383,18 @@ export class SystemDrawer {
       const room = it.above ? it : this.roomBetween(s, it, []);
       if (!room) { lower().hairpins.push({ ...it, ...this.hairpinSpan(it.hairpin) }); continue; } // eslint-disable-line no-continue
       this.takeRoom(it, room);
-      items.push(it);
+      items.push(...this.aroundDynamic(it, items));
     }
     // A word inside a hairpin goes outside it, and its dashes with it.
     for (const it of items) if (it.word) it.apart = it.apart || items.some((h) => h.hairpin && h.above === it.above && h.x0 < it.x0 && h.x1 - 14 >= it.x0);
     items.push(...this.levelRules(s, items));
+    // A dynamic that does not fit into its hairpin comes first, next to the notes.
+    for (const it of items.filter((q) => q.inner)) {
+      const level = this.dynamicLevel(s, it, DYN_CLEAR);
+      it.mid = it.above ? Math.min(-DYN_LINE, level) : Math.max(80 + DYN_LINE, level);
+      this.drawDynamic(s, it);
+      it.done = true;
+    }
     // Marks that lie over each other cannot share a line: the later one goes outside.
     items.sort((a, b) => a.x0 - b.x0);
     const rows = [true, false].map((above) => {
@@ -3352,7 +3408,7 @@ export class SystemDrawer {
     });
     for (const { line: row } of rows) if (row.length) { this.dynamicLine(s, row); this.stepAside(s, row); }
     s.levelMarks = rows[1].line;
-    items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
+    items.filter((it) => it.mid !== undefined && !it.done).forEach((it) => this.drawDynamic(s, it));
     for (const it of rows.flatMap((r) => r.over)) {
       if (it.done) continue; // eslint-disable-line no-continue
       // A word outside the line keeps its dashes.
@@ -3374,13 +3430,13 @@ export class SystemDrawer {
     }
     const y = mid + 8;
     if (it.rule) { this.drawRule(s, { ...this.ruleSpan(it.rule), x: it.x0, x1: it.x1 }, y); return; }
-    const word = it.word || it.lead;
-    if (word) {
-      s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${word.svg}</g>`);
-      s.sky.add(it.x0, it.x0 + word.w, y + 7 - word.h, y + 7, ink);
-      if (it.word) return;
-    }
-    const x0 = it.x0 + (it.lead ? it.lead.w + LEAD_GAP : 0);
+    const write = (word, x) => {
+      s.out.push(`<g class="text" transform="translate(${r1(x)} ${r1(y)})">${word.svg}</g>`);
+      s.sky.add(x, x + word.w, y + 7 - word.h, y + 7, ink);
+    };
+    if (it.word) { write(it.word, it.x0); return; }
+    if (it.lead) write(it.lead, it.x0);
+    const x0 = it.x0 + (it.lead ? it.lead.w + WORD_GAP : 0);
     if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
       let x = x0 - box(`dyn-${it.size.letters[0]}`).x0;
@@ -3456,16 +3512,15 @@ export class SystemDrawer {
     let enclosure = false;
     const nameOf = (r) => TEXT_GLYPHS[r.glyph] || r.glyph.replace(/^note(?=(Whole|Half|Quarter|8th|16th))/, 'metNote');
     const isSign = (r) => Boolean(r && r.glyph) && Object.values(SIGNS).includes(nameOf(r));
-    const sizeOf = (r, most = 52) => Math.max(22, Math.min(most, (r.size || 1.75) * SP));
     // A sign with a blank of its own before it stands at its letter all the same.
     const inked = runs.filter((r, i) => r.glyph || r.text.trim() || !isSign(runs[i + 1]));
     const words = inked.find((r) => !r.glyph && r.text.trim());
     for (const r of inked) {
-      const size = sizeOf(r);
+      const size = typeSize(r);
       if (isSign(r)) {
-        const own = sizeOf(r, 4 * SP);
+        const own = typeSize(r, 4 * SP);
         const from = x && x + LETTER_GAP * own;
-        const sign = this.sign(nameOf(r), from, 0, own, words && sizeOf(words));
+        const sign = this.sign(nameOf(r), from, 0, own, words && typeSize(words));
         parts.push(sign.svg);
         x = from + width(nameOf(r)) * signScale(own);
         top = Math.max(top, sign.top);
@@ -3619,7 +3674,7 @@ export class SystemDrawer {
     const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
     const pedalled = (t) => {
       const m = t.item ? t.m : t.l.head.word;
-      return lowest && m && !t.above && /\bped(\b|al)/i.test(wordsOf(m.el));
+      return lowest && m && !t.above && PEDALLING.test(wordsOf(m.el));
     };
     s.pedalWords = [];
     for (const row of this.textRows(marks, rules)) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row, 'text');

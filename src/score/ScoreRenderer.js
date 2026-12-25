@@ -9,7 +9,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, HAIRPIN_LEAST, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
+  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, OUTSIDE, wordsOf, wordsAbove, levelWord, plainWords,
 } from './drawSystem.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
@@ -30,6 +30,7 @@ const STAFF_FEE = 8;
 // Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
 const SNAP = 0.15;
 const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
+const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
 const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
 
 /**
@@ -122,7 +123,10 @@ export class ScoreRenderer {
     this.pairGlisses();
     this.pairTrills();
     this.pairLines();
+    this.joinLines();
+    this.leaveCrossBeams();
     this.pairHairpins();
+    this.pairWords();
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
@@ -277,7 +281,7 @@ export class ScoreRenderer {
    * one beat the one about playing, "sul G". A line without a word of its own that
    * starts soon after the last one goes on with it (`head`). A bracket that opens
    * with a hook stands for itself. What touches a mark of the whole system is
-   * printed with it.
+   * printed with it. Dashes without any word, right after a dynamic, lie on its line.
    */
   joinLines() {
     const { staves, bars } = this.model;
@@ -312,7 +316,8 @@ export class ScoreRenderer {
       const words = [head.word, ...run.map((l) => l.next)].filter(Boolean);
       const system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
       if (system) for (const m of words) m.el = { ...m.el, system: true };
-      const level = Boolean(head.word) && !system && levelWord(head.word.el);
+      const prolongs = () => head.dash === 'dashed' && run.every((l) => !l.begin && !l.end) && dynamicsBeside(head).some((d) => head.from > d.at - EPS && head.from < d.at + DASHES_AFTER);
+      const level = !system && (head.word ? levelWord(head.word.el) : prolongs());
       for (const l of run) Object.assign(l, { system, level });
     }
   }
@@ -359,8 +364,6 @@ export class ScoreRenderer {
     // A tie does not cross the side of a box: it rings on up to it.
     for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
     for (const t of this.trills) Object.assign(t, this.endTrill(t));
-    this.joinLines();
-    this.leaveCrossBeams();
     this.pairSlurs();
     for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
       // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
@@ -412,6 +415,34 @@ export class ScoreRenderer {
       const at = nextDynamic(h, h.to - EPS);
       h.underGraces = at < h.to + 0.25 && h.staff.bars.some((b) => b.entries.some((e) => Math.abs(e.at - at) < EPS && e.graces.some((g) => !g.after && !g.hidden)));
       if (h.underGraces) h.to = at;
+    }
+  }
+
+  /**
+   * Short words that stand on the line of the dynamics (`staff.words`, with the
+   * beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
+   * any other is a remark beside it where there is room ("p A little slower").
+   * Tempo words, "sempre" and "molto" are neither. Runs before the bars are
+   * measured, because they need room.
+   */
+  pairWords() {
+    const { staves } = this.model;
+    const all = (staff) => staff.bars.flatMap((b) => b.markers);
+    const spot = (m) => `${wordsOf(m.el)}@${m.at.toFixed(2)}`;
+    const shared = new Set(staves.flatMap(all).filter((m) => m.el.system).map(spot));
+    for (const staff of staves) {
+      staff.words = [];
+      for (const m of all(staff)) {
+        const words = wordsOf(m.el);
+        const size = !m.el.system && !levelWord(m.el) && plainWords(m.el);
+        if (!size || shared.has(spot(m)) || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
+        const above = wordsAbove(m.el);
+        const leads = LEADING.test(words);
+        if (!leads && (size.bold || words.split(' ').length > 3 || [CHANGE, PEDALLING, OUTSIDE].some((kind) => kind.test(words)))) continue; // eslint-disable-line no-continue
+        const near = (d) => Math.abs(d.at - m.at);
+        const [d] = dynamicsBeside({ staff, above }).filter((q) => (leads ? q.at > m.at - 0.25 && q.at < m.at + 1 : q.at > m.at - 1 - EPS && q.at < m.at + EPS)).sort((a, b) => near(a) - near(b));
+        if (d) staff.words.push({ m, leads, above, at: d.at, w: size.w });
+      }
     }
   }
 
