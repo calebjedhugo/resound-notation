@@ -142,7 +142,7 @@ export class ScoreRenderer {
   }
 
   keyColumn(bi, staves = this.model.staves) {
-    return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, null, s.size))));
+    return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, s.size))));
   }
 
   preludeWidth(bi, staves) {

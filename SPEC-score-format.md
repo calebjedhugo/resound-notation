@@ -16,11 +16,12 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 | `staffGroups[]` | `{ type: 'brace' \| 'bracket' \| 'square' \| 'none', barlines, voiceIds, name?, abbreviation? }`, nestable |
 | `timeDisplay: 'large'` | one double-size meter per bracketed family |
 | `lyricSize` | type size of the lyrics in staff spaces, 2 without it |
+| `keyCancel: 'empty'` | naturals at a key change only where the new key has no signs; see Key changes. No file says so: set it after the import |
 | `measureNumbers: 'above' \| 'below'` | a number for every bar, outside the system; without it, one at every line start |
 
 `measures[i]`: `{ beats, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative.
 
-Voice: `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`, `extraStaff` (a staff printed only in systems where it has notes, rests or words). Pitches are written pitches.
+Voice: `keyMode` (`'minor'` where the opening key is one; without it, `'major'`), `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`, `extraStaff` (a staff printed only in systems where it has notes, rests or words). Pitches are written pitches.
 
 ## Notes
 
@@ -46,6 +47,8 @@ Tuplets nest: `{ tuplet: [3, 2], notes, bracket?, number?, show? }`.
 
 Take no time; sit in `notes[]` before the note they belong to. `offset` moves one by quarter notes.
 
-`{ clef }`, `{ keySignature }`, `{ staffLines }`, `{ dynamic }`, `{ hairpin, start | stop, id }`, `{ text: [{ text, italic?, bold?, size? }] }` (size in staff spaces), `{ tempo: { beat, dotted?, bpm } | { beat, equals } }`, `{ rehearsal }`, `{ ottava: '8va' | '8vb' | 'stop', id }`, `{ line: 'start' | 'stop', id, dash }`, `{ pedal: 'start' | 'stop' }`, `{ navigation }`.
+`{ clef }`, `{ keySignature, keyMode? }`, `{ staffLines }`, `{ dynamic }`, `{ hairpin, start | stop, id }`, `{ text: [{ text, italic?, bold?, size? }] }` (size in staff spaces), `{ tempo: { beat, dotted?, bpm } | { beat, equals } }`, `{ rehearsal }`, `{ ottava: '8va' | '8vb' | 'stop', id }`, `{ line: 'start' | 'stop', id, dash }`, `{ pedal: 'start' | 'stop' }`, `{ navigation }`.
+
+Key changes: naturals before the new key cancel the signs that disappear; all the old ones where sharps give way to flats (or back), where the new key has none, and where `keyMode` changes, even if signs are added. `keyMode` need only be given where it changes. The signature that announces the change at a line end has the same naturals; the line start shows the new key alone. With `keyCancel: 'empty'` in the song, naturals stand only where the new key has no signs.
 
 `placement: 'above' | 'below'` picks the side. `system: true` prints once, above the top staff.

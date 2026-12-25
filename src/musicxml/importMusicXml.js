@@ -467,7 +467,10 @@ function readPart(partEl, partId, report, grid, distances) {
           } else if (a.name === 'key') {
             const fifths = childText(a, 'fifths');
             if (fifths === undefined) report.add('non-traditional key signature', where);
-            else m.keys.push({ beat: pos, staff, key: KEYS[num(fifths) + 7] || 'C', hidden: a.attrs['print-object'] === 'no' });
+            else {
+              const mode = childText(a, 'mode') || 'none';
+              m.keys.push({ beat: pos, staff, key: KEYS[num(fifths) + 7] || 'C', mode: mode === 'none' ? undefined : mode, hidden: a.attrs['print-object'] === 'no' });
+            }
           } else if (a.name === 'time') {
             const beats = childrenOf(a, 'beats').map((b) => b.text.trim());
             const types = childrenOf(a, 'beat-type').map((b) => num(b.text));
@@ -1035,6 +1038,7 @@ export function importMusicXml(xml) {
       if (!names.length) names.push(null);
       const staffId = staffIdOf(part.id, staff);
       let opening = {};
+      let mode = 'major';
       const slotNotes = names.map(() => []);
       part.measures.forEach((m, mi) => {
         const { beats } = measures[mi];
@@ -1081,12 +1085,18 @@ export function importMusicXml(xml) {
           if (slot === 0) {
             const own = (x) => x.staff === staff || x.staff === null;
             const clefs = m.clefs.filter(own);
-            const keys = m.keys.filter(own);
+            // The mode is stated where it changes.
+            const keys = m.keys.filter(own).map((k) => {
+              const keyMode = k.mode && k.mode !== mode ? k.mode : undefined;
+              mode = k.mode || mode;
+              return { ...k, keyMode };
+            });
             if (mi === 0) {
               opening = {
                 clef: (clefs.find((c) => c.beat < EPS) || {}).clef,
                 keySignature: (keys.find((k) => k.beat < EPS) || {}).key,
                 keyHidden: (keys.find((k) => k.beat < EPS) || {}).hidden,
+                keyMode: (keys.find((k) => k.beat < EPS) || {}).keyMode,
                 lines: ((m.staffLines || []).find((l) => l.staff === staff && l.beat < EPS) || {}).lines,
                 size: ((m.staffSizes || []).find((l) => l.staff === staff) || {}).size,
               };
@@ -1094,7 +1104,7 @@ export function importMusicXml(xml) {
             const later = (x) => mi > 0 || x.beat > EPS;
             stream = withMarkers(items, [
               ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
-              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.hidden ? { hidden: true } : {}) } })),
+              ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.keyMode ? { keyMode: k.keyMode } : {}), ...(k.hidden ? { hidden: true } : {}) } })),
               ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
               ...m.markers.filter((x) => x.staff === staff),
             ]);
@@ -1112,6 +1122,7 @@ export function importMusicXml(xml) {
           clef: opening.clef || 'treble',
           keySignature: opening.keySignature || 'C',
           ...(opening.keyHidden ? { keyHidden: true } : {}),
+          ...(opening.keyMode ? { keyMode: opening.keyMode } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.name ? { name: meta.name } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.abbreviation ? { abbreviation: meta.abbreviation } : {}),
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),

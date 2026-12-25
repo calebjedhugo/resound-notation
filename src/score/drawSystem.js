@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyWidth, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -17,7 +17,7 @@ import { EXTENDER } from './lyrics.js';
 import { clefParts, linesOf } from './model.js';
 import { beamLine, crossBeamRise, stemReach } from './beamLine.js';
 import { tremoloSign, flagDepth, tremoloBack, tremoloStem, tremoloAlone, pairClear, strokeCount, floatRise } from './tremolo.js';
-import { getKeySignature, SHARP_ORDER, FLAT_ORDER } from '../lib/keySignatures.js';
+import { keySigns } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
 /** Weights of lines in staff spaces, as Finale's scores have them; `song.lineWidths` may set its own. */
@@ -371,7 +371,7 @@ export class SystemDrawer {
     let x = this.x0 + gap;
     if (!sb0.clefless) this.drawClef(s, sb0.clef, x, 1);
     x = this.x0 + this.clefW / this.k;
-    this.drawKey(s, sb0.keyShown, null, sb0.clef, x + gap);
+    this.drawKey(s, keySigns(sb0.keyShown), sb0.clef, x + gap);
     if (this.keyW) x += this.keyW / this.k + gap;
     if (sb0.timeShown) this.drawTime(s, sb0.timeShown, x + gap);
     for (const b of this.bars) {
@@ -380,7 +380,7 @@ export class SystemDrawer {
         let hx = b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0);
         if (sb.clefBack) this.drawClef(s, sb.clefBack, hx, 1);
         if (b.size.clefW) hx += b.size.clefW / this.k + gap;
-        if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, hx);
+        if (sb.keyChange) this.drawKey(s, sb.keyChange.signs, sb.clef, hx);
         if (b.size.keyW) hx += b.size.keyW / this.k + gap;
         if (sb.timeShown) this.drawTime(s, sb.timeShown, hx);
       }
@@ -401,7 +401,7 @@ export class SystemDrawer {
       let cx = this.x1 + gap;
       const size = this.score.sizes[this.last + 1];
       const sb = staff.bars[this.last + 1];
-      if (sb.keyChange) this.drawKey(s, sb.keyChange.to, sb.keyChange.from, sb.clef, cx);
+      if (sb.keyChange) this.drawKey(s, sb.keyChange.signs, sb.clef, cx);
       if (size.keyW) cx += size.keyW / this.k + gap;
       if (sb.timeShown && this.linesAt(staff, this.end - 2 * EPS) > 0) this.drawTime(s, sb.timeShown, cx);
     }
@@ -437,27 +437,19 @@ export class SystemDrawer {
     }
   }
 
-  drawKey(s, key, from, clef, x) {
+  drawKey(s, signs, clef, x) {
     const { base } = clefParts(clef);
     if (base === 'percussion') return;
-    const k = getKeySignature(key);
-    const old = from ? getKeySignature(from) : null;
-    const type = k.count ? k.type : old && old.count ? 'natural' : null;
-    if (!type) return;
-    const source = k.count ? k : old;
-    const table = source.type === 'sharp' ? SHARP_POS : FLAT_POS;
-    const order = source.type === 'sharp' ? SHARP_ORDER : FLAT_ORDER;
-    const unit = type === 'flat' ? 17.5 : 20;
-    for (let i = 0; i < source.count; i += 1) {
-      let pos = table[order.indexOf(source.accidentals[i])] + KEY_SHIFT[base];
+    for (const { type, of, index, x: dx } of keyRow(signs).row) {
+      let pos = (of === 'sharp' ? SHARP_POS : FLAT_POS)[index] + KEY_SHIFT[base];
       // Tenor sharps climb from the lower F so the signature stays on the staff.
-      if (base === 'tenor' && source.type === 'sharp') pos = [-2, 2, -1, 3, 0, 4, 1][i];
+      if (base === 'tenor' && of === 'sharp') pos = [-2, 2, -1, 3, 0, 4, 1][index];
       if (pos > 5) pos -= 7;
       if (pos < -4) pos += 7;
       const y = yOf(pos);
-      s.out.push(this.glyph(type, x + i * unit, y, 1, ' class="key-accidental"'));
+      s.out.push(this.glyph(type, x + dx, y, 1, ' class="key-accidental"'));
       const b = box(type);
-      s.sky.add(x + i * unit, x + i * unit + b.x1, y + b.y0, y + b.y1);
+      s.sky.add(x + dx, x + dx + b.x1, y + b.y0, y + b.y1);
     }
   }
 

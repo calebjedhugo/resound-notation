@@ -60,6 +60,29 @@ export function getKeySignature(key) {
 }
 
 /**
+ * The signs a key signature prints, left to right: the naturals that cancel the
+ * old one, in the old one's places, then its own. `of` and `index` name the place:
+ * the first sharp or flat, the second, and so on.
+ * Naturals cancel the signs that disappear, or all of them if sharps give way to
+ * flats or none to anything, or if `whole`.
+ * @param {string} key
+ * @param {string|null} [from] - the key before it, if it is to be cancelled
+ * @param {{ whole?: boolean, onlyEmpty?: boolean }} [how] - `onlyEmpty`: naturals only
+ *   where the new key has no signs
+ * @returns {Array<{ type: 'natural'|'sharp'|'flat', of: 'sharp'|'flat', index: number }>}
+ */
+export function keySigns(key, from = null, { whole = false, onlyEmpty = false } = {}) {
+  const now = getKeySignature(key);
+  const old = getKeySignature(from || 'C');
+  const stay = old.type === now.type && !whole ? Math.min(old.count, now.count) : 0;
+  const row = (count, type, of) => Array.from({ length: count }, (_, index) => ({ type, of, index }));
+  return [
+    ...(onlyEmpty && now.count ? [] : row(old.count, 'natural', old.type).slice(stay)),
+    ...row(now.count, now.type, now.type),
+  ];
+}
+
+/**
  * Check if a key string is a valid key signature.
  * @param {string} key
  * @returns {boolean}

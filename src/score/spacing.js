@@ -10,7 +10,7 @@ import {
 } from './metrics.js';
 import { clefParts, stemDownFor } from './model.js';
 import { tremoloSign, PAIR_ROOM } from './tremolo.js';
-import { getKeySignature } from '../lib/keySignatures.js';
+import { keySigns } from '../lib/keySignatures.js';
 
 const EPS = 1e-4;
 const LATE = 3e-3; // tuplets leave tiny gaps between notes
@@ -549,13 +549,23 @@ export function restGlyph(value) {
   return `rest-${['quarter', ...FLAG_NAMES][Math.min(8, value.flags)]}`;
 }
 
-/** Room for a key signature on a staff of this size. */
-export function keyWidth(key, from, size = 1) {
-  const k = getKeySignature(key);
-  const n = k.count || (from ? getKeySignature(from).count : 0);
-  const unit = (k.count ? k.type : from ? 'natural' : 'none') === 'flat' ? 17.5 : 20;
-  return n ? n * unit * size + SIG_PAD : 0;
+/** From one sign of a key signature to the next. */
+const KEY_STEP = { sharp: 20, flat: 17.5, natural: 19 };
+
+/** The signs of a key signature with the place each takes from its left end, and their whole width. */
+export function keyRow(signs) {
+  let w = 0;
+  const row = signs.map((sign) => { const at = { ...sign, x: w }; w += KEY_STEP[sign.type]; return at; });
+  return { row, w };
 }
+
+const signsWidth = (signs, size) => (signs.length ? keyRow(signs).w * size + SIG_PAD : 0);
+
+/** Room for the key signature at a line start, on a staff of this size. */
+export const keyWidth = (key, size = 1) => signsWidth(keySigns(key), size);
+
+/** Room for the new key a bar opens with, the naturals before it included. */
+const keyChangeWidth = ({ keyChange, clef }, size) => (keyChange && !clef.startsWith('percussion') ? signsWidth(keyChange.signs, size) : 0);
 
 /** Room for signatures in a row: each stands clear of whatever is before it. */
 export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (timeW ? SIG_GAP + timeW + SIG_PAD : 0);
@@ -840,7 +850,7 @@ export function measureBar(model, bi) {
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
   const { rise, even } = evenRuns(ideal, min, runs);
   // Changes printed at the head of the bar.
-  const keyW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].keyChange ? keyWidth(s.bars[bi].keyChange.to, s.bars[bi].keyChange.from, s.size) : 0)));
+  const keyW = Math.max(0, ...model.staves.map((s) => keyChangeWidth(s.bars[bi], s.size)));
   const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
   // A clef that comes back with the lines stands after the barline, full size.
   const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.size : 0)));

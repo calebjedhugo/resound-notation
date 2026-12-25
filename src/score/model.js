@@ -8,7 +8,7 @@
  */
 import { fractionToBeats, dotFactor, dotCount } from '../lib/durationSymbols.js';
 import { isMarker } from '../lib/sliceVoiceByMeasure.js';
-import { getKeySignature } from '../lib/keySignatures.js';
+import { getKeySignature, keySigns } from '../lib/keySignatures.js';
 import { inferClef } from '../lib/clefInference.js';
 import { computeBeamGroups } from '../lib/beaming.js';
 
@@ -184,7 +184,7 @@ export function buildModel(input) {
     let staff = byKey.get(key);
     if (!staff) {
       staff = {
-        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', keyHidden: Boolean(v.keyHidden), lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, bars: [],
+        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', keyHidden: Boolean(v.keyHidden), keyMode: v.keyMode || 'major', lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, bars: [],
       };
       byKey.set(key, staff);
       staves.push(staff);
@@ -237,7 +237,7 @@ export function buildModel(input) {
           el, beat: Math.min(m.at - bars[bi].start, bars[bi].beats), at: m.at, bar: bi, staff, voice,
         };
         if (el.clef) clefs.push({ at: m.at, clef: el.clef });
-        else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature, shown: el.hidden ? 'C' : el.keySignature, hidden: Boolean(el.hidden) });
+        else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature, shown: el.hidden ? 'C' : el.keySignature, hidden: Boolean(el.hidden), mode: el.keyMode });
         else if (el.staffLines !== undefined) (staff.lineChanges = staff.lineChanges || []).push({ at: m.at, lines: el.staffLines });
         else if (el.ottava) {
           if (el.ottava === 'stop') { if (openOttava) { openOttava.end = m.at; openOttava = null; } }
@@ -260,6 +260,8 @@ export function buildModel(input) {
     // A hidden key rules the accidentals but prints nothing.
     const shownKeyAt = lookup(keys, 'shown', staff.keyHidden ? 'C' : staff.keySignature);
     const keyHiddenAt = lookup(keys, 'hidden', staff.keyHidden);
+    keys.forEach((k, i) => { k.mode = k.mode || (i ? keys[i - 1].mode : staff.keyMode); });
+    const modeAt = lookup(keys, 'mode', staff.keyMode);
     const linesAt = lookup(staff.lineChanges || [], 'lines', staff.lines);
     // A percussion clef reads like a treble clef, counted from the bottom line:
     // E4 is the bottom line of a staff of any size, so the only line of one.
@@ -274,6 +276,7 @@ export function buildModel(input) {
       return o ? OCTAVE_SUFFIX[o.type] || 0 : 0;
     };
     let prevKey = staff.keyHidden ? 'C' : staff.keySignature;
+    let mode = staff.keyMode; // of the signature printed last
     staff.bars.forEach((sb, i) => {
       // The meter this bar states for the staff; only a staff with lines can show it.
       sb.meter = (bars[i].staffTimes && bars[i].staffTimes[staff.key]) || bars[i];
@@ -281,7 +284,12 @@ export function buildModel(input) {
       sb.clef = staff.clefAt(bars[i].start);
       sb.key = staff.keyAt(bars[i].start);
       sb.keyShown = shownKeyAt(bars[i].start);
-      if (sb.keyShown !== prevKey && !keyHiddenAt(bars[i].start)) { sb.keyChange = { from: prevKey, to: sb.keyShown }; bars[i].hasKeyChange = true; }
+      if (sb.keyShown !== prevKey && !keyHiddenAt(bars[i].start)) {
+        const next = modeAt(bars[i].start);
+        sb.keyChange = { from: prevKey, to: sb.keyShown, signs: keySigns(sb.keyShown, prevKey, { whole: next !== mode, onlyEmpty: song.keyCancel === 'empty' }) };
+        bars[i].hasKeyChange = true;
+        mode = next;
+      }
       prevKey = sb.keyShown;
     });
   }
