@@ -154,8 +154,8 @@ describe('string letters', () => {
   });
 
   test('other words keep their place outside the dynamics', () => {
-    const { text, dynamics } = draw(song(voice([{ dynamic: 'p' }, { text: 'sub', placement: 'below' }, q('B4'), q('B4'), q('B4'), q('B4')])));
-    expect(text('sub')[0].y0).toBeGreaterThan(dynamics[0].y1);
+    const { text, dynamics } = draw(song(voice([{ dynamic: 'p' }, { text: 'sempre', placement: 'below' }, q('B4'), q('B4'), q('B4'), q('B4')])));
+    expect(text('sempre')[0].y0).toBeGreaterThan(dynamics[0].y1);
   });
 });
 

@@ -16,6 +16,7 @@ const slur = (type) => `<slur type="${type}" number="1" placement="below"/>`;
 const tremolo = '<ornaments><tremolo type="single">3</tremolo></ornaments>';
 const bar = (...events) => events.join('');
 const high = [note('A4'), note('A4'), note('A4'), note('A4')]; // stems up: nothing below the staff
+const quietBar = () => bar(...high);
 const song = (...bars) => importMusicXml(`<?xml version="1.0"?><score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list><part id="P1">${bars.map((b, i) => `<measure number="${i + 1}">${i ? '' : '<attributes><divisions>64</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>'}${b}</measure>`).join('')}</part></score-partwise>`).song;
 
 /** The marks and what they must clear, in the staff's coordinates (top line at 0), system by system. */
@@ -43,13 +44,15 @@ const draw = (music, width, options = {}) => {
   });
 };
 const touch = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+/** How far a mark lies below the notes over it. */
+const clearOf = (s, m) => m.y0 - Math.max(...s.ink.filter((o) => o.x0 < m.x1 && o.x1 > m.x0).map((o) => o.y1));
 const levels = (marks) => [...new Set(marks.map((m) => Math.round(m.mid)))];
 
 describe('dynamics and hairpins share one line', () => {
   // Low notes in the second bar, high ones elsewhere.
   const uneven = song(
     bar(dyn('p'), wedge('crescendo'), ...high, wedge('stop')),
-    bar(dyn('f'), note('E4', { stem: 'down' }), note('C4'), note('C4'), note('C4')),
+    bar(dyn('f'), note('C4'), note('C4'), note('C4'), note('C4')),
     bar(wedge('diminuendo'), ...high, wedge('stop')),
     bar(dyn('mp'), ...high),
   );
@@ -61,17 +64,23 @@ describe('dynamics and hairpins share one line', () => {
   });
 
   test('marks far apart share it too', () => {
-    const [s] = draw(song(bar(dyn('p'), ...high), bar(...high), bar(dyn('mf'), note('A3'), ...high.slice(1))), 1000);
+    const [s] = draw(song(bar(dyn('p'), ...high), bar(...high), bar(dyn('mf'), note('C4'), ...high.slice(1))), 1000);
     expect(s.dynamics).toHaveLength(2);
     expect(levels(s.marks)).toHaveLength(1);
   });
 
-  test('the line is one space clear of the lowest ink under it', () => {
+  test('a lone mark is one space clear of the ink over it', () => {
+    const [s] = draw(song(bar(dyn('f'), note('A3'), ...high.slice(1))), 1000);
+    expect(clearOf(s, s.dynamics[0])).toBeGreaterThanOrEqual(SP - 0.1);
+    expect(clearOf(s, s.dynamics[0])).toBeLessThan(1.3 * SP);
+  });
+
+  test('at the lowest spot half a space is enough, if that keeps the others nearer to the staff', () => {
     const [s] = draw(song(bar(dyn('p'), note('C4'), note('C4'), note('C4'), dyn('f'), note('A3'))), 1000);
-    const f = s.dynamics.find((d) => d.text === 'f');
-    const under = Math.max(...s.ink.filter((o) => o.x0 < f.x1 && o.x1 > f.x0).map((o) => o.y1));
-    expect(f.y0 - under).toBeGreaterThanOrEqual(SP - 0.1);
-    expect(f.y0 - under).toBeLessThan(1.3 * SP);
+    const [p, f] = s.dynamics;
+    expect(f.mid).toBeCloseTo(p.mid);
+    expect(clearOf(s, f)).toBeGreaterThanOrEqual(0.5 * SP - 0.1);
+    expect(clearOf(s, f)).toBeLessThan(0.8 * SP);
   });
 
   test('with nothing in the way it lies 2.5 spaces below the staff', () => {
@@ -174,4 +183,96 @@ describe('a dynamic steps aside for a low note that it only grazes', () => {
       expect(offset(s)).toBeCloseTo(offset(plain[i]), 0);
     });
   });
+});
+
+describe('gestures', () => {
+  const LINE = 80 + 2.5 * SP;
+  const quiet = bar(...high);
+  const loud = bar(dyn('mf'), ...high);
+  const deep = bar(dyn('f'), ...['F3', 'F3', 'F3', 'F3'].map((p) => note(p)));
+
+  test('one that needs much more room goes lower alone, however many there are', () => {
+    const [s] = draw(song(loud, quiet, deep, quiet, loud, quiet, deep, quiet, loud), 2600);
+    const at = (text) => levels(s.dynamics.filter((d) => d.text === text));
+    expect(at('mf')).toEqual([LINE]);
+    expect(at('f')).toHaveLength(1);
+    expect(at('f')[0]).toBeGreaterThan(LINE + 1.5 * SP);
+  });
+
+  test.each(WIDTHS)('no mark goes more than 1.5 spaces lower than its gesture has to at %i px', (width) => {
+    const systems = draw(song(loud, quiet, bar(dyn('p'), note('C4'), ...high.slice(1)), quiet, bar(dyn('mp'), note('A3'), ...high.slice(1)), quiet, deep, quiet, loud), width);
+    systems.forEach((s) => s.dynamics.forEach((d) => expect(d.mid).toBeLessThanOrEqual(Math.max(LINE, d.mid - clearOf(s, d) + SP) + 1.5 * SP + 10))); // the outline of the ink counts in half spaces
+  });
+
+  test.each(WIDTHS)('a hairpin and the dynamics at its ends are level at %i px', (width) => {
+    const systems = draw(song(bar(dyn('p'), wedge('crescendo'), ...high, wedge('stop')), deep, bar(wedge('diminuendo'), ...high, wedge('stop')), loud), width);
+    let joined = 0;
+    systems.forEach((s) => s.marks.slice(1).forEach((m, i) => {
+      if (m.x0 - s.marks[i].x1 >= 8 * SP) return;
+      joined += 1;
+      expect(m.mid).toBeCloseTo(s.marks[i].mid);
+    }));
+    expect(joined).toBeGreaterThan(0);
+  });
+
+  test('neighbours that need nearly the same are level, also where one of them could join marks farther off', () => {
+    const [s] = draw(song(loud, quiet, bar(dyn('p'), note('G3'), ...high.slice(1)), bar(...high.slice(1), dyn('mp'), note('B3'))), 1600);
+    const at = Object.fromEntries(s.dynamics.map((d) => [d.text, d.mid]));
+    expect(at.mf).toBeCloseTo(LINE);
+    expect(at.mp).toBeCloseTo(at.p);
+    expect(at.p).toBeGreaterThan(LINE + 1.5 * SP);
+  });
+
+  test('a hairpin does not reach in beside a low note', () => {
+    const [s] = draw(song(bar(note('F3'), wedge('crescendo').replace('</direction>', '<offset>40</offset></direction>'), note('A4'), note('A4'), wedge('stop'), note('F3'))), 700);
+    const [h] = s.hairpins;
+    const beside = s.ink.filter((o) => o.x0 < h.x1 + SP && o.x1 > h.x0 - SP);
+    expect(h.y0).toBeGreaterThan(Math.max(...beside.map((o) => o.y1)));
+  });
+});
+
+describe('"sub." before a dynamic', () => {
+  const word = (text, placement) => direction(`<words>${text}</words>`, placement);
+  const wordAt = (music, width) => {
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({}).toSvg(music, width);
+    return [...div.querySelectorAll('.text')].map((el) => { const [x, y] = el.getAttribute('transform').match(/-?[\d.]+/g).map(Number); return { x, y, text: el.textContent }; });
+  };
+
+  test.each(['below', 'above'])('stands on its baseline, right before it, %s the staff', (placement) => {
+    const music = song(quietBar(), bar(word('sub.', placement), dyn('mf', placement), ...high));
+    for (const width of WIDTHS) {
+      const marks = draw(music, width).flatMap((s) => s.dynamics);
+      const [sub] = wordAt(music, width);
+      expect(sub.y).toBeCloseTo(marks[0].mid + 8);
+      expect(sub.x).toBeLessThan(marks[0].x0 - SP);
+      expect(marks[0].x0 - sub.x).toBeLessThan(4 * SP);
+    }
+  });
+
+  test('neither crosses the barline', () => {
+    const music = song(quietBar(), bar(word('sub.'), dyn('ppp'), ...high));
+    const [s] = draw(music, 600);
+    const [sub] = wordAt(music, 600);
+    expect(sub.x).toBeGreaterThan(s.barlines[0]);
+  });
+
+  test('other words, and "sub." with no dynamic after it, stay outside', () => {
+    const y = (music) => wordAt(music, 1000)[0].y;
+    const plain = draw(song(bar(dyn('p'), ...high)), 1000)[0].dynamics[0];
+    expect(y(song(bar(word('sempre'), dyn('p'), ...high)))).toBeGreaterThan(plain.mid + 8 + SP);
+    expect(draw(song(bar(dyn('p'), ...high.slice(1), word('sub.'), note('A4'))), 1000)[0].dynamics[0].x0).toBeCloseTo(plain.x0);
+  });
+});
+
+test('a mark that others send lower keeps two spaces from high notes of the next staff', () => {
+  const voice = (id, notes) => ({ id, clef: 'treble', keySignature: 'C', notes: notes.flatMap(([pitch, dynamic]) => [...(dynamic ? [{ dynamic }] : []), { pitch, length: '1/4' }]) });
+  const div = document.createElement('div');
+  div.innerHTML = new ScoreRenderer({}).toSvg({ timeSignature: [4, 4], voices: [voice('up', [['G3', 'mf'], ['B4', 'p'], ['B4'], ['B4']]), voice('low', [['B4'], ['E6'], ['B4'], ['B4']])] }, 420);
+  const [up, low] = [...div.querySelectorAll('.staff')].map((el) => ({ el, y: Number(el.getAttribute('transform').match(/translate\(0 (-?[\d.]+)/)[1]) }));
+  const inks = ({ el, y }, q) => [...el.querySelectorAll(q)].map((u) => { const b = box(u.getAttribute('href').slice(4)); return { y0: y + num(u, 'y') + b.y0, y1: y + num(u, 'y') + b.y1 }; });
+  const [, p] = up.el.querySelectorAll('.dynamic');
+  const bottom = inks({ el: p, y: up.y }, 'use')[0].y1;
+  const top = Math.min(...inks(low, '.note-head').map((o) => o.y0));
+  expect(top - bottom).toBeGreaterThanOrEqual(2 * SP - 0.5);
 });

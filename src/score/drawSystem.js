@@ -48,12 +48,15 @@ const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two stave
 const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
 const GAP_ALIKE = 1.5 * SP; // gaps in one family that differ by less become equal
 const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
-// The line that dynamics and hairpins of one staff share.
+// Dynamics and hairpins of one staff.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
-const DYN_CLEAR = SP; // between the line and other ink
-const DYN_TIGHT = 0.5 * SP; // the least, before a mark leaves the line
-const DYN_DROP = 2.5 * SP; // a mark leaves the line only to go farther than this
-const DYN_ASIDE = SP; // a dynamic steps this far sideways at most, to stay out of such a drop
+const DYN_CLEAR = SP; // between them and other ink
+const DYN_TIGHT = 0.5 * SP; // the same at the lowest spot, where that keeps other marks higher
+const DYN_GESTURE = 8 * SP; // marks closer together than this belong to one gesture, which is level
+const DYN_SHARE = 1.5 * SP; // a gesture goes this much farther out than it has to, at most, to be level with others
+const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
+const DYN_ASIDE = SP; // and by so much at most
+const LEAD_GAP = 0.6 * SP; // from "sub." to its dynamic
 const DYN_JOIN = 3; // between two dynamics on one beat
 const HAIRPIN = 11; // half of a hairpin's full opening
 const F_LEAN = 8; // an f leans this far past its width
@@ -101,6 +104,7 @@ const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
+const SUDDEN = /^sub(\.|ito)?$/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 /** Words that say how to play, and for how long if a line follows. */
 export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
@@ -109,6 +113,29 @@ export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.te
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
+/**
+ * Joins neighbours in a list of marks into as few groups of one height as it can;
+ * of the ways to do that, the one that takes them the least way out. Each goes to
+ * where it wants to be or farther, `most` at most. Only the outermost of a group
+ * may come nearer to the ink, up to its `need`.
+ */
+const shareHeights = (list) => {
+  const best = [{ groups: [], sunk: 0 }]; // best[n]: for the first n of the list
+  list.forEach((_, n) => {
+    for (let from = n; from >= 0; from -= 1) {
+      const row = list.slice(from, n + 1).sort((p, q) => q.want - p.want);
+      const [{ want, need }, next] = row;
+      const height = next ? Math.max(need, next.want) : want;
+      const most = Math.min(...row.map((g) => g.most));
+      if (next && height > most) break;
+      const groups = [...best[from].groups, { want: height, need: next ? height : need, most, marks: row.flatMap((g) => g.marks) }];
+      const sunk = row.reduce((sum, g) => sum + Math.max(0, height - g.want), best[from].sunk);
+      const old = best[n + 1];
+      if (!old || groups.length < old.groups.length || (groups.length === old.groups.length && sunk < old.sunk)) best[n + 1] = { groups, sunk };
+    }
+  });
+  return best[list.length].groups;
+};
 const numberOf = ({ bar, bi }) => bar.number || String((bar.songBar ?? bi) + 1);
 const r1 = (v) => Math.round(v * 100) / 100;
 const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
@@ -1257,7 +1284,7 @@ export class SystemDrawer {
     const inks = beams.flatMap((c) => c.ink.map((k) => ({ ...k, c })));
     const lean = /f$/.test(it.el.dynamic) ? F_LEAN : 0;
     if (!inks.some(meets(it.x0, it.x1 + lean, 4))) return true;
-    const [top, bottom] = this.dynamicInk(it.size);
+    const [top, bottom] = this.levelInk(it);
     const waves = this.waves.filter((w) => w.up <= s.staff.index && s.staff.index < w.low).map((w) => ({ x0: w.x / s.k - 6, x1: w.x / s.k + 6 }));
     const walls = [...others, ...waves, ...[this.x0, ...this.bars.map((b) => b.x1)].map((x) => ({ x0: x - 2, x1: x + 2 }))];
     for (const by of [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50]) {
@@ -1282,11 +1309,11 @@ export class SystemDrawer {
           c.retry = true;
         }
         // Where the beam will be: a place farther down would push the staves apart for nothing.
-        it.mid = Math.max(Math.min(beamLow, over[0].c.apart + room), under) + CROSS_CLEAR - top - 8;
+        it.mid = Math.max(Math.min(beamLow, over[0].c.apart + room), under) + CROSS_CLEAR - top;
       } else {
         // Beside the beam: toward the middle of the space, up to 1.75 spaces lower than it has to be.
         const high = Math.max(80, under) + 7;
-        it.mid = high + Math.max(0, Math.min(1.75 * SP, (beams[0].apart + floor - high) / 2)) - top - 8;
+        it.mid = high + Math.max(0, Math.min(1.75 * SP, (beams[0].apart + floor - high) / 2)) - top;
       }
       return true;
     }
@@ -2845,7 +2872,21 @@ export class SystemDrawer {
   levelInk(it) {
     if (it.hairpin) return [-12, 12];
     if (it.rule) return [5 - RULE_RISE, 11 - RULE_RISE];
-    return it.word ? [15 - it.word.h, 15] : this.dynamicInk(it.size).map((v) => v + 8);
+    if (it.word) return [15 - it.word.h, 15];
+    const [top, bottom] = this.dynamicInk(it.size).map((v) => v + 8);
+    return it.lead ? [Math.min(top, 15 - it.lead.h), Math.max(bottom, 15)] : [top, bottom];
+  }
+
+  /** "sub." is one mark with the dynamic that it stands before, on the same baseline. */
+  leadDynamics(s, items) {
+    for (const m of this.markers(s, (el) => SUDDEN.test(wordsOf(el)))) {
+      const near = (it) => Math.abs(it.at - m.at);
+      const [it] = items.filter((o) => !o.lead && o.above === wordsAbove(m.el) && o.at > m.at - 0.25 && o.at < m.at + 1).sort((a, b) => near(a) - near(b));
+      if (!it) continue; // eslint-disable-line no-continue
+      it.lead = this.textItem(this.wordRuns(m.el));
+      it.x0 -= it.lead.w + LEAD_GAP;
+      s.attached.add(m);
+    }
   }
 
   /** "cresc." and its like, side by side with the dynamics, or outside them where they have no room. */
@@ -2891,36 +2932,40 @@ export class SystemDrawer {
   }
 
   /**
-   * One line for all marks on one side of the staff, clear of the lowest ink
-   * under any of them. A few marks that would drag it down by more than
-   * DYN_DROP go lower alone, with the marks next to them.
+   * The heights of the marks on one side of the staff. Those next to each other
+   * are one gesture and always level. Neighbouring gestures are level where that
+   * takes none of them more than DYN_SHARE farther out than it has to go; then so
+   * are those with others between them.
    */
   dynamicLine(s, items) {
     const { above } = items[0];
     const d = above ? -1 : 1;
-    const chains = [];
+    const gestures = [];
     for (const it of items) {
-      const last = chains[chains.length - 1];
-      if (last && it.x0 - last.x1 < 2 * SP) { last.items.push(it); last.x1 = Math.max(last.x1, it.x1); } else chains.push({ x1: it.x1, items: [it] });
+      const last = gestures[gestures.length - 1];
+      if (last && it.x0 - last.x1 < DYN_GESTURE) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else gestures.push({ x1: it.x1, marks: [it] });
     }
-    const deepest = (c, gap) => Math.max(...c.items.map((it) => d * this.dynamicLevel(s, it, gap)));
-    chains.forEach((c) => { c.want = deepest(c, DYN_CLEAR); c.need = deepest(c, DYN_TIGHT); });
-    chains.sort((p, q) => p.want - q.want);
+    // A hairpin must not reach in between two notes either, so the ink beside it counts.
+    const reach = (it) => (it.hairpin ? { ...it, x0: it.x0 - SP, x1: it.x1 + SP } : it);
     const rest = above ? -Infinity : 80 + DYN_LINE;
-    let level;
-    for (let n = 1; n <= chains.length; n += 1) {
-      level = Math.max(rest, chains[n - 1].want);
-      const out = chains.slice(n);
-      const few = out.length < 2 || out.reduce((sum, c) => sum + c.items.length, 0) * 3 <= items.length;
-      if (few && out.every((c) => c.need > level + DYN_DROP)) break; // eslint-disable-line no-loop-func
+    const deepest = (g, gap) => Math.max(rest, ...g.marks.map((it) => d * this.dynamicLevel(s, reach(it), gap)));
+    for (const g of gestures) {
+      g.want = deepest(g, DYN_CLEAR);
+      g.need = deepest(g, DYN_TIGHT);
+      g.most = g.want + DYN_SHARE;
     }
-    for (const c of chains) for (const it of c.items) it.mid = d * (c.need > level + DYN_DROP ? c.want : level);
+    for (const g of shareHeights(shareHeights(gestures).sort((p, q) => p.want - q.want))) {
+      for (const it of g.marks) {
+        it.mid = d * g.want;
+        it.off = d * (it.mid - this.dynamicLevel(s, it, 0)); // from its own staff's ink
+      }
+    }
   }
 
   /**
    * A dynamic that only grazes deep ink beside its note, above all the
    * accidental of a low note after it, steps aside by the little it takes to
-   * stand next to it, if that saves it and its line a drop of DYN_DROP.
+   * stand next to it, if that saves it and its gesture a drop of DYN_DROP.
    */
   stepAside(s, row) {
     const { above } = row[0];
@@ -2948,12 +2993,11 @@ export class SystemDrawer {
     steps.forEach(({ it, by }) => move(it, by));
     this.dynamicLine(s, row);
     if (steps.some(({ it, mid }) => d * (mid - it.mid) > DYN_DROP)) return;
-    // Something else keeps the line down: everything stays under its note.
+    // Something else keeps the gesture down: everything stays under its note.
     steps.forEach(({ it, by }) => move(it, -by));
     this.dynamicLine(s, row);
   }
 
-  /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
     let items = [];
     const add = (at, cx, el, above) => {
@@ -2965,6 +3009,7 @@ export class SystemDrawer {
     items.push(...(s.guests || []));
     // The same mark twice at one spot is printed once.
     items = items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
+    this.leadDynamics(s, items);
     // Beside, never on, a rolled chord's wave that runs through this gap.
     const { index } = s.staff;
     const waves = (above) => this.waves.filter((w) => (above ? w.up < index && index <= w.low : w.up <= index && index < w.low)).map((w) => w.x / s.k);
@@ -3020,7 +3065,7 @@ export class SystemDrawer {
       return row;
     });
     for (const { line: row } of rows) if (row.length) { this.dynamicLine(s, row); this.stepAside(s, row); }
-    s.dynamicBase = Math.max(0, ...rows[1].line.map((it) => it.mid + 8));
+    s.levelMarks = rows[1].line;
     items.filter((it) => it.mid !== undefined).forEach((it) => this.drawDynamic(s, it));
     for (const it of rows.flatMap((r) => r.over)) {
       if (it.done) continue; // eslint-disable-line no-continue
@@ -3034,26 +3079,29 @@ export class SystemDrawer {
 
   drawDynamic(s, it) {
     const { mid } = it;
+    const ink = { ...LABEL, off: it.off };
     if (it.hairpin) {
       const [a, z] = hairpinEnds(it);
       s.out.push(`<path class="hairpin" d="M${r1(it.x0)} ${r1(mid - a)}L${r1(it.x1)} ${r1(mid - z)}M${r1(it.x0)} ${r1(mid + a)}L${r1(it.x1)} ${r1(mid + z)}" fill="none" stroke="currentColor" stroke-width="${this.pen.wedge}"/>`);
-      s.sky.add(it.x0, it.x1, mid - 12, mid + 12, LABEL);
+      s.sky.add(it.x0, it.x1, mid - 12, mid + 12, ink);
       return;
     }
     const y = mid + 8;
     if (it.rule) { this.drawRule(s, { ...this.ruleSpan(it.rule), x: it.x0, x1: it.x1 }, y); return; }
-    if (it.word) {
-      s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${it.word.svg}</g>`);
-      s.sky.add(it.x0, it.x1, y + 7 - it.word.h, y + 7, LABEL);
-      return;
+    const word = it.word || it.lead;
+    if (word) {
+      s.out.push(`<g class="text" transform="translate(${r1(it.x0)} ${r1(y)})">${word.svg}</g>`);
+      s.sky.add(it.x0, it.x0 + word.w, y + 7 - word.h, y + 7, ink);
+      if (it.word) return;
     }
-    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
+    const x0 = it.x0 + (it.lead ? it.lead.w + LEAD_GAP : 0);
+    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
-      let x = it.x0 - box(`dyn-${it.size.letters[0]}`).x0;
+      let x = x0 - box(`dyn-${it.size.letters[0]}`).x0;
       s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
     }
     const [top, bottom] = this.dynamicInk(it.size);
-    s.sky.add(it.x0, it.x1, y + top, y + bottom, LABEL);
+    s.sky.add(x0, it.x1, y + top, y + bottom, ink);
   }
 
   runsOf(el) {
@@ -3342,7 +3390,9 @@ export class SystemDrawer {
       ...rules.flatMap((r) => [{ x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
     ];
     if (!items.length && !words.length) return;
-    const y = Math.max(s.dynamicBase || 0, 88 + DYN_LINE, ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
+    // Level with the dynamics beside its marks, or lower.
+    const beside = s.levelMarks.filter((it) => items.some((t) => t.x0 < it.x1 + DYN_GESTURE && t.x1 > it.x0 - DYN_GESTURE));
+    const y = Math.max(88 + DYN_LINE, ...beside.map((it) => it.mid + 8), ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
     for (const g of signs) {
       s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
       s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y, LABEL);
@@ -3547,9 +3597,11 @@ export class SystemDrawer {
     }
     for (const c of crossed) need = Math.max(need, c.apart);
     if (crossed.length) return need;
-    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k }));
+    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k }));
     const over = labels(up).filter((b) => b.y1 > 80 * up.k);
     const under = labels(s).filter((b) => b.y0 < 0);
+    // A mark that stands far from its own ink must not come nearer to that of the next staff.
+    for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     for (const a of over) for (const b of under) if (a.x0 - b.x1 < MARK_CLEAR && b.x0 - a.x1 < MARK_CLEAR) need = Math.max(need, a.y1 - b.y0 + MARK_CLEAR);
     return need;
   }
