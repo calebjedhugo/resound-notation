@@ -66,11 +66,14 @@ const MARKS = {
   staccato: 'staccato', accent: 'accent', tenuto: 'tenuto', marcato: 'marcato', portato: ['tenuto', 'staccato'], staccatissimo: 'staccatissimo',
 };
 const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
+/** Marcato and dot as two signs, not the one with the dot inside: they go to the notehead's side, the dot next to the head. */
+const dotApart = (e) => Boolean(e.el.dotApart) && ['marcato', 'staccato'].every((a) => e.articulations.includes(a));
 const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
 const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
 const MARK_GAP = 0.4 * SP; // from a note or the staff to a stack with an accent
+const BETWEEN = 0.15 * SP; // between the marks of such a stack
 /** What such a stack needs outside the staff, with the air on both sides of it. */
-const stackRoom = (list) => MARK_GAP + list.reduce((h, a) => h + box(`${a}Above`).y1 - box(`${a}Above`).y0 + 0.15 * SP, 0) + 0.15 * SP;
+const stackRoom = (list) => MARK_GAP + list.reduce((h, a) => h + box(`${a}Above`).y1 - box(`${a}Above`).y0 + BETWEEN, 0) + BETWEEN;
 /** The same to a dot or tenuto alone outside the staff: at the head, at a head that touches the staff's edge, and at a stem or beam. */
 const LONE_GAP = {
   staccato: { head: 0.6 * SP, edge: 0.6 * SP, stem: 0.75 * SP, beam: 0.6 * SP },
@@ -505,6 +508,12 @@ export class SystemDrawer {
   }
 
   linesAt(staff, at) { return linesOf(staff, at); }
+
+  /** The outer lines of the staff at x, as far as it shows any: one line is both. */
+  staffEdges(s, x) {
+    const run = s.runs.find((q) => x < q.x1) || s.runs[s.runs.length - 1];
+    return run.lines === 1 ? [40, 40] : [0, 80];
+  }
 
   /** Whether the staff goes on after a bar with the lines of the next one: at the end of a line only where these had stopped and a new key needs them. */
   goesOn(staff, b) {
@@ -1533,11 +1542,11 @@ export class SystemDrawer {
         if (e.rest) continue; // eslint-disable-line no-continue
         // A beam between two staves leaves only the notehead side free.
         const cross = Boolean(e.beam && e.beam.cross);
-        const marcato = e.articulations.includes('marcato');
+        const marcato = e.articulations.includes('marcato') && !dotApart(e);
         e.marksUp = Boolean(e.stemDown) || (marcato && !cross);
         e.marksBetween = false;
         if (cross || !e.forced || (e.alone && e.rank < 2) || !stackOf(e).length) continue; // eslint-disable-line no-continue
-        const place = this.markPlace(e, all);
+        const place = this.markPlace(e, all, this.staffEdges(s, e.x));
         const follows = Boolean(e.value.stem) && !marcato;
         shared.push({ e, follows });
         if (!e.value.stem && !e.alone) e.marksUp = e.forced === 'up';
@@ -1564,7 +1573,7 @@ export class SystemDrawer {
    * room before a rest. `off`: the note stands a ledger line or more beyond the other
    * edge of the staff, or a slur that starts under it is in the way of an accent.
    */
-  markPlace(e, all) {
+  markPlace(e, all, [top, bottom]) {
     const others = all.filter((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < LATE && !o.fullMeasure);
     const edge = (up) => (up ? e.notes[e.notes.length - 1] : e.notes[0]);
     // `gap`: from the head's middle to theirs or to the edge of a rest. `air`: how far out a stack may reach.
@@ -1585,12 +1594,12 @@ export class SystemDrawer {
     const y = yOf(edge(e.marksUp).pos);
     const strong = isStrong(stackOf(e));
     const free = there.gap >= here.gap;
-    const fits = here.air - Math.max(SP / 2, e.marksUp ? y : 80 - y) >= stackRoom(stackOf(e));
+    const fits = here.air - Math.max(SP / 2, e.marksUp ? y - top : bottom - y) >= stackRoom(stackOf(e));
     return {
       near: free && (here.gap <= MARK_ROOM || here.marked),
       blocked: free && strong && !fits,
       between: strong && fits && here.air < Infinity,
-      off: e.marksUp ? y >= 80 + SP : (y <= -SP || (strong && this.slursAt(e, false).some((q) => q.from.e === e))),
+      off: e.marksUp ? y >= bottom + SP : (y <= top - SP || (strong && this.slursAt(e, false).some((q) => q.from.e === e))),
     };
   }
 
@@ -1600,6 +1609,7 @@ export class SystemDrawer {
    * accent or a harmonic's diamond stands wholly outside it. The diamond goes
    * over dots and lines, under an accent, and a slur meets it at its side.
    * It steps over a tie only as far as that would cross it.
+   * A dot that is no part of its marcato (dotApart) sits as if it were alone.
    * A slur that ends on the note stays there, under a stack with an accent. With
    * two spaces free in the staff the stack is drawn after it (`afterSlurs`); with
    * less it keeps its place, and drawSlurs moves the slur's end clear of `e.stack`.
@@ -1616,18 +1626,20 @@ export class SystemDrawer {
       const marcato = list.includes('marcato');
       const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : e.marksUp;
       const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
-      const dotted = marcato && !harmonic && list.includes('staccato');
+      const dotted = marcato && !harmonic && list.includes('staccato') && !dotApart(e);
+      const dotAtHead = dotApart(e) && !harmonic && !stemSide;
       const strong = list.some((a) => a === 'harmonic' || a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
+      // A chord on two staves carries its marks on the staff at that end.
+      const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
+      const mx = harmonic ? harmonic.cx : e.x + e.axis;
+      const [top, bottom] = this.staffEdges(t, mx);
       // The small slur of a grace note, alone there, has the stack drawn after it too.
-      const room = stemSide || (above ? e.top >= 2 * SP : e.bottom <= 2 * SP);
+      const room = stemSide || (!dotAtHead && (above ? e.top - top : bottom - e.bottom) >= 2 * SP);
       if (strong || dotted) e.accented = above ? 'above' : 'below';
       const slurs = (strong || (dotted && !stemSide)) && !harmonic ? this.slursAt(e, above) : [];
       if (afterSlurs !== (strong && slurs.length > 0 && (room || slurs.every((q) => this.graceSlur(q))))) continue; // eslint-disable-line no-continue
-      // A chord on two staves carries its marks on the staff at that end.
-      const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const near = e.heads.filter((h) => h.note.staff === t.staff).map((h) => h.y);
       const split = near.length && near.length < e.heads.length;
-      const mx = harmonic ? harmonic.cx : e.x + e.axis;
       const dir = above ? -1 : 1;
       let y = above ? e.top : e.bottom;
       if (split) y = above ? Math.min(...near) - 10 : Math.max(...near) + 10;
@@ -1635,15 +1647,16 @@ export class SystemDrawer {
       if (stemSide) y = above ? Math.min(tip, y) : Math.max(tip, y);
       // The middle of the head lies beside the stem: over a rising beam that may be nearer.
       if (stemSide && !split && e.beam && e.beam.edge) y = dir * Math.max(dir * y, dir * e.beam.edge(mx));
-      if (strong) {
+      const stepOut = () => {
         // Clear of the staff and of what stands right over the note, not of what is beside it, even if a sign's tip just touches that.
         const half = Math.max(...list.map((a) => { const b = box(a === 'harmonic' ? HARMONIC : `${a}Above`); return (b.x1 - b.x0) / 2; })) * e.scale - 1;
-        const [from, ink] = [above ? Math.min(y, 0) : Math.max(y, 80), [mx - half, mx + half, above, e]];
+        const [from, ink] = [above ? Math.min(y, top) : Math.max(y, bottom), [mx - half, mx + half, above, e]];
         if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
         else y = above ? Math.min(from, t.sky.reach(...ink)) : Math.max(from, t.sky.reach(...ink));
-      }
+      };
+      if (strong && !dotAtHead) stepOut();
       const tied = above ? e.tieAbove : e.tieBelow;
-      let gap = strong || dotted ? MARK_GAP : SP / 4;
+      let gap = (strong && !dotAtHead) || dotted ? MARK_GAP : SP / 4;
       const marks = list.map((a, i) => {
         if (a === 'harmonic') {
           const b = box(HARMONIC);
@@ -1658,31 +1671,36 @@ export class SystemDrawer {
         const b = box(glyph);
         const h = (b.y1 - b.y0) * e.scale;
         const nested = dotted && a === 'staccato';
+        if (dotAtHead && i === 1) {
+          y -= dir * (MARK_GAP - BETWEEN);
+          stepOut();
+          gap = MARK_GAP;
+        }
         let at = y + dir * gap;
         let cx = mx;
         if (nested) { at -= dir * (h / 2); cx += dir * NEST * e.scale; } // the dot sits in the marcato's open end
         else if (dotted && a === 'marcato') at = y - (dir * e.scale * (box('staccatoAbove').y1 - box('staccatoAbove').y0)) / 2;
         // Small marks between the note and the far side of the staff sit in a space, never on
         // a line of the staff or a ledger line: from C4 up in the space over the lowest line.
-        else if (!strong) {
-          const inside = at > -4 && at < 84;
-          if (inside || (above ? at >= 84 : at <= -4)) {
+        else if (!strong || (dotAtHead && !i)) {
+          const inside = at > top - 4 && at < bottom + 4;
+          if (inside || (above ? at >= bottom + 4 : at <= top - 4)) {
             let c = at + dir * (h / 2);
             c = dir < 0 ? Math.floor((c - 10) / SP) * SP + 10 : Math.ceil((c - 10) / SP) * SP + 10;
             at = dir * Math.max(dir * (c - dir * (h / 2)), tied && !inside ? dir * at + 6 : -Infinity); // over the end of a tie
           } else if (!i) {
             const gaps = LONE_GAP[a];
-            const atEdge = Math.abs(y - (above ? 0 : 80)) < 1;
+            const atEdge = Math.abs(y - (above ? top : bottom)) < 1;
             at = y + dir * (stemSide ? (e.beam ? gaps.beam : gaps.stem) : tied && a === 'tenuto' ? gaps.head + LONE_TIED : atEdge ? gaps.edge : gaps.head);
           }
         }
         y = at + dir * h;
-        if (strong) gap = 0.15 * SP;
+        if (strong) gap = BETWEEN;
         const half = ((b.x1 - b.x0) / 2) * e.scale;
         // Marks are as small as their note.
         return { name: a, glyph, size: e.scale * (nested ? NESTED : 1), x: cx - (b.x0 + b.x1) / 2, y: (at + y - b.y0 - b.y1) / 2, ink: [mx - half, mx + half, Math.min(at, y), Math.max(at, y)] };
       });
-      const ties = strong || !(y > -4 && y < 84) ? t.ties.filter((k) => k[0][0] < mx + SP && k[k.length - 1][0] > mx - SP) : [];
+      const ties = strong || !(y > top - 4 && y < bottom + 4) ? t.ties.filter((k) => k[0][0] < mx + SP && k[k.length - 1][0] > mx - SP) : [];
       const out = dir * this.wayOut(ties, { above, marks });
       for (const m of marks) {
         m.y += out;
@@ -1721,7 +1739,8 @@ export class SystemDrawer {
       const cx = g.absX + (HEAD_W * GRACE) / 2;
       const outside = strong || (g.value.stem && above !== g.stemDown);
       let y = above ? g.top : g.bottom;
-      if (outside) y = above ? s.sky.topIn(cx - 9, cx + 9) : s.sky.bottomIn(cx - 9, cx + 9);
+      const [top, bottom] = this.staffEdges(s, cx);
+      if (outside) y = above ? Math.min(y, top, s.sky.reach(cx - 9, cx + 9, true, e)) : Math.max(y, bottom, s.sky.reach(cx - 9, cx + 9, false, e));
       let gap = outside ? 0.4 * SP : 3;
       for (const a of marks) {
         const name = `${a}${above ? 'Above' : 'Below'}`;
@@ -1731,7 +1750,7 @@ export class SystemDrawer {
         let at = y + dir * gap;
         // Beside the head: the middle of the nearest free space, never on a staff or ledger line.
         const mid = y + dir * (h / 2 + 1.5);
-        if (!outside && (above ? mid > 0 : mid < 80)) at = (above ? Math.floor : Math.ceil)((mid - 10) / SP) * SP + 10 - dir * (h / 2);
+        if (!outside && (above ? mid > top : mid < bottom)) at = (above ? Math.floor : Math.ceil)((mid - 10) / SP) * SP + 10 - dir * (h / 2);
         s.late.push(this.glyph(name, cx - w / 2 - m.x0 * GRACE, at - (above ? m.y1 : m.y0) * GRACE, GRACE, ' class="articulation"'));
         y = at + dir * h;
         s.sky.add(cx - w / 2, cx + w / 2, Math.min(at, y), Math.max(at, y));

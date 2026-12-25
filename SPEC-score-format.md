@@ -36,6 +36,7 @@ Voice: `keyMode` (`'minor'` where the opening key is one; without it, `'major'`)
 | `tie`, `letRing`, `gliss { id, type, line }` | per notehead |
 | `accidental` | `'show' \| 'courtesy' \| 'parenthesized'` |
 | `articulation` | also `breath`, `caesura`, `portato`, `upBow`, `downBow`, `snapPizzicato`, `harmonic`, `open`, `stopped` |
+| `dotApart` | `true`: marcato and staccato are two signs at the notehead, not one with the dot inside |
 | `tremolo` | stroke count, `'buzz'` (a z on the stem), or `{ strokes, type }` between two notes |
 | `ornament`, `ornamentAccidental`, `trillLine`, `arpeggio` | |
 | `grace`, `graceAfter` | arrays of `{ pitch, length, type, chord?, slurs? }` |

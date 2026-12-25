@@ -119,6 +119,12 @@ function flag(obj, key, value) {
   else obj[key] = [obj[key], value];
 }
 
+/** A marcato and a dot: Finale places its one sign for both, but gives a dot of its own no placement. */
+function twoSigns(marks) {
+  const [marcato, dot] = ['strong-accent', 'staccato'].map((name) => marks.find((a) => a.name === name));
+  return Boolean(marcato && dot && marcato.attrs.placement && !dot.attrs.placement);
+}
+
 /** Notations that belong to one note or to the whole chord. */
 function readNotations(noteEl, target, ctx, report, where) {
   const events = [];
@@ -158,6 +164,7 @@ function readNotations(noteEl, target, ctx, report, where) {
             if (ARTICULATIONS[a.name]) flag(target.entry, 'articulation', ARTICULATIONS[a.name]);
             else report.add(`articulation ${a.name}`, where);
           }
+          if (twoSigns(n.children)) target.entry.dotApart = true;
           break;
         case 'technical':
           for (const a of n.children) {
