@@ -3270,11 +3270,9 @@ export class SystemDrawer {
     const lines = [];
     const start = (row) => Math.min(...row.map((t) => t.x));
     for (const row of [...rows].sort((p, q) => start(p) - start(q) || this.layer(p) - this.layer(q))) {
-      const host = lines.find((q) => {
-        const tempo = ofTempo(q) && ofTempo(row);
-        const close = near(q, row);
-        return tempo && close ? this.follows(row, q, oneBar(q, row) ? TEXT_APART : BARS_APART) : (tempo || close) && level(q, row);
-      });
+      const tempo = ofTempo(row) ? lines.filter(ofTempo) : [];
+      const host = tempo.find((q) => near(q, row) && this.follows(row, q, oneBar(q, row) ? TEXT_APART : BARS_APART))
+        || lines.find((q) => tempo.includes(q) !== near(q, row) && level(q, row));
       if (host) host.push(...row); else lines.push(row);
     }
     return lines;
