@@ -125,4 +125,14 @@ describe('a dynamic inside a hairpin', () => {
     expect(sfz.y0).toBeGreaterThan(80); // below the staff
     expect(sfz.y1).toBeLessThan(pins[0].mid - 0.75 * SP); // the hairpin is outside it
   });
+
+  test.each([375, 1000])('there it stands before a very low note, so that the hairpin stays near the staff, at %i px', (width) => {
+    const low = n('1/8', { pitch: 'G3', articulation: ['staccato', 'accent'] });
+    const [{ pins, dynamics }] = draw([n('1/8'), { dynamic: 'p' }, start('crescendo', { offset: 0.42 }), n(), { dynamic: 'sfz' }, low, n(), n('1/8'), n('1/8'), stop(), n('1/1')], width);
+    expect(pins).toHaveLength(1);
+    const [p, sfz] = dynamics.sort((a, b) => a.x0 - b.x0);
+    expect(sfz.x0).toBeGreaterThan(p.x1);
+    expect(sfz.y1).toBeLessThan(pins[0].mid);
+    expect(pins[0].mid).toBeLessThan(80 + 7.5 * SP);
+  });
 });

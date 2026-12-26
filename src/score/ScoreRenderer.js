@@ -465,7 +465,7 @@ export class ScoreRenderer {
 
   /**
    * Short words that stand on the line of the dynamics (`staff.words`, with the
-   * beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
+   * side and beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
    * any other is a remark beside it where there is room ("p A little slower").
    * One at a hairpin goes into its opening (`hairpin.word`): "molto", "much vib.".
    * Tempo words, "sempre" and any other "molto" are none of these. Runs before the bars are
@@ -489,11 +489,13 @@ export class ScoreRenderer {
         const count = words.split(' ').length;
         if (!leads && (size.bold || count > 3 || [CHANGE, PEDALLING, LASTING].some((kind) => kind.test(words)))) continue; // eslint-disable-line no-continue
         const near = (d) => Math.abs(d.at - m.at);
-        const [d] = dynamicsBeside({ staff, above }).filter((q) => (leads ? q.at > m.at - 0.25 && q.at < m.at + 1 : q.at > m.at - 1 - EPS && q.at < m.at + EPS)).sort((a, b) => near(a) - near(b));
+        const [own] = dynamicsBeside({ staff, above }).filter((q) => (leads ? q.at > m.at - 0.25 && q.at < m.at + 1 : q.at > m.at - 1 - EPS && q.at < m.at + EPS)).sort((a, b) => near(a) - near(b));
+        // A leading word says nothing alone: with no dynamic on its side it goes to the one across the staff.
+        const d = own || (leads && dynamicsBeside({ staff, above: !above }).find((q) => near(q) < EPS));
         const hairpin = !(leads && d) && count < 3 && !SUDDEN.test(words) && !PLAYING.test(words)
           && hairpins.find((h) => h.above === above && !h.word && m.at > h.from - (degree ? 1 : 0.3) && m.at < h.to - EPS);
         if (hairpin) Object.assign(hairpin, { word: m, least: hairpinFor(size) });
-        else if (d && !degree) staff.words.push({ m, leads, above, at: d.at, w: size.w });
+        else if (d && !degree) staff.words.push({ m, leads, above: own ? above : !above, at: d.at, w: size.w });
       }
     }
   }

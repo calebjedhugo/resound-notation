@@ -44,8 +44,9 @@ const draw = (song, width) => {
     return { middle: (Math.min(...ys) + Math.max(...ys)) / 2, x0: v[0], x1: v[2], y0: Math.min(...ys), y1: Math.max(...ys) };
   });
   const ottava = div.querySelector('.ottava path');
+  const words = [...div.querySelectorAll('.staff .text')].map((el) => { const [x, y] = el.getAttribute('transform').match(/-?[\d.]+/g).map(Number); return { x, y: y + down(el) }; });
   return {
-    tops, beams, stems, dynamics, hairpins, heads: [...div.querySelectorAll('.note-head')].map(glyph), barlines: upright.filter((q) => q.y0 <= tops[0] + 1 && q.y1 >= tops[1] + 79), octaveLine: ottava && numbers(ottava)[1] + down(ottava),
+    tops, beams, stems, dynamics, hairpins, words, heads: [...div.querySelectorAll('.note-head')].map(glyph), barlines: upright.filter((q) => q.y0 <= tops[0] + 1 && q.y1 >= tops[1] + 79), octaveLine: ottava && numbers(ottava)[1] + down(ottava),
   };
 };
 const touch = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
@@ -143,6 +144,49 @@ describe('dynamics and hairpins at a beam between two staves', () => {
     const d = draw(piano(plain, [dyn('ff', 2, 'above'), ...falling, ...falling]), width);
     const mark = d.dynamics[0];
     expect(mark.y1).toBeLessThan(d.tops[0]);
+    expectClear(d);
+  });
+});
+
+describe('marks of both hands', () => {
+  test.each(WIDTHS)('a dynamic of the left hand soon after one of the right stays nearer to its own notes at %i px', (width) => {
+    const d = draw(piano([dyn('fff', 1, 'below'), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), back, note('G3', 2), dyn('mf', 2, 'above'), note('G3', 2), quarter('G3', 2), quarter('G3', 2), quarter('G3', 2)]), width);
+    const [fff, mf] = d.dynamics;
+    expectBetween(d, fff);
+    expectBetween(d, mf);
+    expect(mf.middle).toBeGreaterThan(fff.middle + 20);
+  });
+
+  test.each(WIDTHS)('but not where a hairpin leads from one to the other at %i px', (width) => {
+    const d = draw(piano([dyn('f', 1, 'below'), wedge('diminuendo', 1, 'below'), note('G4', 1), wedge('stop', 1, 'below'), note('G4', 1), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), back, note('G3', 2), dyn('p', 2, 'above'), note('G3', 2), quarter('G3', 2), quarter('G3', 2), quarter('G3', 2)]), width);
+    expectLevel(...d.dynamics, ...d.hairpins);
+  });
+
+  test.each(WIDTHS)('"sub." below the staff and its f above it are one mark, before the stem of a beam between the staves, at %i px', (width) => {
+    const sub = direction('<words font-style="italic">sub.</words>', 2, 'below');
+    const d = draw(piano(plain, [dyn('f', 2, 'above'), sub, ...falling, ...falling]), width);
+    const f = d.dynamics[0];
+    expectBetween(d, f);
+    expect(d.words[0].y).toBeCloseTo(f.middle + 8, 0);
+    expect(d.words[0].x).toBeLessThan(f.x0);
+    expect(d.words[0].x).toBeGreaterThan(d.barlines[0].x1);
+    expectClear(d);
+  });
+
+  test.each(WIDTHS)('marks over the upper staff just before keep a dynamic at such a beam with them at %i px', (width) => {
+    const short = (p, staff, beam) => note(p, staff, { voice: 1, beam });
+    const rising = [short('C3', 2, 'begin'), dyn('sfz', 2, 'above'), short('E4', 1, 'end')];
+    const d = draw(piano([...rising, ...rising, ...rising, ...rising], ['<attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>', dyn('ff', 2, 'above'), short('E4', 1, 'begin'), short('C3', 2, 'end'), ...falling]), width);
+    d.dynamics.forEach((m) => expect(m.y1).toBeLessThan(d.tops[0]));
+  });
+
+  test.each(WIDTHS)('a dynamic steps to the right of a stem to stay with its hairpin at %i px', (width) => {
+    const s = (p, staff, beam) => note(p, staff, { voice: 1, beam, type: '16th', duration: 1 });
+    const own = ['begin', 'continue', 'continue', 'end'].map((b) => s('D4', 1, b));
+    const d = draw(piano([dyn('ff', 2, 'below'), s('A3', 2, 'begin'), dyn('ppp', 1, 'below'), s('D4', 1, 'continue'), s('D4', 1, 'continue'), s('D4', 1, 'end'), wedge('crescendo', 1, 'below'), ...own, ...own, ...own, wedge('stop', 1, 'below')]), width);
+    const ppp = d.dynamics.find((m) => m.text === 'ppp');
+    expectBetween(d, ppp);
+    expectBetween(d, d.hairpins[0]);
     expectClear(d);
   });
 });
