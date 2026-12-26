@@ -31,6 +31,7 @@ Voice: `keyMode` (`'minor'` where the opening key is one; without it, `'major'`)
 | `length` | any fraction, `'4/1'` to `'1/2048'` |
 | `beats` | sounding length in quarters, when it differs from what is written |
 | `fullMeasure`, `hidden`, `cue` | whole-bar rest, invisible, small note or rest. Dynamics, words, marks and graces of `cue` notes are printed as small as they are; tempo marks, headings and hairpins are not |
+| `restAt` | height of a rest as a pitch in the clef, `'E5'`; a whole rest hangs from that line. Without it a rest stands in the middle, or, where two voices share the staff, 3 spaces above it (first voice) and below it (second) |
 | `staffShift` | staves down (+) or up (-) from the voice's own; every chord member carries its own |
 | `beam` | `'start' \| 'continue' \| 'end'`; `beamBreak: n` keeps n - 1 beams; `beamHook: 'forward' \| 'backward'` is the side of a lone short note's hook. Grace notes take them too |
 | `slurs` | `{ id, type: 'start' \| 'stop', dashed? }` or an array |
