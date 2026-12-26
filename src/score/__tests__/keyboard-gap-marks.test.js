@@ -149,15 +149,7 @@ describe('dynamics and hairpins at a beam between two staves', () => {
 });
 
 describe('marks of both hands', () => {
-  test.each(WIDTHS)('a dynamic of the left hand soon after one of the right stays nearer to its own notes at %i px', (width) => {
-    const d = draw(piano([dyn('fff', 1, 'below'), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), back, note('G3', 2), dyn('mf', 2, 'above'), note('G3', 2), quarter('G3', 2), quarter('G3', 2), quarter('G3', 2)]), width);
-    const [fff, mf] = d.dynamics;
-    expectBetween(d, fff);
-    expectBetween(d, mf);
-    expect(mf.middle).toBeGreaterThan(fff.middle + 20);
-  });
-
-  test.each(WIDTHS)('but not where a hairpin leads from one to the other at %i px', (width) => {
+  test.each(WIDTHS)('dynamics of the two hands with a hairpin from one to the other are level at %i px', (width) => {
     const d = draw(piano([dyn('f', 1, 'below'), wedge('diminuendo', 1, 'below'), note('G4', 1), wedge('stop', 1, 'below'), note('G4', 1), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), back, note('G3', 2), dyn('p', 2, 'above'), note('G3', 2), quarter('G3', 2), quarter('G3', 2), quarter('G3', 2)]), width);
     expectLevel(...d.dynamics, ...d.hairpins);
   });
@@ -180,13 +172,13 @@ describe('marks of both hands', () => {
     d.dynamics.forEach((m) => expect(m.y1).toBeLessThan(d.tops[0]));
   });
 
-  test.each(WIDTHS)('a dynamic steps to the right of a stem to stay with its hairpin at %i px', (width) => {
+  test.each(WIDTHS)('a dynamic that finds no room at such a beam takes the hairpin it starts along at %i px', (width) => {
     const s = (p, staff, beam) => note(p, staff, { voice: 1, beam, type: '16th', duration: 1 });
     const own = ['begin', 'continue', 'continue', 'end'].map((b) => s('D4', 1, b));
     const d = draw(piano([dyn('ff', 2, 'below'), s('A3', 2, 'begin'), dyn('ppp', 1, 'below'), s('D4', 1, 'continue'), s('D4', 1, 'continue'), s('D4', 1, 'end'), wedge('crescendo', 1, 'below'), ...own, ...own, ...own, wedge('stop', 1, 'below')]), width);
     const ppp = d.dynamics.find((m) => m.text === 'ppp');
-    expectBetween(d, ppp);
-    expectBetween(d, d.hairpins[0]);
+    expect(ppp.y0).toBeGreaterThan(d.tops[1] + 80);
+    expect(d.hairpins[0].y0).toBeGreaterThan(d.tops[1] + 80);
     expectClear(d);
   });
 });

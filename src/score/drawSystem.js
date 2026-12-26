@@ -1336,7 +1336,7 @@ export class SystemDrawer {
 
   /**
    * Room between the staves for a dynamic or hairpin beside or under a beam that
-   * joins them. A dynamic moves up to 2.5 spaces left, or a little right (more if it `begins` a hairpin that stays), to clear
+   * joins them. A dynamic moves up to 2.5 spaces left, or a little right, to clear
    * stems and barlines, and farther only to stand before the whole beam (`before`:
    * nowhere else). A hairpin gives up a little of its ends. Under a beam a mark sits
    * close, and the beam gives way upward. Null if there is no room, else where the
@@ -1384,8 +1384,8 @@ export class SystemDrawer {
   }
 
   /** The places where a dynamic may find room at a beam between staves, nearest first. */
-  besideBeams({ x0, x1, at, begins }, lean, beams, before) {
-    const near = before ? [] : [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50, ...(begins ? [12, 16, 20, 24, 28, 32, 36, 40] : [])];
+  besideBeams({ x0, x1, at }, lean, beams, before) {
+    const near = before ? [] : [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50];
     const own = beams.find((c) => at > c.notes[0].at - EPS && at < c.notes[c.notes.length - 1].at + EPS);
     const edge = own ? Math.min(...own.ink.map((k) => k.x0)) - lean - 8 : -Infinity;
     const far = x1 - edge;
@@ -1455,7 +1455,7 @@ export class SystemDrawer {
     this.spreadDynamics(placed);
     const room = (it, before) => {
       const own = placed.find((o) => o.mark === it.mark) || it;
-      return this.left.has(it.mark) ? null : this.roomBetween(up, { ...own, begins: it.begins }, placed.filter((o) => o !== own), before);
+      return this.left.has(it.mark) ? null : this.roomBetween(up, own, placed.filter((o) => o !== own), before);
     };
     for (const h of low.hairpins.filter((q) => q.above && !q.loose && crosses(q))) { gone(low.hairpins, h); up.hairpins.push(h); }
     const inside = low.dynamics.filter((q) => q.above && beamAt(q.at)).map((it) => ({ it, place: Math.abs(beamAt(it.at).notes[0].at - it.at) < EPS && room(it, true) }));
@@ -1475,8 +1475,6 @@ export class SystemDrawer {
     const starts = (h, it) => h.from > it.at - EPS && h.from <= it.at + 1 && free([...theirs, ...upper].filter((d) => d !== it), Math.max(it.at, h.from - 1), h.from);
     const ends = (h, it) => h.to <= it.at + EPS && h.to >= it.at - 0.5 && free([...theirs, ...upper].filter((d) => d !== it), h.to, it.at);
     const hairpins = up.hairpins.filter((h) => !h.above);
-    // One that starts a hairpin which stays between the staves may step to the right for it.
-    for (const it of upper) it.begins = hairpins.some((h) => starts(h, it) && (!crosses(h) || room(h)));
     const without = new Set(upper.filter((it) => beamAt(it.at) && !room(it)));
     const outside = new Set(hairpins.filter((h) => (crosses(h) && !room(h)) || [...without].some((it) => starts(h, it))));
     for (const it of upper) {
@@ -1516,11 +1514,8 @@ export class SystemDrawer {
       const last = gestures[gestures.length - 1];
       if (last && it.x0 - last.x1 < DYN_GESTURE) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else gestures.push({ x1: it.x1, marks: [it] });
     }
-    // Less than a beat after a dynamic of the upper staff in the same bar, with no hairpin from one to the other, it would read as the next step there.
-    const follows = (it) => it.size && !it.before && there.some((o) => o.size && o.bar === it.bar && it.at > o.at + EPS && it.at < o.at + 1 - EPS
-      && ![...there, ...low.hairpins].some((h) => h.hairpin && h.from > o.at - EPS && h.from < it.at));
     for (const { marks } of gestures) {
-      if (marks.some((it) => [...lines, ...words].some((o) => over(it, o)) || there.some((o) => clash(it, o)) || follows(it))) continue; // eslint-disable-line no-continue
+      if (marks.some((it) => [...lines, ...words].some((o) => over(it, o)) || there.some((o) => clash(it, o)))) continue; // eslint-disable-line no-continue
       for (const it of marks) {
         const [from, to] = it.hairpin ? [low.hairpins, up.hairpins] : [low.dynamics, up.dynamics];
         from.splice(from.indexOf(it), 1);
