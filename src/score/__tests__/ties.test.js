@@ -143,6 +143,14 @@ describe('ties', () => {
     expect(ties).toHaveLength(1);
   });
 
+  test.each([['up', 'A4'], ['down', 'C5']])('a let-ring tie leaves its head where any tie does (stem %s)', (stem, pitch) => {
+    const from = (extra) => {
+      const { heads: [head], ties: [tie] } = draw(one([q(pitch, { stem, ...extra }), q(pitch, { stem, ...(extra.tie ? stop : {}) }), q('B4'), q('B4')]));
+      return { x: Math.round(tie.x - head.x), y: tie.y - head.y, up: tie.up };
+    };
+    expect(from({ letRing: true })).toEqual(from(start));
+  });
+
   test('MusicXML: a note that ends a tie may ring on', () => {
     const note = (tied) => `<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><notations>${tied}</notations></note>`;
     const { song } = importMusicXml(`<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>${note('<tied type="start"/>')}${note('<tied type="stop"/><tied type="let-ring"/>')}</measure></part></score-partwise>`);

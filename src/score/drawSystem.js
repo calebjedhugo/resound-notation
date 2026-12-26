@@ -1767,7 +1767,7 @@ export class SystemDrawer {
   drawTies(s) {
     for (const t of this.spanners.ties.get(s.staff) || []) {
       const a = t.from.at >= this.start - EPS && t.from.at < this.end - EPS;
-      const z = t.to && t.to.at >= this.start - EPS && t.to.at < this.end - EPS;
+      const z = Boolean(t.to) && t.to.at >= this.start - EPS && t.to.at < this.end - EPS;
       if (!a && !z) continue; // eslint-disable-line no-continue
       const origin = t.g ? this.tiedGrace(t.from, t.g) : t.from;
       const src = a ? origin : t.to;
