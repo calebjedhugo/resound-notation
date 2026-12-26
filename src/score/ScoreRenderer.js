@@ -9,12 +9,17 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, hairpinFor, pedalWidth, PEDAL_GAP,
+  SystemDrawer, SAME_BEAT, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
+import {
+  CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
+} from './texts.js';
 import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
+import { footnoteBar, footnoteBlock, FOOTNOTE_AIR } from './footnotes.js';
+import { noteMarkOf } from '../lib/noteMarks.js';
 
 const EPS = 1e-4;
 const FACE_SLACK = 1.09; // the face that shows the names may run wider than Times
@@ -32,6 +37,9 @@ const SNAP = 0.15;
 const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
 const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
+// Two lines of dashes on two staves are one tempo change if they end together, within so many beats; they start with less care,
+const TOGETHER = 0.5;
+const NEAR_WORD = 4; // but no farther apart than this, and no farther after their word
 const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
 
 /**
@@ -132,6 +140,7 @@ export class ScoreRenderer {
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
+    this.footnotes = (song.footnotes || []).map((note) => ({ note, bar: footnoteBar(note, this.model) }));
     this.bracketWidth = placeSigns(this.model.groups, this.model.staves).width;
     // Heavy brackets have one shape throughout: short hooks where none of them joins staves.
     this.shortBrackets = !groupSpans(this.model.groups, this.model.staves).some(({ g, a, z }) => g.type === 'bracket' && a < z);
@@ -283,7 +292,8 @@ export class ScoreRenderer {
    * one beat the one about playing, "sul G". A line without a word of its own that
    * starts soon after the last one goes on with it (`head`). A bracket that opens
    * with a hook stands for itself. What touches a mark of the whole system is
-   * printed with it. Dashes without any word, right after a dynamic, lie on its line.
+   * printed with it, and what touches a tempo mark of one staff with that one.
+   * Dashes without any word, right after a dynamic, lie on its line.
    */
   joinLines() {
     const { staves, bars } = this.model;
@@ -291,36 +301,59 @@ export class ScoreRenderer {
     const playing = (m) => PLAYING.test(wordsOf(m.el));
     const used = new Set();
     const nexts = new Set();
-    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el))));
+    const letter = (m) => noteMarkOf(m.el) === 'string';
+    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => (/[a-z]{2}/i.test(wordsOf(m.el)) && !isSeconds(m.el)) || letter(m)));
     for (const l of this.lines) l.head = l;
+    // A staff's own copy of a mark of the system is a tempo mark too.
+    const whole = staves.flatMap((s) => s.bars.flatMap((b) => b.markers)).filter((m) => m.el.system && m.el.text !== undefined);
+    const copies = (m, o) => Math.abs(m.at - o.at) < SAME_BEAT && wordsOf(m.el) === wordsOf(o.el);
+    for (const m of all.flat()) if (m.el.text !== undefined && !m.el.system && !levelWord(m.el) && whole.some((o) => copies(m, o))) m.el = { ...m.el, directive: true };
+    // Over the top staff the mark of the system stands for both.
+    all[0] = all[0].filter((m) => m.el.system || !m.el.directive || !whole.some((o) => copies(m, o)));
     const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
+    // A tempo mark written under a staff stands over it, and takes along its dashes, which are over the next staff.
+    for (const l of joined.filter((q) => q.above && q.staff.index)) {
+      const leads = (list, pick) => list.some((m) => pick(m.el) && m.at <= l.from + EPS && m.at >= l.from - NEAR_WORD);
+      if (!leads(all[l.staff.index], wordsAbove) && leads(all[l.staff.index - 1], (el) => el.directive && el.placement === 'below')) l.staff = staves[l.staff.index - 1];
+    }
     joined.forEach((l, i) => {
       const top = l.staff.index === 0;
       const pool = all.flatMap((list, k) => list.filter((m) => (m.el.system ? top && l.above : k === l.staff.index) && wordsAbove(m.el) === l.above));
-      pool.sort((a, b) => a.at - b.at || Boolean(a.el.system) - Boolean(b.el.system));
+      pool.sort((a, b) => a.at - b.at || isHeading(a.el) - isHeading(b.el));
       const bar = bars.findIndex((b) => l.from < b.start + b.beats - EPS);
       const last = l.dash !== 'solid' && joined.slice(0, i).reverse().find((q) => q.staff === l.staff && q.above === l.above && q.dash === l.dash && !q.end && l.from > q.to - EPS && l.from <= q.to + LINE_PAUSE);
       const since = last ? last.to - 0.5 : bars[Math.max(0, (bar < 0 ? bars.length : bar) - 1)].start;
-      const own = (m) => !used.has(m) && (change(m) || !m.el.system);
+      const own = (m) => !used.has(m) && !letter(m) && (change(m) || !isHeading(m.el));
       const before = pool.filter((m) => m.at <= l.from + EPS && m.at >= since - EPS && own(m)).reverse();
       const inside = pool.find((m) => m.at > l.from && m.at < l.from + ((l.to - l.from) * 2) / 3 && change(m));
       l.word = before.find(change) || before.find((m) => playing(m) && m.at > before[0].at - EPS) || inside || before[0];
       if (l.word) used.add(l.word);
       else if (last) l.head = last.head;
-      // A line about playing does not lead to a new tempo, which has a line of its own.
+      // A line about playing leads to the letter of the next string, but not to a new tempo, which has a line of its own.
       const plays = l.head.word && !change(l.head.word) && playing(l.head.word);
-      const after = pool.filter((m) => m !== l.word && !nexts.has(m) && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1 && !(plays && change(m)));
+      const after = pool.filter((m) => m !== l.word && !nexts.has(m) && m.at > l.from + EPS && m.at >= l.to - 0.5 && m.at <= l.to + 1 && !(plays ? change(m) : letter(m)));
       l.next = after.find(change) || after[0];
       if (l.next) nexts.add(l.next);
     });
+    // Dashes that run along with those of the system belong to the same word, also where the file leaves it out.
+    const leads = joined.filter((l) => l.staff.index === 0 && l.head === l && l.word && l.word.el.system && change(l.word));
+    for (const l of joined.filter((q) => q.staff.index && q.above && q.head === q && !(q.word && (change(q.word) || playing(q.word))))) {
+      const lead = leads.find((q) => Math.abs(q.to - l.to) < TOGETHER && Math.abs(q.from - l.from) < NEAR_WORD);
+      if (!lead) continue; // eslint-disable-line no-continue
+      const { system, ...el } = lead.word.el;
+      l.word = { ...lead.word, staff: l.staff, el: { ...el, directive: true } };
+      l.staff.bars[l.word.bar].markers.push(l.word);
+    }
     for (const head of joined.filter((l) => l.head === l).reverse()) {
       const run = joined.filter((l) => l.head === head);
       const words = [head.word, ...run.map((l) => l.next)].filter(Boolean);
       const system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
       if (system) for (const m of words) m.el = { ...m.el, system: true };
       const prolongs = () => head.dash === 'dashed' && run.every((l) => !l.begin && !l.end) && dynamicsBeside(head).some((d) => head.from > d.at - EPS && head.from < d.at + DASHES_AFTER);
-      const level = !system && (head.word ? levelWord(head.word.el) : prolongs());
-      for (const l of run) Object.assign(l, { system, level });
+      const directive = !system && words.some((m) => m.el.directive) && !(head.word && levelWord(head.word.el));
+      const level = !system && !directive && (head.word ? levelWord(head.word.el) : prolongs());
+      if (directive) for (const m of words) m.el = { ...m.el, directive: true };
+      for (const l of run) Object.assign(l, { system, level, directive });
     }
   }
 
@@ -447,12 +480,13 @@ export class ScoreRenderer {
         return sign && !sign.word && !dynamicsBeside({ staff: on, above: false }).some((d) => d.at > sign.at + EPS && d.at < at + EPS) ? sign : undefined;
       };
       for (const m of mine.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
-        const size = WITH_PEDAL.test(wordsOf(m.el)) && !m.el.system && !wordsAbove(m.el) && plainWords(m.el);
+        const size = WITH_PEDAL.test(wordsOf(m.el)) && !isHeading(m.el) && !wordsAbove(m.el) && plainWords(m.el);
         const sign = size && signBefore(m.at, m.staff, PEDAL_REACH.word);
         if (!sign) continue; // eslint-disable-line no-continue
         const next = signs[signs.indexOf(sign) + 1];
         Object.assign(sign, { word: m, room: pedalWidth(sign.el) + size.w + 2 * PEDAL_GAP, until: next ? next.at : Infinity });
         m.sign = sign;
+        m.placed = true;
       }
       for (const l of this.lines) {
         const run = this.lines.filter((q) => q.head === l);
@@ -468,21 +502,20 @@ export class ScoreRenderer {
    * side and beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
    * any other is a remark beside it where there is room ("p A little slower").
    * One at a hairpin goes into its opening (`hairpin.word`): "molto", "much vib.".
-   * Tempo words, "sempre" and any other "molto" are none of these. Runs before the bars are
-   * measured, because they need room.
+   * Tempo words, "sempre" and any other "molto" are none of these. What has its place in
+   * this way asks for no room as a text (`placed`). Runs before the bars are measured,
+   * because they need room.
    */
   pairWords() {
     const { staves } = this.model;
     const all = (staff) => staff.bars.flatMap((b) => b.markers);
-    const spot = (m) => `${wordsOf(m.el)}@${m.at.toFixed(2)}`;
-    const shared = new Set(staves.flatMap(all).filter((m) => m.el.system).map(spot));
     for (const staff of staves) {
       staff.words = [];
       const hairpins = this.hairpins.filter((h) => h.staff === staff);
       for (const m of all(staff)) {
         const words = wordsOf(m.el);
-        const size = !m.el.system && !levelWord(m.el) && plainWords(m.el);
-        if (!size || m.sign || shared.has(spot(m)) || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
+        const size = !isHeading(m.el) && !levelWord(m.el) && plainWords(m.el);
+        if (!size || m.sign || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
         const above = wordsAbove(m.el);
         const leads = LEADING.test(words);
         const degree = DEGREE.test(words);
@@ -494,6 +527,7 @@ export class ScoreRenderer {
         const d = own || (leads && dynamicsBeside({ staff, above: !above }).find((q) => near(q) < EPS));
         const hairpin = !(leads && d) && count < 3 && !SUDDEN.test(words) && !PLAYING.test(words)
           && hairpins.find((h) => h.above === above && !h.word && m.at > h.from - (degree ? 1 : 0.3) && m.at < h.to - EPS);
+        m.placed = Boolean(hairpin || (d && leads));
         if (hairpin) Object.assign(hairpin, { word: m, least: hairpinFor(size) });
         else if (d && !degree) staff.words.push({ m, leads, above: own ? above : !above, at: d.at, w: size.w });
       }
@@ -770,19 +804,35 @@ export class ScoreRenderer {
     const lines = systems.map((range) => new SystemDrawer(this, range, this.options).prepare(usable));
     this.breakHairpins(lines);
     const placed = systems.map((range, i) => {
-      const sys = { ...lines[i].draw(usable), ...this.songBars(range) };
+      const drawer = lines[i];
+      const sys = { ...drawer.draw(usable), ...this.songBars(range) };
       const ratio = (width - 4) / sys.right;
       const q = ratio > 0.999 ? 1 : ratio;
       const top = y - sys.top * q + 6;
       parts.push(`<g class="system" data-start-measure="${sys.firstBar}" data-end-measure="${sys.lastBar}" transform="translate(2 ${Math.round(top)})${q < 1 ? ` scale(${q.toFixed(4)})` : ''}">${sys.svg}</g>`);
-      y = top + sys.bottom * q + this.options.systemGap;
-      return { ...sys, svg: undefined, y: top, scale: q, top: sys.top * q, bottom: sys.bottom * q };
+      const foot = this.drawFootnotes(parts, sys, top + sys.bottom * q, usable, drawer);
+      y = foot + this.options.systemGap;
+      return { ...sys, svg: undefined, y: top, scale: q, top: sys.top * q, bottom: foot - top };
     });
     const height = Math.ceil(y - this.options.systemGap + 12);
     const defs = [...this.used].map((n) => `<path id="rs-${n}" transform="scale(${FU} ${-FU})" d="${GLYPHS[n].d}"${GLYPHS[n].fillRule ? ` fill-rule="${GLYPHS[n].fillRule}"` : ''}/>`).join('');
     return {
       k, width: right * k, height: height * k, viewBox: `0 0 ${Math.ceil(right)} ${height}`, body: `<defs>${defs}</defs>${parts.join('')}`, systems: placed,
     };
+  }
+
+  /** The footnotes of a system from `y` down, on the left edge of the lines without names. Returns where they end. */
+  drawFootnotes(parts, { firstBar, lastBar }, y, usable, drawer) {
+    const x = this.nameWidth(false);
+    let foot = y;
+    for (const { note, bar } of this.footnotes) {
+      if (bar < firstBar || bar > lastBar) continue; // eslint-disable-line no-continue
+      const { svg, h } = footnoteBlock(note, usable - x, (runs) => drawer.textLine(runs));
+      foot += foot === y ? FOOTNOTE_AIR.music : FOOTNOTE_AIR.note;
+      parts.push(`<g class="footnote" transform="translate(${Math.round(x) + 2} ${Math.round(foot)})">${svg}</g>`);
+      foot += h;
+    }
+    return foot;
   }
 
   /** Bars of the model, counted as the song counts them: several rests may print as one bar. */

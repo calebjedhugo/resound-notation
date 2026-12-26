@@ -52,8 +52,8 @@ describe.each([375, 1000])('at %i px', (width) => {
     expect(drawn.flatMap((l) => l.staves[0].signs)).toHaveLength(3);
   });
 
-  test('inside a bar the sign stands between its note and the next ink', () => {
-    const drawn = lines(song(voice(times(4, [breath('A4', '1/4'), n('F#4', '1/4'), caesura('A4', '1/4'), n('A4', '1/4', { grace: [{ pitch: 'B4', length: '1/8', type: 'acciaccatura' }] })]))), width);
+  test('inside a bar a caesura stands just before the next ink', () => {
+    const drawn = lines(song(voice(times(4, [caesura('A4', '1/4'), n('F#4', '1/4'), caesura('A4', '1/4'), n('A4', '1/4', { grace: [{ pitch: 'B4', length: '1/8', type: 'acciaccatura' }] })]))), width);
     const all = drawn.flatMap((l) => l.staves[0].signs.map((s) => {
       const { ink } = l.staves[0];
       const others = ink.filter((i) => i !== s && !/^dyn/.test(i.name));
@@ -67,13 +67,28 @@ describe.each([375, 1000])('at %i px', (width) => {
     });
   });
 
+  test.each([['1/8', 'F#4'], ['1/4', 'A4'], ['1/2', 'A4']])('a comma after a %s keeps away from both notes, by two spaces if there is room', (length, pitch) => {
+    const count = Number(length.slice(2));
+    const drawn = lines(song(voice(times(4, times(count / 2, [breath('A4', length), n(pitch, length)])))), width);
+    const all = drawn.flatMap((l) => l.staves[0].signs.map((s) => {
+      const { ink } = l.staves[0];
+      return [gap(ink.filter((i) => i.x0 < s.x0).pop(), s), gap(s, ink.find((i) => i.x0 > s.x0))];
+    }));
+    expect(all).toHaveLength(2 * count);
+    all.forEach(([before, after]) => {
+      const room = before + after;
+      expect(before).toBeGreaterThan(0.45);
+      expect(after).toBeCloseTo(Math.min(2, Math.max(room / 2, Math.min(1, room - 0.5))), 1);
+    });
+  });
+
   test('a fermata and its breath stand side by side', () => {
     const drawn = lines(song(voice(times(8, times(4, [breath('D5', '1/8', { articulation: ['fermata', 'breath'] }), n('D5', '1/8', { articulation: 'fermata' })])))), width);
     drawn.forEach((l) => {
       const { ink, signs } = l.staves[0];
       signs.forEach((s) => {
         ink.filter((i) => i !== s).forEach((i) => expect(touches(i, s)).toBe(false));
-        expect(s.y1).toBeCloseTo(-4, 0);
+        expect(s.y1).toBeCloseTo(-0.45 * SP, 0);
         const fermatas = ink.filter((i) => i.name === 'fermataAbove');
         expect(gap(fermatas.filter((i) => i.x0 < s.x0).pop(), s)).toBeGreaterThan(0.4);
         expect(gap(s, fermatas.find((i) => i.x0 > s.x0))).toBeGreaterThan(0.4);
@@ -89,8 +104,10 @@ const sign = (notes, extra) => {
 
 test('a comma stands on the staff, a caesura across its top line', () => {
   const comma = sign([breath('A4', '1/2'), n('A4', '1/2')]).s;
-  expect(comma.y1).toBeLessThan(0);
-  expect(comma.y1).toBeGreaterThan(-10);
+  expect(-comma.y1 / SP).toBeGreaterThan(0.4);
+  expect(-comma.y1 / SP).toBeLessThan(0.5);
+  expect((comma.x1 - comma.x0) / SP).toBeCloseTo(0.73, 1);
+  expect((comma.y1 - comma.y0) / SP).toBeCloseTo(1.31, 1);
   const caes = sign([caesura('A4', '1/2'), n('A4', '1/2')]).s;
   expect(caes.y0).toBeLessThan(-0.8 * SP);
   expect(caes.y1).toBeGreaterThan(0.8 * SP);
@@ -115,10 +132,31 @@ test.each([
   ink.filter((i) => i !== s).forEach((i) => expect(touches(i, s)).toBe(false));
 });
 
-test('the sign keeps clear of a slur that passes over it', () => {
-  const plain = sign([n('E5', '1/4'), breath('E5', '1/4'), n('E5', '1/4'), n('E5', '1/4')]);
-  const slurred = sign([n('E5', '1/4', { slur: 'start' }), breath('E5', '1/4'), n('E5', '1/4'), n('E5', '1/4', { slur: 'stop' })]);
-  expect(slurred.s.y1).toBeLessThan(plain.s.y1 - 10);
+describe('a slur over the sign', () => {
+  const under = (mark, pitches) => sign(pitches.map((p, i) => n(p, '1/4', { ...(i === 1 && { articulation: mark }), ...(i === 0 && { slur: 'start' }), ...(i === 3 && { slur: 'stop' }) }))).s;
+  const alone = (mark, pitches) => sign(pitches.map((p, i) => n(p, '1/4', i === 1 ? { articulation: mark } : {}))).s;
+
+  test('a comma stays where it is under one that is high enough', () => {
+    const high = ['C6', 'E5', 'E5', 'C6'];
+    expect(under('breath', high).y1).toBeCloseTo(alone('breath', high).y1, 1);
+  });
+
+  test('a comma beside a high note sinks to keep clear of it', () => {
+    const top = ['B5', 'D6', 'C5', 'C5'];
+    const s = under('breath', top);
+    expect(s.y1).toBeGreaterThan(alone('breath', top).y1 + 2);
+    expect(s.y1).toBeLessThan(0);
+  });
+
+  test('a comma without room under it stands above it', () => {
+    const low = ['C5', 'C5', 'C5', 'C5'];
+    expect(under('breath', low).y1).toBeLessThan(alone('breath', low).y1 - 10);
+  });
+
+  test('a caesura stands above it', () => {
+    const low = ['E5', 'E5', 'E5', 'E5'];
+    expect(under('caesura', low).y1).toBeLessThan(alone('caesura', low).y1 - 10);
+  });
 });
 
 test('a breath comes after the graces that close its note', () => {

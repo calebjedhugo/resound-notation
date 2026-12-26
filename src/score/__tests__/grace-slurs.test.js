@@ -253,3 +253,11 @@ describe('grace note printed on the other staff', () => {
     expect(lower.local).toBe(-30); // D4 over the bass staff
   });
 });
+
+test.each([375, 700])('the number under a triplet does not pull at the slur of a grace inside it, at %i px', (width) => {
+  const eighth = (pitch, extra) => note(pitch, { length: '1/8', ...extra });
+  const page = draw(song({ tuplet: [3, 2], notes: [eighth('G5'), eighth('G5', { grace: from('A5'), ...stop }), eighth('D5')] }, note('B4')), width);
+  const { slurs: [s], graces: [grace] } = page;
+  expect(Math.abs(s.yz - s.ya)).toBeLessThan(1.1 * SP);
+  expect(Math.max(...s.points.map(([, y]) => y)) - grace.y).toBeLessThan(2 * SP);
+});

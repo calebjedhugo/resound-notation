@@ -88,10 +88,10 @@ describe('ScoreRenderer notation', () => {
     expect(svg.outerHTML).not.toMatch(/NaN|Infinity/);
   });
 
-  test('voices that rest together share one rest', () => {
+  test('voices that rest together each print their rest', () => {
     const rests = [q('C5'), { length: '1/4' }, q('C5'), q('C5')];
     const two = { timeSignature: [4, 4], voices: ['a', 'b'].map((id) => ({ id, staff: 's', clef: 'treble', keySignature: 'C', notes: rests })) };
-    expect(draw(two).all('.rest')).toHaveLength(1);
+    expect(draw(two).all('.rest')).toHaveLength(2);
   });
 
   test('a tuplet that asks for no bracket gets only its number', () => {

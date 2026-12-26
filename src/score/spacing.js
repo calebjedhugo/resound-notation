@@ -5,21 +5,38 @@
  * A column's x is the left edge of its noteheads. Bars are measured once per
  * song; a width change only re-runs breaking and stretching.
  */
+import { noteRoom } from '../lib/noteRoom.js';
 import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
 import { clefParts, stemDownFor } from './model.js';
 import { tremoloSign, PAIR_ROOM } from './tremolo.js';
 import { keySigns } from '../lib/keySignatures.js';
+import { barlinesJoin } from './brackets.js';
+import { runsWidth, textSize } from './tempoText.js';
+import {
+  overTime, runsOf, wordsAbove, levelWord,
+} from './texts.js';
 
 const EPS = 1e-4;
 const LATE = 3e-3; // tuplets leave tiny gaps between notes
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
+/** The size of a grace note's glyphs: smaller still before a cue note. */
+export const graceScale = (g) => Math.round(GRACE * g.cueScale * 1000) / 1000;
+export const GRACE_STEM = 46; // from the head's middle to the tip
+export const FERMATA_AIR = 0.2 * SP; // between a fermata and the graces beside it; what comes nearer than half of it is cleared upward
 // Room around barlines and signatures, measured from Finale engravings.
+export const REST_BESIDE = 0.35 * SP; // from a stem or chord to the rest right of it
 const LEAD = 28; // barline to a notehead or rest
 const LEAD_INK = 20; // barline to an accidental, grace note or arpeggio
 const TAIL = 14; // last note to the barline
+const WORDS_AIR = 0.5 * SP; // from a text to the barline
+const WORDS_WIDEN = 1.5; // how much wider than on their own account the gaps of a bar may get for its texts
+// Beats from a note to a text that belongs to it: hardly any, so long after it, or so long before it.
+const ON_NOTE = 0.05;
+const AFTER_NOTE = 0.35;
+const BEFORE_NOTE = 0.26;
 // Grace notes: from one's ink to the next ink of any kind, and what a flag or
 // a ledger line adds to the ink of its notehead.
 const GRACE_GAP = 11;
@@ -33,12 +50,22 @@ const SIGNS = {
   breath: { glyph: 'breathMarkComma', next: 12, bar: 20 },
   caesura: { glyph: 'caesura', next: 12, bar: 12 },
 };
+const BREATH_AWAY = 2 * SP; // from a breath mark to the next ink, where there is much room
+
+/**
+ * Where a breath mark or caesura stands. A breath mark with room to spare stands in
+ * the middle between its note and what follows, but no farther than two spaces from
+ * the latter, and a full space if its note leaves so much.
+ */
+export function signX(sign, colX, end) {
+  const x = (colX[sign.col] ?? end) + sign.x;
+  if (!sign.after) return x;
+  const { next } = SIGNS.breath;
+  const free = x + next - colX[sign.after.col] - sign.after.x;
+  return x + next - Math.min(BREATH_AWAY, Math.max(free / 2, Math.min(SP, free - SIGN_GAP)));
+}
 const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead, or the stub of a beam
 const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
-// The natural distance from a quarter to the next note, and its growth when the
-// length doubles, fitted to the bar widths of 33 Finale engravings.
-const QUARTER_ROOM = 3.5 * SP;
-const GROWTH = 1.618;
 // Lines are filled by stretching: how far beyond the natural distances they like to be.
 const AIR = 1.3;
 // The least a line of several bars is stretched, and the most a last line is.
@@ -78,17 +105,19 @@ const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may s
 const STEM_CLEAR = 0.4 * SP; // from a dynamic to the stem of a beam between two staves
 /** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
 export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
-const PEDAL_GIVE = 1.5 * SP; // the next pedal sign gives way so far to a word before it
+export const PEDAL_GIVE = 1.5 * SP; // a pedal sign gives way so far to what stands beside it
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
 export const REPEAT_START = 30; // an opening repeat's lines and dots
 const DOT_GAP = 7; // a head, or a flag, to its dot
-const DOT_W = 8;
+export const DOT_W = 8;
 export const DOT_PITCH = 19; // from one dot of a note to the next
 const PARENS = 0.85; // round a notehead: 1.7 spaces tall
+const HEAD_AIR = 4; // from the ink of a head to its parentheses
 const PARENS_AIR = 2; // an accidental to its parentheses
+const MARK_PARENS = 0.3 * SP; // a breath mark or a dynamic to its parentheses
 const SIGN_AIR = 6; // an accidental, or its parentheses, to the head
 const headGlyph = (shape) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
@@ -216,10 +245,23 @@ function placeAccidentals(items, startOf, heads = []) {
   return Math.min(...placed.map((p) => p.x0));
 }
 
+/** Parentheses round a mark so tall: their size, and the room each takes beside it. */
+function markParens(tall) {
+  const glyph = box('noteheadParensLeft');
+  const scale = Math.max(PARENS, tall / (glyph.y1 - glyph.y0));
+  const w = (glyph.x1 - glyph.x0) * scale;
+  return { scale, w, room: w + MARK_PARENS, half: glyph.y1 * scale };
+}
+
+/** Parentheses round a dynamic are as tall as an f, whatever its letters. */
+export const DYNAMIC_PARENS = markParens(box('dyn-f').y1 - box('dyn-f').y0);
+
 /**
  * Parentheses round noteheads. One pair stands outside everything at its own
  * height: accidentals, dots, ledger lines, the other voice, a flag. Heads too
  * close for a pair each share a taller one. `ink` is that ink, around x = 0.
+ * Of a pair that encloses several notes the first has the left one only, the
+ * last the right one.
  */
 function placeParens(entry, ink, scale) {
   const list = entry.heads.filter((h) => h.note.src.headParens && !h.invisible).sort((a, b) => a.y - b.y);
@@ -228,8 +270,9 @@ function placeParens(entry, ink, scale) {
   const pairs = [];
   for (const h of list) {
     const last = pairs[pairs.length - 1];
-    if (last && last.staff === h.note.staff && h.y - last.y1 < 2 * half) last.y1 = h.y;
-    else { h.parens = { staff: h.note.staff, y0: h.y, y1: h.y }; pairs.push(h.parens); }
+    const only = h.note.src.headParens;
+    if (last && last.only === only && last.staff === h.note.staff && h.y - last.y1 < 2 * half) last.y1 = h.y;
+    else { h.parens = { only, staff: h.note.staff, y0: h.y, y1: h.y }; pairs.push(h.parens); }
   }
   for (const p of pairs) {
     p.scale = PARENS * scale + (p.y1 - p.y0) / (glyph.y1 - glyph.y0);
@@ -237,8 +280,9 @@ function placeParens(entry, ink, scale) {
     p.y0 -= half;
     p.y1 += half;
     const inside = ink.filter((k) => k.staff === p.staff && k.y0 < p.y1 - 1 && k.y1 > p.y0 + 1);
-    p.x0 = Math.min(...inside.map((k) => k.x0)) - 4 * scale - p.w;
-    p.x1 = Math.max(...inside.map((k) => k.x1)) + 4 * scale + p.w;
+    const room = HEAD_AIR * scale + p.w;
+    p.x0 = Math.min(...inside.map((k) => k.x0)) - (p.only === 'right' ? 0 : room);
+    p.x1 = Math.max(...inside.map((k) => k.x1)) + (p.only === 'left' ? 0 : room);
     ink.push(p);
   }
   return pairs;
@@ -318,16 +362,17 @@ const leavesBar = (e) => {
 function graceRun(list, stemDown) {
   let x = 0;
   list.forEach((g) => {
+    const scale = graceScale(g);
     g.stemDown = g.src.stem === 'up' || g.src.stem === 'down' ? g.src.stem === 'down' : stemDown;
-    g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
-    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: h.note.accidentalParens }; return h.accidental; });
-    const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER : 0;
-    const flag = g.value.flags && !g.beam && !g.stemDown ? GRACE_FLAG : 0;
+    g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, scale);
+    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale, parens: h.note.accidentalParens }; return h.accidental; });
+    const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER * g.cueScale : 0;
+    const flag = g.value.flags && !g.beam && !g.stemDown ? GRACE_FLAG * g.cueScale : 0;
     const accLeft = accs.length ? placeAccidentals(accs, () => 0) : 0;
-    const pairs = placeParens(g, headInk(g, GRACE, flag > 0), GRACE);
+    const pairs = placeParens(g, headInk(g, scale, flag > 0), scale);
     x += Math.max(ledger, -accLeft, ...pairs.map((p) => -p.x0));
     g.x = x;
-    const heads = HEAD_W * GRACE * (g.heads.some((h) => h.dx) ? 2 : 1);
+    const heads = HEAD_W * scale * (g.heads.some((h) => h.dx) ? 2 : 1);
     x += Math.max(heads + ledger, heads + flag, ...pairs.map((p) => p.x1)) + GRACE_GAP + (g.gliss ? 2 * GLISS_GAP : 0);
   });
   return x;
@@ -364,16 +409,24 @@ function graceTieRoom(e, list) {
 
 const graceStemDown = (e) => e.forced === 'down' && !e.alone;
 
+/** Where the graces before a note have to end, so that a flag, stem or head that reaches up to its fermata stands beside the arc. */
+function besideFermata(e, list) {
+  if (!e.articulations.includes('fermata') || e.el.fermataSide === 'below' || e.axis === undefined) return Infinity;
+  const top = Math.min(...list.map((g) => Math.min(...g.heads.map((h) => h.y)) - (g.value.stem && !g.stemDown ? GRACE_STEM * g.cueScale : 0)));
+  return top < Math.min(0, ...e.heads.map((h) => h.y - 10)) ? e.dx + e.axis - width('fermataAbove', e.scale) / 2 - FERMATA_AIR : Infinity;
+}
+
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
 function layoutStack(entries) {
   let left = 0;
   let right = 0;
   const sounding = entries.filter((e) => !e.rest && !e.hidden);
   sounding.forEach((e) => {
-    e.scale = e.cue ? 0.75 : 1;
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
     // What the stem and the marks line up with: an ordinary head, or a round one.
     e.headW = Math.max(HEAD_W * e.scale, ...e.heads.filter((h) => h.round).map((h) => h.w));
+    // Marks and slurs stand over the middle of the real head, however wide; of a chord with seconds, of those on the stem's regular side.
+    e.axis = Math.max(...e.heads.filter((h) => !h.dx).map((h) => h.w)) / 2;
     e.dx = 0;
     e.dotPlaces = e.dots ? dotPlaces(e) : [];
   });
@@ -439,8 +492,8 @@ function layoutStack(entries) {
   }
   const marks = sounding.map(wideMark).filter(Boolean);
   for (const e of sounding) if (leavesBar(e)) markR = Math.max(markR, e.dx + HEAD_W * e.scale + BEAM_END);
-  const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
-  if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
+  const fermata = Math.max(0, ...entries.filter((e) => !e.hidden && e.articulations.includes('fermata')).map((e) => width('fermataAbove', e.scale)));
+  if (fermata) markR = Math.max(markR, (HEAD_W + fermata) / 2);
   if (accidentals.length) {
     const chordLeft = ({ entry: e, note }) => Math.min(0, ...e.heads.filter((h) => h.note.staff === note.staff).map((h) => e.dx + h.dx));
     left = Math.min(left, placeAccidentals(accidentals, chordLeft, sounding.flatMap(headBoxes)));
@@ -481,16 +534,16 @@ function layoutStack(entries) {
   for (const e of entries) {
     const before = e.hidden ? [] : e.graces.filter((g) => !g.after && !g.hidden);
     if (!before.length) continue; // eslint-disable-line no-continue
-    const from = Math.min(left, ledgerL) - graceRun(before, graceStemDown(e)) - graceTieRoom(e, before);
+    const run = graceRun(before, graceStemDown(e));
+    const from = Math.min(Math.min(left, ledgerL) - graceTieRoom(e, before), besideFermata(e, before) + GRACE_GAP) - run;
     before.forEach((g) => { g.x += from - (e.dx || 0); });
     left = from;
     graced = true;
   }
   for (const e of entries) {
     if (e.rest && !e.hidden && !e.fullMeasure) {
-      e.dx = 0;
-      const g = restGlyph(e.value);
-      right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0));
+      e.dx = e.restPos === undefined ? 0 : pastChords(e, sounding.map((o) => ({ e: o, heads: o.heads.filter((h) => h.note.staff === e.staff) })));
+      right = Math.max(right, e.dx + restRoom(e));
     }
   }
   for (const e of sounding) {
@@ -503,7 +556,7 @@ function layoutStack(entries) {
   const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
   const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
-    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, marks, graced, fermata,
+    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
   };
 }
 
@@ -515,8 +568,8 @@ function layoutStack(entries) {
 function wideMark(e) {
   const accent = e.articulations.includes('accent');
   if (!accent && !e.articulations.some((a) => a === 'tenuto' || a === 'portato')) return null;
-  const half = width(accent ? 'accentAbove' : 'tenutoAbove') / 2;
-  const cx = e.dx + e.headW / 2;
+  const half = (width(accent ? 'accentAbove' : 'tenutoAbove') * e.scale) / 2;
+  const cx = e.dx + e.axis;
   return { voice: e.voice, x0: cx - half, x1: cx + half, level: accent ? 'accent' : e.heads.map((h) => h.note.pos).join() };
 }
 
@@ -550,6 +603,33 @@ function tieNeeds(entries, list, index) {
   return needs;
 }
 
+/** What a rest takes to the right of its left edge, dots included. */
+const restRoom = (e) => (width(restGlyph(e.value)) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0)) * e.scale;
+
+/** The height the song gives a rest, or the usual one. A whole rest hangs from its line. */
+export const restLevel = (e) => (e.restPos !== undefined ? yOf(e.restPos) : e.value.head === 'whole' ? 20 : 40);
+
+/**
+ * How far right of its column a rest stands that keeps its height although a
+ * chord of its beat is there: past the heads if it lies between them, else past
+ * the stem. `chords` come with the heads they have on the staff of the rest.
+ */
+function pastChords(rest, chords) {
+  if (rest.beam || rest.graces.length) return 0;
+  const { y0, y1 } = box(restGlyph(rest.value), rest.scale);
+  const y = restLevel(rest);
+  const meets = (a, b) => y + y0 < Math.max(a, b) && y + y1 > Math.min(a, b);
+  return Math.max(0, ...chords.map(({ e, heads }) => {
+    if (!heads.length || !e.value.stem || e.el.stem === 'none') return 0;
+    const ys = heads.map((h) => h.y);
+    const [top, bottom] = [Math.min(...ys) - 10, Math.max(...ys) + 10];
+    if (meets(top, bottom)) return e.dx + Math.max(e.headW, e.dots ? dotsEnd(e) : 0, ...heads.map((h) => h.dx + h.w)) + REST_BESIDE;
+    const long = heads[0].note.staff === e.staff ? 3 * SP * e.scale : Infinity;
+    if (!meets(...(e.stemDown ? [bottom, bottom + long] : [top, top - long])) || (e.value.flags && !e.beam)) return 0;
+    return e.dx + (e.stemDown ? 0 : e.headW) + REST_BESIDE;
+  }));
+}
+
 /**
  * Notes printed on another staff take their room there too: for each staff they
  * visit, a list of its own stacks and theirs together. On a beat that both
@@ -572,8 +652,15 @@ function visitedStacks(stacks, entries) {
         left = placeAccidentals(signs.map((h) => h.accidental), () => Math.min(left, own.left));
         signs.forEach((h) => { h.accidental.dx -= h.e.dx; });
       } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + signBox(a).x0);
-      if (own) Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
-      else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {} });
+      if (own) {
+        Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
+        const chords = visitors.filter((e) => here.some((h) => h.e === e)).map((e) => ({ e, heads: here.filter((h) => h.e === e) }));
+        for (const e of own.rests) {
+          if (e.restPos === undefined && e.staff.bars[e.bar].polyphonic) continue; // eslint-disable-line no-continue
+          e.dx = Math.max(e.dx, pastChords(e, chords));
+          own.right = Math.max(own.right, e.dx + restRoom(e));
+        }
+      } else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {} });
     }
   }
   lists.forEach((list) => list.sort((a, b) => a.key - b.key));
@@ -589,13 +676,13 @@ export function restGlyph(value) {
 }
 
 /** From one sign of a key signature to the next. */
-const KEY_STEP = { sharp: 20, flat: 17.5, natural: 19 };
+const KEY_STEP = { sharp: 22.5, flat: 20, natural: 19 };
 
 /** The signs of a key signature with the place each takes from its left end, and their whole width. */
 export function keyRow(signs) {
-  let w = 0;
-  const row = signs.map((sign) => { const at = { ...sign, x: w }; w += KEY_STEP[sign.type]; return at; });
-  return { row, w };
+  let x = 0;
+  const row = signs.map((sign) => { const at = { ...sign, x }; x += KEY_STEP[sign.type]; return at; });
+  return { row, w: row.length && row[row.length - 1].x + SP };
 }
 
 const signsWidth = (signs, size) => (signs.length ? keyRow(signs).w * size + SIG_PAD : 0);
@@ -612,18 +699,26 @@ export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (ti
 /** An f leans over its neighbour, so its advance is less than its ink. */
 export const dynamicAdvance = (c) => box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0);
 
-/** The size of letters in a text, `size` being in staff spaces. */
-export const typeSize = (run, most = 52) => Math.max(22, Math.min(most, (run.size || 1.75) * SP));
-
-/** The width of a dynamic, how far its ink leans out to the right of that, and its letters if it is not plain text. An n (niente) is set in the type of its text, `half` of its x-height to each side of the line. */
-export const dynamicSize = (text, { italic = true, bold = false, size = 2.25 } = {}) => {
+/**
+ * The width of a dynamic, how far its ink leans out to the right of that, and its
+ * letters if it is not plain text, which start at `left` where parentheses enclose
+ * them. An n (niente) is set in the type of its text, `half` of its x-height to each
+ * side of the line. Over a cue it is smaller (`scale`).
+ */
+export const dynamicSize = (text, {
+  italic = true, bold = false, size = 2.25, parens = false,
+} = {}, scale = 1) => {
   const letters = [...text];
   if (text === 'n') {
-    const px = typeSize({ size });
-    return { w: textWidth(text, px, { bold }), lean: 0, niente: { italic, bold, px, half: (X_HEIGHT * px) / 2 } };
+    const px = textSize(size) * scale;
+    return { w: textWidth(text, px, { bold }), lean: 0, left: 0, scale, niente: { italic, bold, px, half: (X_HEIGHT * px) / 2 } };
   }
-  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return { w: textWidth(text, 32, { bold: true }), lean: 0, text: true };
-  return { w: letters.reduce((a, c) => a + dynamicAdvance(c), -box(`dyn-${letters[0]}`).x0), lean: text.endsWith('f') ? F_LEAN : 0, letters };
+  const leans = text.endsWith('f') ? F_LEAN : 0;
+  // An f leans into the curve of the parenthesis after it.
+  const [left, right] = parens ? [DYNAMIC_PARENS.room, DYNAMIC_PARENS.room + leans / 2] : [0, 0];
+  const sized = (w, lean, more) => ({ w: (left + w + right) * scale, lean: (parens ? 0 : lean) * scale, left: left * scale, parens, scale, ...more });
+  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return sized(textWidth(text, 32, { bold: true }), 0, { text: true });
+  return sized(letters.reduce((a, c) => a + dynamicAdvance(c), -box(`dyn-${letters[0]}`).x0), leans, { letters });
 };
 
 /**
@@ -701,7 +796,36 @@ export const clefWidth = (clef) => {
 };
 
 /** The room a note of this length wants before the next one: each doubling of the length widens it by the same factor. */
-const idealWidth = (dur) => QUARTER_ROOM * GROWTH ** Math.log2(dur);
+const idealWidth = (dur) => noteRoom(dur) * SP;
+
+/** The column a text written `beat` beats into a bar belongs to, if any: files have many texts a little after their note, and a few before it. */
+export function columnAt(cols, beat) {
+  const after = cols.map((c) => beat - c.beat);
+  const places = [
+    after.findIndex((d) => Math.abs(d) < ON_NOTE),
+    after.reduce((last, d, i) => (d >= 0 && d < AFTER_NOTE ? i : last), -1),
+    after.findIndex((d) => d < 0 && d > -BEFORE_NOTE),
+  ];
+  return places.find((i) => i >= 0);
+}
+
+/**
+ * The texts of a bar that its closing barline must not cross, each with its
+ * column and width: those between two staves that the barline joins, and all of
+ * them in a bar without notes, where nothing else makes room.
+ */
+function textsInside(model, bi, cols, empty) {
+  const { start } = model.bars[bi];
+  const joins = barlinesJoin(model.groups, model.staves);
+  return model.staves.flatMap((staff, i) => staff.bars[bi].markers
+    .filter(({ el, placed }) => !placed && (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined || el.tempo !== undefined) && !levelWord(el))
+    .filter(({ el }) => empty || (!el.system && joins[wordsAbove(el) || el.tempo !== undefined ? i - 1 : i]))
+    .map(({ el, at }) => {
+      const beat = at - start;
+      const last = cols.reduce((k, c, j) => (c.beat <= beat + EPS ? j : k), 0);
+      return { col: columnAt(cols, beat) ?? last, w: runsWidth(runsOf(el)) * staff.size + WORDS_AIR, overTime: overTime(el) };
+    }));
+}
 
 export function measureBar(model, bi) {
   const bar = model.bars[bi];
@@ -764,7 +888,8 @@ export function measureBar(model, bi) {
         if (e.hidden || !e.articulations.includes(kind)) continue; // eslint-disable-line no-continue
         // Voices that breathe together share one sign.
         if (closing.some((c) => c.list === list && c.sign === SIGNS[kind] && Math.abs(c.beat - beat) < EPS)) continue; // eslint-disable-line no-continue
-        closing.push({ e, list, sign: SIGNS[kind], graces: [], beat });
+        const { y0, y1 } = box(SIGNS[kind].glyph);
+        closing.push({ e, list, sign: SIGNS[kind], graces: [], beat, parens: e.el.signParens && markParens(y1 - y0) });
       }
       if (after.length) closing.push({ e, list, graces: after, beat: e.beat + e.dur });
     }
@@ -781,7 +906,7 @@ export function measureBar(model, bi) {
   // graces of what follows, then a breath, then the graces that close the note.
   const order = ({ sign, graces }) => (sign ? 1 : graces[0].after ? 2 : 0);
   closing.sort((a, b) => order(a) - order(b));
-  for (const { e, list, graces, beat, sign } of closing) {
+  for (const { e, list, graces, beat, sign, parens } of closing) {
     const col = cols.findIndex((c) => c.beat * 4096 >= Math.round(beat * 4096) - 1);
     const key = col < 0 ? Infinity : Math.round(cols[col].beat * 4096);
     let next = list.find((s) => s.key === key);
@@ -793,14 +918,19 @@ export function measureBar(model, bi) {
     }
     let from = Math.min(next.left, next.ledgerL);
     if (sign) {
-      if (next.fermata) from = Math.min(from, (HEAD_W - width('fermataAbove')) / 2);
-      from = (key === Infinity && !next.signed && !next.graced ? -sign.bar : from - sign.next) - width(sign.glyph);
-      e.signs.push({ glyph: sign.glyph, x: from, col: col < 0 ? n : col });
+      if (next.fermata) from = Math.min(from, (HEAD_W - next.fermata) / 2);
+      const atBarline = key === Infinity && !next.signed && !next.graced;
+      const w = width(sign.glyph, e.scale) + (parens ? 2 * parens.room : 0);
+      from = (atBarline ? -sign.bar : from - sign.next) - w;
+      const mark = { glyph: sign.glyph, scale: e.scale, x: from, w, parens, col: col < 0 ? n : col };
+      e.signs.push(mark);
+      next.breath = sign === SIGNS.breath && !atBarline ? mark : null;
       next.signed = true;
     } else {
       from -= graceRun(graces, graceStemDown(e));
       graces.forEach((g) => { g.x += from; g.col = col < 0 ? n : col; });
       next.graced = true;
+      next.breath = null;
     }
     next.left = from;
     // A whole-bar rest stands in the middle of the bar.
@@ -882,6 +1012,7 @@ export function measureBar(model, bi) {
       if (k === 0 && i === 0) lead = Math.max(lead, LEAD - s.headLeft * s.size, LEAD_INK - s.left * s.size, -s.textL * s.size + 2);
       if (i === n) return;
       const next = list[k + 1];
+      if (next && next.breath) next.breath.after = { col: i, x: Math.max(s.right, s.markR + SIGN_MARK - SIGN_GAP) };
       const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + 5 / s.size);
       if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size]);
       for (const side of ['above', 'below']) {
@@ -925,11 +1056,11 @@ export function measureBar(model, bi) {
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
     const dynamics = [
-      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => ({ beat: m.at - bar.start, text: m.el.dynamic, font: m.el, above: m.el.placement === 'above' })),
-      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((text) => ({ beat: e.beat, text, above: false }))),
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => ({ beat: m.at - bar.start, text: m.el.dynamic, font: m.el, scale: m.scale, above: m.el.placement === 'above' })),
+      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((text) => ({ beat: e.beat, text, scale: e.scale, above: false }))),
     ].map((d) => {
       const leading = staff.words.filter((q) => q.leads && q.above === d.above && Math.abs(q.at - bar.start - d.beat) < EPS);
-      const size = dynamicSize(String(d.text), d.font);
+      const size = dynamicSize(String(d.text), d.font, d.scale);
       // Over a beam's first note, with the beam between this staff and the one above, both stand before its stem.
       const past = leading.length && d.above && startsCross(model, staff, bar.start + d.beat) ? (HEAD_W + size.w) / 2 + size.lean + STEM_CLEAR : 0;
       return { ...d, size, before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) + past, past };
@@ -993,14 +1124,29 @@ export function measureBar(model, bi) {
   if (n === 0) { ideal.push(3.2 * SP); min.push(Math.max(3 * SP, marked)); least.push(Math.max(3 * SP, marked)); cols.push({ beat: 0, virtual: true }); }
   // A rest over several bars grows less than music does on a loose line.
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
+  const empty = n === 0 && !bar.rests;
+  // A mark over the time signature begins so much earlier.
+  const texts = textsInside(model, bi, cols, n === 0).map((t) => ({ ...t, w: t.w - (timeW && t.overTime && !t.col ? timeW + SIG_PAD + lead : 0) }));
+  const words = wordRoom({ ideal, min }, texts);
   const { rise, even } = evenRuns(ideal, min, runs);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min, rise, even }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
+}
+
+/**
+ * How wide the gaps of a bar should be for its texts: all opened alike, until the
+ * text that needs most ends before the barline. For a text over a later note that
+ * would be in vain if it took more than the bar may give.
+ */
+function wordRoom({ ideal, min }, texts) {
+  const needs = texts.map(({ col, w }) => ({ col, by: solveStretch([{ ideal: ideal.slice(col), min: min.slice(col) }], w) }));
+  const by = Math.max(0, ...needs.filter((t) => !t.col || t.by <= WORDS_WIDEN).map((t) => t.by));
+  return ideal.map((w) => w * by);
 }
 
 /** A bar of rests is about half as wide as the music around it. */
@@ -1012,7 +1158,8 @@ export function sizeEmptyBars(model, sizes) {
     const half = around.length ? around.reduce((a, b) => a + b, 0) / around.length / 2 : 0;
     // Never less than one long note would take, nor swollen beside a cadenza.
     s.ideal[0] = Math.max(idealWidth(model.bars[i].beats), Math.min(12 * SP, half) - s.lead);
-    s.idealSum = s.ideal[0];
+    s.words = wordRoom(s, s.texts);
+    s.idealSum = stretched([s], 1);
   });
   return sizes;
 }
@@ -1062,12 +1209,13 @@ function closest(ideal, needs) {
   return ideal.map((_, i) => x[i + 1] - x[i]);
 }
 
-/** Width of a bar's columns stretched by `f`, those in runs that need it by `lift` at least. */
-const widthAt = ({ min, ideal, rise }, f, lift) => {
-  let s = 0;
-  for (let i = 0; i < ideal.length; i += 1) s += Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0));
-  return s;
-};
+/** The gap after column `i` of a bar stretched by `f`, in a run that needs it by `lift` at least, and wider for the bar's texts. */
+const gapAt = ({
+  min, ideal, rise, words,
+}, i, f, lift) => Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0), words ? Math.min(words[i], ideal[i] * f * WORDS_WIDEN) : 0);
+
+/** Width of a bar's columns, all their gaps together. */
+const widthAt = (bar, f, lift) => bar.ideal.reduce((s, _, i) => s + gapAt(bar, i, f, lift), 0);
 
 /**
  * How far the gaps of a run may open for its sake on a line stretched by `f`: `even`
@@ -1093,8 +1241,10 @@ export function liftAt(bar, f) {
  * The distance from column `i` of a bar to the next when its line is stretched
  * by `f`. From 0 down to -1 the ink gives way: from even runs to the closest columns.
  */
-export const gapWidth = ({ min, least = min, ideal, rise }, i, f, lift) => (f < 0 ? min[i] + f * (min[i] - least[i])
-  : Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0)));
+export const gapWidth = (bar, i, f, lift) => {
+  const { min, least = min } = bar;
+  return f < 0 ? min[i] + f * (min[i] - least[i]) : gapAt(bar, i, f, lift);
+};
 
 /** How far ledger lines reach past the head on a line stretched by `f`. */
 export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEAST);

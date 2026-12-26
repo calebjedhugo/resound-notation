@@ -23,6 +23,12 @@ export function groupSpans(groups, staves) {
   }).filter(({ a, z }) => a <= z);
 }
 
+/** Whether the barlines are drawn on from each staff to the one below it. */
+export function barlinesJoin(groups, staves) {
+  const through = groupSpans(groups, staves).filter(({ g }) => g.barlines !== false && (g.type !== 'square' || g.barlines === true));
+  return staves.map((_, i) => through.some(({ a, z }) => i >= a && i < z));
+}
+
 /**
  * The staves that share one row of pedalling with this one: those of its
  * instrument, which may also be written as unnamed parts under one name. A brace

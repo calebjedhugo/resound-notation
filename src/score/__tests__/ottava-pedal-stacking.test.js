@@ -133,6 +133,25 @@ describe('the row of pedalling', () => {
     expect(s.signs[0].y0).toBeGreaterThan(s.dynamics[0].y1);
   });
 
+  test('has its sign give way to the left if the words after it would just miss the end of the line', () => {
+    const last = `${ped('start')}${words('do not lift pedal')}${note('C3').replace('>64<', '>256<').replace('quarter', 'whole')}`;
+    let moved = 0;
+    const bar = note('C3').repeat(4);
+    for (let width = 360; width <= 800; width += 4) {
+      const s = draw(piano(bar, bar, bar, last), width, { lineBreaks: [0] })[0];
+      const [text] = s.texts;
+      const [sign] = s.signs;
+      const under = s.heads.filter((h) => h.staff === 1).pop();
+      if (sign.x0 < under.x0 - 2) {
+        moved += 1;
+        expect(under.x0 - sign.x0).toBeLessThanOrEqual(1.6 * SP);
+        expect(text.y).toBeCloseTo(sign.y, 1);
+        expect(text.x).toBeGreaterThan(sign.x1);
+      }
+    }
+    expect(moved).toBeGreaterThan(0);
+  });
+
   test('leaves words about the pedal between the staves where they are written', () => {
     const [s] = draw(score([`${words('hold pedal', 1)}${right}<backup><duration>256</duration></backup>${ped('start')}${note('C3').repeat(4)}`], 2), 1000);
     expect(s.texts.filter((t) => t.text === 'hold pedal').map((t) => t.staff)).toEqual([0]);

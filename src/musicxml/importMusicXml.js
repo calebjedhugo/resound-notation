@@ -6,9 +6,11 @@
  * is counted in `report.gaps`, never dropped silently.
  */
 import { dotFactor, fractionToBeats } from '../lib/durationSymbols.js';
+import { noteMarkOf } from '../lib/noteMarks.js';
 import {
   parseXml, child, childrenOf, childText,
 } from './xml.js';
+import { readPageTexts } from './pageTexts.js';
 
 let pointsPerSpace = 4.96; // of the file being read
 
@@ -41,12 +43,13 @@ const BAR_STYLES = {
 // 2-space type goes with symbols of normal size. A music font is 4 spaces tall there.
 const NORMAL = 0.5;
 const SMALL = 0.65 * NORMAL; // the sharp or flat beside a trill
-const METRONOME = NORMAL / 0.7; // texts draw these notes smaller than other symbols
+const MUSIC_PAREN = 0.55;
+const SEGNO = NORMAL / 0.7; // texts draw it smaller than other symbols
 const MAESTRO = {
   '#': ['accidentalSharp', NORMAL], b: ['accidentalFlat', NORMAL], n: ['accidentalNatural', NORMAL],
   I: ['accidentalSharp', SMALL], i: ['accidentalFlat', SMALL],
-  h: ['metNoteHalfUp', METRONOME], q: ['metNoteQuarterUp', METRONOME], e: ['metNote8thUp', METRONOME],
-  x: ['metNote16thUp', METRONOME], '.': ['metAugmentationDot', METRONOME], '%': ['segno', METRONOME],
+  h: ['noteHalfUp', 1], q: ['noteQuarterUp', 1], e: ['note8thUp', 1], x: ['note16thUp', 1],
+  '.': ['metAugmentationDot', 1], '%': ['segno', SEGNO],
   '*': ['keyboardPedalUp', NORMAL],
 };
 const SYMBOL_FONTS = {
@@ -56,6 +59,8 @@ const SYMBOL_FONTS = {
   jazz: MAESTRO,
   webdings: { 5: ['arrowheadBlackUp', 1], 6: ['arrowheadBlackDown', 1] },
 };
+// MaestroTimes, a text font, draws its notes at this share of what the music font has at the same size.
+const MAESTRO_TIMES = 0.78;
 const STAFF_DISTANCE = 80; // tenths between two staves of one part, where the file gives none
 // Looks one part may have alone; double and final barlines belong to the whole score.
 const OWN_BARLINES = new Set(['none', 'short', 'tick', 'dashed', 'dotted']);
@@ -119,6 +124,12 @@ function flag(obj, key, value) {
   else obj[key] = [obj[key], value];
 }
 
+/** A marcato and a dot: Finale places its one sign for both, but gives a dot of its own no placement. */
+function twoSigns(marks) {
+  const [marcato, dot] = ['strong-accent', 'staccato'].map((name) => marks.find((a) => a.name === name));
+  return Boolean(marcato && dot && marcato.attrs.placement && !dot.attrs.placement);
+}
+
 /** Notations that belong to one note or to the whole chord. */
 function readNotations(noteEl, target, ctx, report, where) {
   const events = [];
@@ -158,6 +169,7 @@ function readNotations(noteEl, target, ctx, report, where) {
             if (ARTICULATIONS[a.name]) flag(target.entry, 'articulation', ARTICULATIONS[a.name]);
             else report.add(`articulation ${a.name}`, where);
           }
+          if (twoSigns(n.children)) target.entry.dotApart = true;
           break;
         case 'technical':
           for (const a of n.children) {
@@ -282,35 +294,63 @@ function nestTuplets(items, report) {
   return root.notes;
 }
 
-/** One <words> or <symbol> as runs of text and symbols. */
-function readRuns(d, report, where) {
+const hundredth = (v) => Math.round(v * 100) / 100;
+/** The size of an element's type in staff spaces, if the file gives one. */
+const typeSize = ({ attrs }) => (attrs['font-size'] ? hundredth(Number(attrs['font-size']) / pointsPerSpace) : undefined);
+const fontOf = ({ attrs }) => (attrs['font-family'] || '').split(',')[0].trim();
+
+/** One <words> or <symbol> as runs of text and symbols; `beside` are all those of its direction. */
+function readRuns(d, beside, report, where) {
   const { attrs } = d;
-  const size = attrs['font-size'] ? Number(attrs['font-size']) / pointsPerSpace : undefined;
+  const size = typeSize(d);
   const run = (content, scale = 1) => ({
     ...content,
     ...(attrs['font-style'] === 'italic' ? { italic: true } : {}),
     ...(attrs['font-weight'] === 'bold' ? { bold: true } : {}),
-    ...(size ? { size: Math.round(size * scale * 100) / 100 } : {}),
+    ...(size ? { size: hundredth(size * scale) } : {}),
     ...(attrs.enclosure && attrs.enclosure !== 'none' ? { enclosure: attrs.enclosure } : {}),
   });
-  if (d.name === 'symbol') return [run({ glyph: d.text.trim() })];
-  const font = (attrs['font-family'] || '').split(',')[0].trim();
+  if (d.name === 'symbol') {
+    const glyph = d.text.trim();
+    // Finale names a note that is a letter of a text font, but not the font, nor its size.
+    const words = !size && /^metNote/.test(glyph) && beside.find((w) => fontOf(w) === 'MaestroTimes' && typeSize(w));
+    return [words ? { glyph: glyph.replace('metNote', 'note'), size: hundredth(typeSize(words) * MAESTRO_TIMES) } : run({ glyph })];
+  }
+  const font = fontOf(d);
   const symbols = SYMBOL_FONTS[font.toLowerCase()];
   if (!symbols) return [run({ text: d.text })];
-  // Spaces and parentheses are the same in every font.
+  // Spaces and parentheses stay text; those of a music font are smaller than the size of its type says.
   return (d.text.match(/[\s()]+|[^\s()]/gu) || []).flatMap((c) => {
-    if (/[\s()]/.test(c)) return [run({ text: c })];
+    if (/[\s()]/.test(c)) return [run({ text: c }, MUSIC_PAREN)];
     if (symbols[c]) return [run({ glyph: symbols[c][0] }, symbols[c][1])];
     report.add(`character "${c}" in the font ${font}`, where);
     return [];
   });
 }
 
-function readDirection(el, report, where) {
+/**
+ * The sizes of a metronome mark: a text font has its note and number in one
+ * type, the music font only the note, and Finale sets the number half as large.
+ */
+function metronomeSizes(d) {
+  const size = typeSize(d);
+  if (!size) return {};
+  return SYMBOL_FONTS[fontOf(d).toLowerCase()] ? { size: Math.max(2, size / 2), noteSize: size } : { size };
+}
+
+/** How a rehearsal letter looks, as far as the file says. */
+const letterType = (d) => ({ ...(typeSize(d) ? { size: typeSize(d) } : {}), ...(d.attrs['font-weight'] ? { bold: d.attrs['font-weight'] === 'bold' } : {}) });
+
+/** A letter or a number in a box marks a place in the piece; other boxed words tell a player something. */
+const REHEARSAL = /^\s*([A-Z]|\d+)\s*$/;
+
+/** `lead` is the top part, where the rehearsal letters are. */
+function readDirection(el, report, where, lead) {
   const out = [];
   const placement = el.attrs.placement;
-  const system = el.attrs.system === 'only-top' || el.attrs.system === 'also-top' || el.attrs.directive === 'yes';
-  const base = { ...(placement ? { placement } : {}), ...(system ? { system: true } : {}) };
+  const base = { ...(placement ? { placement } : {}), ...(el.attrs.system === 'only-top' || el.attrs.system === 'also-top' ? { system: true } : {}) };
+  // Finale repeats a mark of the system over other staves, and says no more of the copy than that it is a tempo mark.
+  const directive = el.attrs.directive === 'yes' && !base.system ? { directive: true } : {};
   const sound = child(el, 'sound');
   const playTempo = sound && sound.attrs.tempo ? { playTempo: Number(sound.attrs.tempo) } : {};
   let runs = null;
@@ -318,15 +358,17 @@ function readDirection(el, report, where) {
     if (runs && runs.length === 1 && !runs[0].enclosure && (runs[0].text || '').trim() === 'n') {
       const { italic = false, bold = false, size } = runs[0];
       out.push({ dynamic: 'n', italic, bold, ...(size ? { size } : {}), ...base }); // niente
-    } else if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base });
-    else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
+    } else if (runs && runs.length === 1 && lead && runs[0].enclosure && REHEARSAL.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base, ...(runs[0].size ? { size: runs[0].size, bold: Boolean(runs[0].bold) } : {}) });
+    else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...directive, ...playTempo });
     runs = null;
   };
-  for (const dt of childrenOf(el, 'direction-type')) {
+  const types = childrenOf(el, 'direction-type');
+  const texts = types.flatMap((dt) => childrenOf(dt, 'words'));
+  for (const dt of types) {
     for (const d of dt.children) {
       const { type, number = '1' } = d.attrs;
       if (d.name === 'words' || d.name === 'symbol') {
-        for (const run of readRuns(d, report, where)) {
+        for (const run of readRuns(d, texts, report, where)) {
           if (/^keyboardPedal(Ped|Up)$/.test(run.glyph)) {
             flushText();
             out.push({ pedal: run.glyph === 'keyboardPedalPed' ? 'start' : 'stop', ...base });
@@ -354,12 +396,12 @@ function readDirection(el, report, where) {
           const units = childrenOf(d, 'beat-unit').map((u) => LENGTHS[u.text.trim()]);
           const dots = childrenOf(d, 'beat-unit-dot').length;
           const per = childText(d, 'per-minute');
-          if (units.length === 1 && per) out.push({ tempo: { beat: units[0], ...(dots ? { dotted: dots } : {}), bpm: per }, ...base, ...playTempo });
-          else if (units.length === 2) out.push({ tempo: { beat: units[0], equals: units[1] }, ...base });
+          if (units.length === 1 && per) out.push({ tempo: { beat: units[0], ...(dots ? { dotted: dots } : {}), bpm: per, ...metronomeSizes(d) }, ...base, ...playTempo });
+          else if (units.length === 2) out.push({ tempo: { beat: units[0], equals: units[1], ...metronomeSizes(d) }, ...base });
           else report.add('metronome mark with an unusual form', where);
           break;
         }
-        case 'rehearsal': out.push({ rehearsal: d.text.trim(), ...base, ...(d.attrs.enclosure ? { enclosure: d.attrs.enclosure } : {}) }); break;
+        case 'rehearsal': out.push({ rehearsal: d.text.trim(), ...base, ...letterType(d), ...(d.attrs.enclosure ? { enclosure: d.attrs.enclosure } : {}) }); break;
         case 'bracket':
         case 'dashes':
           if (type !== 'continue') {
@@ -379,6 +421,8 @@ function readDirection(el, report, where) {
     }
   }
   flushText();
+  // `also-top` stands over its own staff as well.
+  if (el.attrs.system === 'also-top') out.push(...out.filter((x) => x.text || x.tempo).map(({ system, ...own }) => own));
   return out;
 }
 
@@ -420,7 +464,7 @@ function takeBuzzRolls(m) {
 }
 
 /** One part's measures: timed entries and directions per staff, in beats. */
-function readPart(partEl, partId, report, grid, distances) {
+function readPart(partEl, partId, report, grid, distances, lead) {
   let divisions = 1;
   let staffCount = 1;
   let symbol; // the sign at the left of the part's own staves
@@ -471,7 +515,7 @@ function readPart(partEl, partId, report, grid, distances) {
             if (fifths === undefined) report.add('non-traditional key signature', where);
             else {
               const mode = childText(a, 'mode') || 'none';
-              m.keys.push({ beat: pos, staff, key: KEYS[num(fifths) + 7] || 'C', mode: mode === 'none' ? undefined : mode, hidden: a.attrs['print-object'] === 'no' });
+              m.keys.push({ beat: pos, staff, signs: Math.abs(num(fifths)), key: KEYS[num(fifths) + 7] || 'C', mode: mode === 'none' ? undefined : mode, hidden: a.attrs['print-object'] === 'no' });
             }
           } else if (a.name === 'time') {
             const beats = childrenOf(a, 'beats').map((b) => b.text.trim());
@@ -520,7 +564,7 @@ function readPart(partEl, partId, report, grid, distances) {
         const beat = pos + num(childText(el, 'offset')) / divisions;
         const staff = staffUnder(el, staffCount, spread);
         const moved = staff !== num(childText(el, 'staff'), 1);
-        for (const element of readDirection(el, report, where)) {
+        for (const element of readDirection(el, report, where, lead)) {
           if (moved) element.placement = 'below';
           const mark = {
             beat, staff, element, wrap: OFFSET_RANGE / divisions, voice: childText(el, 'voice'),
@@ -825,6 +869,61 @@ function joinTrillAccidentals(m) {
   });
 }
 
+const PARENS = { '(': 'left', ')': 'right', noteheadParenthesisLeft: 'left', noteheadParenthesisRight: 'right' };
+
+/** Which parenthesis a text is that consists of nothing else. */
+function parenthesisOf({ text }) {
+  const [run, more] = Array.isArray(text) ? text.filter((r) => r.glyph || r.text.trim()) : [];
+  return run && !more ? PARENS[run.glyph || run.text.trim()] : undefined;
+}
+
+/**
+ * Finale writes parentheses as two marks. On one beat they enclose the dynamic
+ * written between them, else the breath mark, the dynamic or the note there; on
+ * two beats all the notes from the first to the last. With nothing to enclose
+ * they are one text.
+ */
+function joinParentheses(part, measures) {
+  const marks = part.measures.flatMap((m) => m.markers).sort((a, b) => a.at - b.at);
+  const pairs = [];
+  const open = new Map();
+  for (const mark of marks) {
+    const side = parenthesisOf(mark.element);
+    if (side === 'right' && open.has(mark.staff)) pairs.push([open.get(mark.staff), mark]);
+    if (side) open.delete(mark.staff);
+    if (side === 'left') open.set(mark.staff, mark);
+  }
+  if (!pairs.length) return;
+  let at = 0;
+  const notes = part.measures.flatMap((m, mi) => {
+    at += measures[mi].beats;
+    return [...m.voices.values()].flat().filter((e) => e.notes.some((n) => (n.pitch || n.unpitched) && !n.hidden)).map((e) => ({ e, at: at - measures[mi].beats + e.beat }));
+  });
+  for (const [left, right] of pairs) {
+    const here = (x) => Math.abs(x.at - left.at) < EPS;
+    const own = notes.filter(({ e }) => e.staff === left.staff).sort((a, b) => a.at - b.at || (b.e.voice === left.voice) - (a.e.voice === left.voice));
+    const first = own.find((x) => x.at > left.at - EPS);
+    const last = own.filter((x) => x.at < right.at + EPS && x.e.voice === (first || x).e.voice).pop();
+    const dynamics = marks.filter((x) => x.staff === left.staff && x.element.dynamic !== undefined && here(x));
+    const between = dynamics.find((x) => marks.indexOf(x) > marks.indexOf(left) && marks.indexOf(x) < marks.indexOf(right));
+    const breath = own.find((x) => here(x) && [].concat(x.e.props.articulation).some((a) => a === 'breath' || a === 'caesura'));
+    const drop = [left, right];
+    if (here(right) && (between || (!breath && dynamics.length))) (between || dynamics[0]).element.parens = true;
+    else if (here(right) && breath) breath.e.props.signParens = true;
+    else if (first && first === last && (here(first) || !here(right))) first.e.notes.forEach((n) => { n.headParens = true; });
+    else if (first && last && first.at < last.at) {
+      // The first note of a chord is its lowest, where Finale has the sign.
+      const [start, end] = [(first.e.graces || [])[0] || first.e, (last.e.gracesAfter || []).slice(-1)[0] || last.e];
+      start.notes[0].headParens = 'left';
+      end.notes[0].headParens = 'right';
+    } else {
+      left.element.text = [...left.element.text, { text: ' ' }, ...right.element.text];
+      drop.shift();
+    }
+    part.measures.forEach((m) => { m.markers = m.markers.filter((x) => !drop.includes(x)); });
+  }
+}
+
 /** A staff without lines from first bar to last and without a visible note, there to make room. */
 const isSpacer = (part) => part.staffCount === 1 && ((part.measures[0] || {}).staffLines || []).length > 0
   && part.measures.every((m) => (m.staffLines || []).every((l) => l.lines === 0)
@@ -982,7 +1081,7 @@ export function importMusicXml(xml) {
     });
   }
   const distances = staffDistances(child(root, 'defaults'));
-  const parts = childrenOf(root, 'part').map((p) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid, distances) }));
+  const parts = childrenOf(root, 'part').map((p, i) => ({ id: p.attrs.id, ...readPart(p, p.attrs.id, report, grid, distances, i === 0) }));
 
   // The measure grid: a full bar, or its content where the bar is short or long.
   const meters = readMeters(parts, grid.length);
@@ -1005,8 +1104,12 @@ export function importMusicXml(xml) {
   for (const part of parts) {
     settleMarkers(part.measures, measures, fullBeats);
     part.measures.forEach(joinTrillAccidentals);
+    joinParentheses(part, measures);
   }
-  returnHairpins(parts.filter((part) => !isSpacer(part)), measures);
+  const shownParts = parts.filter((part) => !isSpacer(part));
+  returnHairpins(shownParts, measures);
+  const { footnotes, texts } = readPageTexts(root, shownParts, report, (d, beside) => readRuns(d, beside, report, 'page'));
+  for (const { part, mi, beat, staff, element } of texts) part.measures[mi].markers.push({ beat, staff, element });
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -1083,7 +1186,9 @@ export function importMusicXml(xml) {
             });
           }
           keepTime(items, beats);
-          let stream = items;
+          // A harmonic or a fingering goes with its own voice, every other direction with the first.
+          const markers = m.markers.filter((x) => x.staff === staff && Math.max(0, noteMarkOf(x.element) ? names.indexOf(x.voice) : 0) === slot);
+          let stream = withMarkers(items, markers);
           if (slot === 0) {
             const own = (x) => x.staff === staff || x.staff === null;
             const clefs = m.clefs.filter(own);
@@ -1108,7 +1213,7 @@ export function importMusicXml(xml) {
               ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
               ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.keyMode ? { keyMode: k.keyMode } : {}), ...(k.hidden ? { hidden: true } : {}) } })),
               ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
-              ...m.markers.filter((x) => x.staff === staff),
+              ...markers,
             ]);
           }
           slotNotes[slot].push(...nestTuplets(stream, report));
@@ -1164,6 +1269,7 @@ export function importMusicXml(xml) {
     measures,
     voices,
     staffGroups: readStaffGroups(partList, voiceIdsByPart, info),
+    ...(footnotes.length ? { footnotes } : {}),
   };
   return { song, report: { gaps: report.toJSON() } };
 }
