@@ -8,6 +8,8 @@ import { SCORE_GLYPHS, DRAWN_GLYPHS } from '../assets/scoreGlyphs.js';
 
 export const SP = 20;
 export const FU = 0.08; // px per font unit
+/** Size of cue notes, and of the marks and words that belong to them. */
+export const CUE = 0.75;
 
 const prefixed = (prefix, table) => Object.fromEntries(Object.entries(table).map(([k, v]) => [prefix + k, v]));
 
@@ -65,15 +67,16 @@ export const GLYPHS = {
 };
 
 /** Ink box of a glyph drawn at the origin, in px, y down. */
-export function box(name) {
+export function box(name, scale = 1) {
   const g = GLYPHS[name];
   if (!g) throw new Error(`No glyph "${name}".`);
   const b = g.bbox;
+  const k = FU * scale;
   return {
-    x0: b.xMin * FU, x1: b.xMax * FU, y0: -b.yMax * FU, y1: -b.yMin * FU,
+    x0: b.xMin * k, x1: b.xMax * k, y0: -b.yMax * k, y1: -b.yMin * k,
   };
 }
-export const width = (name) => { const b = box(name); return b.x1 - b.x0; };
+export const width = (name, scale = 1) => { const b = box(name, scale); return b.x1 - b.x0; };
 
 // Times advance widths, in em. The renderer sets its text in a Times-like
 // face, and a DOM-free layout has to know text widths up front.

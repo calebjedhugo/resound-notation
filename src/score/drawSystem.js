@@ -9,10 +9,10 @@ import {
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
-  SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
+  SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, HEAD_W, GRACE, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS,
+  columnAt, GLISS_GAP, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -634,24 +634,24 @@ export class SystemDrawer {
       const mid = this.middleOf(b);
       const y = (this.linesAt(e.staff, e.at) === 1 ? 40 : 20) + (sb.polyphonic ? -SP : 0);
       const g = e.dur > 6 && b.bar.time && b.bar.time[0] / b.bar.time[1] >= 2 ? 'rest-whole' : 'rest-whole';
-      out.push(this.glyph(g, mid - width(g) / 2, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
+      out.push(this.glyph(g, mid - width(g, e.scale) / 2, y, e.scale, ` class="rest" data-beat="${r1(e.at)}"`));
       s.sky.add(mid - 12, mid + 12, y, y + 12);
-      e.x = mid - width(g) / 2;
+      e.x = mid - width(g, e.scale) / 2;
       s.rests.push(e);
       return;
     }
     let x = this.entryX(e);
     const g = restGlyph(e.value);
+    const bx = box(g, e.scale);
     let y = g === 'rest-whole' && this.linesAt(e.staff, e.at) !== 1 ? 20 : 40;
     // Voices that rest together share one rest, in the middle.
     const alike = sb.entries.filter((o) => o.rest && !o.hidden && !o.fullMeasure && Math.abs(o.at - e.at) < EPS && o.restPos === undefined && Math.abs(o.dur - e.dur) < EPS);
     const shared = e.restPos === undefined && alike.length > 1 && !sb.entries.some((o) => !o.rest && !o.hidden && o.at < e.at + e.dur - EPS && o.at + o.dur > e.at + EPS);
-    if (shared && alike[0] !== e) return;
+    if (shared && (alike.find((o) => !o.cue) || alike[0]) !== e) return;
     if (shared) { /* stays centred */ } else if (e.restPos !== undefined) y = yOf(Math.round(e.restPos / 2) * 2) - (g === 'rest-whole' ? 20 : 0);
     else if (sb.polyphonic) {
       y += (e.rank % 2 === 0 ? -1 : 1) * SP;
       // Step clear of the other voice's notes at this beat.
-      const bx = box(g);
       for (const o of sb.entries) {
         if (o === e || o.rest || o.hidden || o.at > e.at + e.dur - EPS || o.at + o.dur < e.at + EPS) continue; // eslint-disable-line no-continue
         const ys = o.notes.map((n) => yOf(n.pos));
@@ -659,14 +659,13 @@ export class SystemDrawer {
         else while (y + bx.y0 < Math.max(...ys) + 12) y += SP;
       }
     }
-    if (late) [x, y] = this.clearRest(sb, e, x, y, box(g));
+    if (late) [x, y] = this.clearRest(sb, e, x, y, bx);
     e.x = x;
     s.rests.push(e);
-    out.push(this.glyph(g, x, y, 1, ` class="rest" data-beat="${r1(e.at)}"`));
-    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g) + 6, y, this.pen.ledger));
-    const bx = box(g);
+    out.push(this.glyph(g, x, y, e.scale, ` class="rest" data-beat="${r1(e.at)}"`));
+    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g, e.scale) + 6, y, this.pen.ledger));
     s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
-    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + 7 + i * DOT_PITCH, y + (g === 'rest-whole' ? 10 : -10)));
+    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + (7 + i * DOT_PITCH) * e.scale, y + (g === 'rest-whole' ? 10 : -10), e.scale));
     e.top = y + bx.y0;
     e.bottom = y + bx.y1;
   }
@@ -853,9 +852,12 @@ export class SystemDrawer {
       const along = (i) => (list[i].absX - list[0].absX) / (list[list.length - 1].absX - list[0].absX);
       const dir = list[0].stemDown ? 1 : -1;
       const half = this.pen.graceStem / 2;
+      const small = list[0].cueScale;
+      const scale = graceScale(list[0]);
+      const slash = Object.fromEntries(Object.entries(SLASH).map(([part, v]) => [part, v * small]));
       const tips = list.map((g) => {
         const ys = g.heads.map((h) => h.y);
-        return dir > 0 ? Math.max(...ys) + GRACE_STEM : Math.min(...ys) - GRACE_STEM;
+        return dir > 0 ? Math.max(...ys) + GRACE_STEM * small : Math.min(...ys) - GRACE_STEM * small;
       });
       let a = tips[0];
       let z = tips[tips.length - 1];
@@ -870,7 +872,7 @@ export class SystemDrawer {
         const led = new Map();
         for (const h of g.heads) {
           if (h.accidental) parts.push(this.accidental(h.accidental, gx));
-          parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
+          parts.push(this.glyph(h.glyph, gx + h.dx, h.y, scale, ' class="note-head grace"'));
           if (h.parens) { parts.push(this.parens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
@@ -880,28 +882,28 @@ export class SystemDrawer {
         g.top = Math.min(...g.heads.map((h) => h.y)) - 7;
         g.bottom = Math.max(...g.heads.map((h) => h.y)) + 7;
         if (!g.value.stem) return;
-        const sx = dir > 0 ? gx + half : gx + HEAD_W * GRACE - half - 0.35;
+        const sx = dir > 0 ? gx + half : gx + HEAD_W * scale - half - 0.35;
         const tip = beamed ? a + (z - a) * along(i) : tips[i];
         g.stemX = sx;
         g.tip = tip;
         if (g.src.stem === 'none') return;
         parts.push(line(sx, dir > 0 ? Math.min(...g.heads.map((h) => h.y)) : Math.max(...g.heads.map((h) => h.y)), sx, tip, this.pen.graceStem));
         const slashed = !beamed && g.value.flags > 0 && g.type === 'acciaccatura';
-        s.sky.add(sx - 1, sx + (slashed ? SLASH.right : !beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
+        s.sky.add(sx - 1, sx + (slashed ? slash.right : !beamed && g.value.flags ? 15 : 1), Math.min(tip, g.top), Math.max(tip, g.bottom));
         if (!beamed && g.value.flags) {
-          parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - half, tip, GRACE));
-          if (slashed) parts.push(this.graceSlash(sx, tip - dir * (SLASH.flag + SLASH.rise), tip - dir * SLASH.flag));
+          parts.push(this.glyph(`flag${['', '8th', '16th', '32nd'][Math.min(3, g.value.flags)]}${dir > 0 ? 'Down' : 'Up'}`, sx - half, tip, scale));
+          if (slashed) parts.push(this.graceSlash(sx, tip - dir * (slash.flag + slash.rise), tip - dir * slash.flag, slash));
         }
       });
       if (beamed) {
         const xs = list.map((g) => g.stemX);
         const yAt = (x) => a + ((z - a) * (x - xs[0])) / (xs[xs.length - 1] - xs[0]);
-        parts.push(this.beamStrokes(list, xs, yAt, dir, { small: GRACE_BEAM, stem: this.pen.graceStem }));
+        parts.push(this.beamStrokes(list, xs, yAt, dir, { small: GRACE_BEAM * small, stem: this.pen.graceStem }));
         if (list[0].type === 'acciaccatura') {
-          const from = a - dir * (SLASH.rise - SLASH.past + (list[0].value.flags - 1) * (BEAM + BEAM_GAP) * GRACE_BEAM);
-          const to = (dir > 0 ? Math.max : Math.min)(a, yAt(xs[0] + SLASH.right)) + dir * SLASH.past;
-          parts.push(this.graceSlash(xs[0], from, to));
-          s.sky.add(xs[0] - 1, xs[0] + SLASH.right, Math.min(from, to), Math.max(from, to));
+          const from = a - dir * (slash.rise - slash.past + (list[0].value.flags - 1) * (BEAM + BEAM_GAP) * GRACE_BEAM * small);
+          const to = (dir > 0 ? Math.max : Math.min)(a, yAt(xs[0] + slash.right)) + dir * slash.past;
+          parts.push(this.graceSlash(xs[0], from, to, slash));
+          s.sky.add(xs[0] - 1, xs[0] + slash.right, Math.min(from, to), Math.max(from, to));
         }
       }
       if (s !== home) s.late.push(parts.join(''));
@@ -912,8 +914,8 @@ export class SystemDrawer {
    * The slash through a grace's stem and its flag or beam. Going right it leaves the
    * heads: it rises on a stem up and falls on a stem down.
    */
-  graceSlash(stemX, from, to) {
-    return line(stemX - SLASH.left, from, stemX + SLASH.right, to, SLASH.thick, ' class="grace-slash"');
+  graceSlash(stemX, from, to, slash) {
+    return line(stemX - slash.left, from, stemX + slash.right, to, slash.thick, ' class="grace-slash"');
   }
 
   /** The wave left of a rolled chord, clear past its outer noteheads. */
@@ -981,7 +983,7 @@ export class SystemDrawer {
     const dir = notes[0].stemDown ? 1 : -1;
     const index = this.stavesOf(notes)[dir > 0 ? 1 : 0];
     const t = this.staves[index];
-    const small = notes.every((e) => e.cue) ? 0.75 : 1;
+    const small = notes.every((e) => e.cue) ? CUE : 1;
     const outer = notes.map((e) => e.heads.filter((h) => h.note.staff.index === index).map((h) => dir * h.y)).filter((ys) => ys.length).map((ys) => Math.max(...ys));
     const runs = this.beamRuns(notes, notes.map((e) => e.stemX), { small, ends });
     const { xa, xb } = runs[0];
@@ -1009,7 +1011,7 @@ export class SystemDrawer {
     const before = shown.filter((e) => !e.rest && e.bar < this.first).pop();
     const after = shown.find((e) => !e.rest && e.bar > this.last);
     const last = here[here.length - 1];
-    const right = () => this.entryX(last) + (last.rest ? width(restGlyph(last.value)) : HEAD_W * last.scale);
+    const right = () => this.entryX(last) + (last.rest ? width(restGlyph(last.value), last.scale) : HEAD_W * last.scale);
     return {
       before: before && { e: before, x: this.entryX(here[0]) - BREAK_BEFORE },
       after: after && { e: after, x: Math.min(right() + BREAK_AFTER, this.bars[this.bars.length - 1].contentEnd - BREAK_CLEAR) },
@@ -1043,7 +1045,7 @@ export class SystemDrawer {
     const xs = notes.map((e) => e.stemX);
     const span = xs[n - 1] - xs[0] || 1;
     const maxFlags = Math.max(...notes.map(strokeCount));
-    const small = notes.every((e) => e.cue) ? 0.75 : 1;
+    const small = notes.every((e) => e.cue) ? CUE : 1;
     const heads = near.map((y) => (dir * (y - 40)) / SP);
     const signs = notes.map(tremoloSign);
     const least = notes.map((e, i) => (signs[i] ? heads[i] + tremoloStem(e, signs[i], beamDepth(e.value.flags, small)) / SP : -Infinity));
@@ -1424,7 +1426,7 @@ export class SystemDrawer {
 
   /** A grace note as `drawTies` sees a note. */
   tiedGrace(e, g) {
-    return { ...e, sys: g.sys, x: g.absX, heads: g.heads, stemX: g.stemX, stemDown: g.stemDown, value: g.value, el: g.src, beam: g.beam, dots: 0, articulations: [], scale: GRACE };
+    return { ...e, sys: g.sys, x: g.absX, heads: g.heads, stemX: g.stemX, stemDown: g.stemDown, value: g.value, el: g.src, beam: g.beam, dots: 0, articulations: [], scale: graceScale(g) };
   }
 
   drawTies(s) {
@@ -1829,7 +1831,8 @@ export class SystemDrawer {
       if (e.forced && !e.alone) above = e.forced === 'up';
       else if (slurs.length && slurs.every((q) => q.up === slurs[0].up)) above = !slurs[0].up;
       const dir = above ? -1 : 1;
-      const cx = g.absX + (HEAD_W * GRACE) / 2;
+      const scale = graceScale(g);
+      const cx = g.absX + (HEAD_W * scale) / 2;
       const outside = strong || (g.value.stem && above !== g.stemDown);
       let y = above ? g.top : g.bottom;
       const [top, bottom] = this.staffEdges(s, cx);
@@ -1838,13 +1841,13 @@ export class SystemDrawer {
       for (const a of marks) {
         const name = `${a}${above ? 'Above' : 'Below'}`;
         const m = box(name);
-        const h = (m.y1 - m.y0) * GRACE;
-        const w = (m.x1 - m.x0) * GRACE;
+        const h = (m.y1 - m.y0) * scale;
+        const w = (m.x1 - m.x0) * scale;
         let at = y + dir * gap;
         // Beside the head: the middle of the nearest free space, never on a staff or ledger line.
         const mid = y + dir * (h / 2 + 1.5);
         if (!outside && (above ? mid > top : mid < bottom)) at = (above ? Math.floor : Math.ceil)((mid - 10) / SP) * SP + 10 - dir * (h / 2);
-        s.late.push(this.glyph(name, cx - w / 2 - m.x0 * GRACE, at - (above ? m.y1 : m.y0) * GRACE, GRACE, ' class="articulation"'));
+        s.late.push(this.glyph(name, cx - w / 2 - m.x0 * scale, at - (above ? m.y1 : m.y0) * scale, scale, ' class="articulation"'));
         y = at + dir * h;
         s.sky.add(cx - w / 2, cx + w / 2, Math.min(at, y), Math.max(at, y));
         if (outside) gap = 0.15 * SP;
@@ -1867,7 +1870,7 @@ export class SystemDrawer {
   slurAnchor(end, up, isStart) {
     const { e, g } = end;
     if (g && g.tip !== undefined && up !== Boolean(g.stemDown)) return { x: g.stemX + (isStart ? 5 : -2), y: g.tip + (up ? -7 : 7) };
-    if (g) return { x: g.absX + (HEAD_W * GRACE) / 2, y: this.offLine(up ? g.top - 9 : g.bottom + 9, up) };
+    if (g) return { x: g.absX + (HEAD_W * graceScale(g)) / 2, y: this.offLine(up ? g.top - 9 : g.bottom + 9, up) };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
     if (e.diamond && e.diamond.above === up) return { x: e.diamond.x + (isStart ? 1 : -1) * (e.diamond.w + 4), y: e.diamond.y };
     const stemThere = e.value.stem && e.stemTip !== undefined && (up ? !e.stemDown : e.stemDown);
@@ -2359,16 +2362,16 @@ export class SystemDrawer {
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
     const held = new Set();
     for (const e of all) {
-      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 : e.axis);
+      const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 * e.scale : e.axis);
       const below = e.forced === 'down' && !e.alone;
-      const put = (name, above = !below) => this.putOrnament(s, name, cx, above);
+      const put = (name, above = !below) => this.putOrnament(s, name, cx, above, { scale: e.scale });
       for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
       for (const o of e.ornaments) if (o !== 'trill') put({ turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o], true);
       if (!e.ornaments.includes('trill')) this.drawOrnamentAccidental(s, e, cx);
       if (e.articulations.includes('fermata')) {
         const under = e.el.fermataSide ? e.el.fermataSide === 'below' : below;
         const spot = `${under}|${Math.round(e.at * 1000)}`;
-        if (!held.has(spot)) this.putOrnament(s, `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, cx, !under, Infinity, FERMATA_AIR / 2);
+        if (!held.has(spot)) this.putOrnament(s, `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2 });
         held.add(spot); // two voices may share one fermata
       }
     }
@@ -2380,10 +2383,12 @@ export class SystemDrawer {
       const line_ = lines.find((t) => t.from === e);
       const x1 = line_ ? this.trillLine(all, line_, x0) : null;
       const sign = trillAccidental(e, cx);
-      const base = this.putOrnament(s, TRILL, cx, true, Math.min(
-        x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity,
-        sign ? Math.min(-6, s.sky.topIn(sign.x0, sign.x1) - 4) - sign.y1 : Infinity,
-      ));
+      const base = this.putOrnament(s, TRILL, cx, true, {
+        floor: Math.min(
+          x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity,
+          sign ? Math.min(-6, s.sky.topIn(sign.x0, sign.x1) - 4) - sign.y1 : Infinity,
+        ),
+      });
       if (sign) {
         s.out.push(this.glyph(sign.name, sign.x, base + sign.y, TRILL_NOTE, ' class="ornament"'));
         s.sky.add(sign.x0, sign.x1, base + sign.y0, base + sign.y1);
@@ -2400,11 +2405,11 @@ export class SystemDrawer {
   }
 
   /** An ornament or the like centred on cx; its baseline is no lower than `floor`; `air` as in `outside`. Returns the baseline. */
-  putOrnament(s, name, cx, above, floor = Infinity, air = null) {
-    const b = box(name);
+  putOrnament(s, name, cx, above, { floor = Infinity, air = null, scale = 1 } = {}) {
+    const b = box(name, scale);
     const w = b.x1 - b.x0;
     const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, Math.max(6, -floor - b.y1), air);
-    s.out.push(this.glyph(name, cx - w / 2 - b.x0, y0 - b.y0, 1, ' class="ornament"'));
+    s.out.push(this.glyph(name, cx - w / 2 - b.x0, y0 - b.y0, scale, ' class="ornament"'));
     return y0 - b.y0;
   }
 
@@ -2447,7 +2452,7 @@ export class SystemDrawer {
 
   /** Both edges of a note or rest, with accidentals, ledger lines, dots, flag, graces and the breath after it. */
   inkOf(e) {
-    const ink = e.heads ? headInk(e, e.scale, hasFlag(e), e.x) : [{ x0: e.x, x1: e.x + width(restGlyph(e.value)) + (e.dots ? 7 + e.dots * DOT_PITCH : 0) }];
+    const ink = e.heads ? headInk(e, e.scale, hasFlag(e), e.x) : [{ x0: e.x, x1: e.x + width(restGlyph(e.value), e.scale) + (e.dots ? (7 + e.dots * DOT_PITCH) * e.scale : 0) }];
     const signs = (e.signs || []).map((q) => q.absX + q.w);
     return [Math.min(...ink.map((k) => k.x0), this.leftOfGraces(e, false)), Math.max(...ink.map((k) => k.x1), ...signs)];
   }
@@ -2464,8 +2469,10 @@ export class SystemDrawer {
    * under a slur that leaves it room.
    */
   drawBreaths(s) {
-    for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const { glyph, absX, w, parens } of e.signs) {
-      const m = box(glyph);
+    for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const {
+      glyph, scale, absX, w, parens,
+    } of e.signs) {
+      const m = box(glyph, scale);
       const comma = glyph === 'breathMarkComma';
       const top = (o) => Math.min(Infinity, ...(o.heads || []).filter((h) => h.note.staff === s.staff).map((h) => h.y));
       const next = !comma && s.staff.bars[b.bi].entries.find((o) => !o.hidden && o.x > absX);
@@ -2479,7 +2486,7 @@ export class SystemDrawer {
       const past = parens ? parens.half - (m.y1 - m.y0) / 2 : 0;
       if (comma) y = this.breathHeight(s, absX, absX + w, y + past, m.y1 - m.y0 + 2 * past) - past;
       else if (ink < 0) y = Math.min(y, ink - SP / 2);
-      s.out.push(this.glyph(glyph, absX + (parens ? parens.room : 0) - m.x0, y, 1, ` class="${comma ? 'breath' : 'caesura'}"`));
+      s.out.push(this.glyph(glyph, absX + (parens ? parens.room : 0) - m.x0, y, scale, ` class="${comma ? 'breath' : 'caesura'}"`));
       if (parens) s.out.push(this.parens({ ...parens, x0: 0, x1: w, y0: y + middle, y1: y + middle }, absX, 'mark'));
       s.sky.add(absX, absX + w, y + m.y0 - past, y + past);
     }
@@ -2683,19 +2690,19 @@ export class SystemDrawer {
   /** An f leans over its neighbour, so its advance is less than its ink. */
   dynAdvance(c) { return box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0); }
 
-  dynamicSize(text, parens) {
+  dynamicSize(text, parens, scale = 1) {
     const letters = [...text];
     // An f leans into the curve of the parenthesis after it.
     const [left, right] = parens ? [DYNAMIC_PARENS.room, DYNAMIC_PARENS.room + (/f$/.test(text) ? F_LEAN / 2 : 0)] : [0, 0];
-    const size = (w, more) => ({ w: left + w + right, left, parens, ...more });
+    const size = (w, more) => ({ w: (left + w + right) * scale, left: left * scale, parens, scale, ...more });
     if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return size(textWidth(text, 32, { bold: true }), { text: true });
     return size(letters.reduce((a, c) => a + this.dynAdvance(c), 0) - box(`dyn-${letters[0]}`).x0, { letters });
   }
 
   /** How far a dynamic reaches above and below its baseline. */
-  dynamicInk({ letters, parens }) {
-    const boxes = [...(letters || []), ...(parens ? ['f'] : [])].map((c) => box(`dyn-${c}`));
-    return letters ? [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))] : [-24, 10];
+  dynamicInk({ letters, parens, scale }) {
+    const boxes = [...(letters || []), ...(parens ? ['f'] : [])].map((c) => box(`dyn-${c}`, scale));
+    return letters ? [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))] : [-24 * scale, 10 * scale];
   }
 
   /**
@@ -2945,12 +2952,13 @@ export class SystemDrawer {
   /** Dynamics and the hairpins between them share one line. */
   drawDynamics(s) {
     let items = [];
-    const add = (at, cx, el, above) => {
-      const size = this.dynamicSize(String(el.dynamic), el.parens);
+    const add = (at, x, el, above, scale = 1) => {
+      const size = this.dynamicSize(String(el.dynamic), el.parens, scale);
+      const cx = x + (HEAD_W * scale) / 2;
       items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
     };
-    for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at) + HEAD_W / 2, m.el, m.el.placement === 'above');
-    for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e.at, e.x + HEAD_W / 2, { dynamic }, false);
+    for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at), m.el, m.el.placement === 'above', m.scale);
+    for (const e of this.staffEntries(s)) for (const dynamic of [].concat(e.el.dynamics || [])) add(e.at, e.x, { dynamic }, false, e.scale);
     items.push(...(s.guests || []));
     // The same mark twice at one spot is printed once.
     items = items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
@@ -3036,13 +3044,14 @@ export class SystemDrawer {
       s.sky.add(it.x0, it.x1, y + it.word.low - it.word.h, y + it.word.low, LABEL);
       return;
     }
-    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0 + it.size.left)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
+    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0 + it.size.left)}" y="${r1(y)}" font-size="${r1(32 * it.size.scale)}" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
-      let x = it.x0 + it.size.left - box(`dyn-${it.size.letters[0]}`).x0;
-      s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
+      const { scale } = it.size;
+      let x = it.x0 + it.size.left - box(`dyn-${it.size.letters[0]}`, scale).x0;
+      s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y, scale); x += this.dynAdvance(c) * scale; return g; }).join('')}</g>`);
     }
     const [top, bottom] = this.dynamicInk(it.size);
-    if (it.size.parens) s.out.push(this.parens({ ...DYNAMIC_PARENS, x0: 0, x1: it.size.w, y0: y + top, y1: y + bottom }, it.x0, 'mark'));
+    if (it.size.parens) s.out.push(this.parens({ scale: DYNAMIC_PARENS.scale * it.size.scale, w: DYNAMIC_PARENS.w * it.size.scale, x0: 0, x1: it.size.w, y0: y + top, y1: y + bottom }, it.x0, 'mark'));
     s.sky.add(it.x0, it.x1, y + top, y + bottom, LABEL);
   }
 

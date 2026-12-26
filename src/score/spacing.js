@@ -22,6 +22,8 @@ const EPS = 1e-4;
 const LATE = 3e-3; // tuplets leave tiny gaps between notes
 export const HEAD_W = width('noteheadBlack');
 export const GRACE = 0.62;
+/** The size of a grace note's glyphs: smaller still before a cue note. */
+export const graceScale = (g) => Math.round(GRACE * g.cueScale * 1000) / 1000;
 export const GRACE_STEM = 46; // from the head's middle to the tip
 export const FERMATA_AIR = 0.2 * SP; // between a fermata and the graces beside it; what comes nearer than half of it is cleared upward
 // Room around barlines and signatures, measured from Finale engravings.
@@ -337,16 +339,17 @@ const leavesBar = (e) => {
 function graceRun(list, stemDown) {
   let x = 0;
   list.forEach((g) => {
+    const scale = graceScale(g);
     g.stemDown = g.src.stem === 'up' || g.src.stem === 'down' ? g.src.stem === 'down' : stemDown;
-    g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, GRACE);
-    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale: GRACE, parens: h.note.accidentalParens }; return h.accidental; });
-    const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER : 0;
-    const flag = g.value.flags && !g.beam && !g.stemDown ? GRACE_FLAG : 0;
+    g.heads = placeHeads({ stemDown: g.stemDown, value: g.value }, g.notes, scale);
+    const accs = g.heads.filter((h) => h.note.accidental).map((h) => { h.accidental = { glyph: h.note.accidental, y: h.y, scale, parens: h.note.accidentalParens }; return h.accidental; });
+    const ledger = g.heads.some((h) => Math.abs(h.note.pos) >= 6) ? GRACE_LEDGER * g.cueScale : 0;
+    const flag = g.value.flags && !g.beam && !g.stemDown ? GRACE_FLAG * g.cueScale : 0;
     const accLeft = accs.length ? placeAccidentals(accs, () => 0) : 0;
-    const pairs = placeParens(g, headInk(g, GRACE, flag > 0), GRACE);
+    const pairs = placeParens(g, headInk(g, scale, flag > 0), scale);
     x += Math.max(ledger, -accLeft, ...pairs.map((p) => -p.x0));
     g.x = x;
-    const heads = HEAD_W * GRACE * (g.heads.some((h) => h.dx) ? 2 : 1);
+    const heads = HEAD_W * scale * (g.heads.some((h) => h.dx) ? 2 : 1);
     x += Math.max(heads + ledger, heads + flag, ...pairs.map((p) => p.x1)) + GRACE_GAP + (g.gliss ? 2 * GLISS_GAP : 0);
   });
   return x;
@@ -386,8 +389,8 @@ const graceStemDown = (e) => e.forced === 'down' && !e.alone;
 /** Where the graces before a note have to end, so that a flag, stem or head that reaches up to its fermata stands beside the arc. */
 function besideFermata(e, list) {
   if (!e.articulations.includes('fermata') || e.el.fermataSide === 'below' || e.axis === undefined) return Infinity;
-  const top = Math.min(...list.map((g) => Math.min(...g.heads.map((h) => h.y)) - (g.value.stem && !g.stemDown ? GRACE_STEM : 0)));
-  return top < Math.min(0, ...e.heads.map((h) => h.y - 10)) ? e.dx + e.axis - width('fermataAbove') / 2 - FERMATA_AIR : Infinity;
+  const top = Math.min(...list.map((g) => Math.min(...g.heads.map((h) => h.y)) - (g.value.stem && !g.stemDown ? GRACE_STEM * g.cueScale : 0)));
+  return top < Math.min(0, ...e.heads.map((h) => h.y - 10)) ? e.dx + e.axis - width('fermataAbove', e.scale) / 2 - FERMATA_AIR : Infinity;
 }
 
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
@@ -396,7 +399,6 @@ function layoutStack(entries) {
   let right = 0;
   const sounding = entries.filter((e) => !e.rest && !e.hidden);
   sounding.forEach((e) => {
-    e.scale = e.cue ? 0.75 : 1;
     e.heads = placeHeads(e, e.notes.filter((n) => !n.hidden), e.scale);
     // What the stem and the marks line up with: an ordinary head, or a round one.
     e.headW = Math.max(HEAD_W * e.scale, ...e.heads.filter((h) => h.round).map((h) => h.w));
@@ -466,8 +468,8 @@ function layoutStack(entries) {
   }
   const marks = sounding.map(wideMark).filter(Boolean);
   for (const e of sounding) if (leavesBar(e)) markR = Math.max(markR, e.dx + HEAD_W * e.scale + BEAM_END);
-  const fermata = entries.some((e) => !e.hidden && e.articulations.includes('fermata'));
-  if (fermata) markR = Math.max(markR, (HEAD_W + width('fermataAbove')) / 2);
+  const fermata = Math.max(0, ...entries.filter((e) => !e.hidden && e.articulations.includes('fermata')).map((e) => width('fermataAbove', e.scale)));
+  if (fermata) markR = Math.max(markR, (HEAD_W + fermata) / 2);
   if (accidentals.length) {
     const chordLeft = ({ entry: e, note }) => Math.min(0, ...e.heads.filter((h) => h.note.staff === note.staff).map((h) => e.dx + h.dx));
     left = Math.min(left, placeAccidentals(accidentals, chordLeft, sounding.flatMap(headBoxes)));
@@ -518,7 +520,7 @@ function layoutStack(entries) {
     if (e.rest && !e.hidden && !e.fullMeasure) {
       e.dx = 0;
       const g = restGlyph(e.value);
-      right = Math.max(right, width(g) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0));
+      right = Math.max(right, (width(g) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0)) * e.scale);
     }
   }
   for (const e of sounding) {
@@ -791,11 +793,11 @@ export function measureBar(model, bi) {
     }
     let from = Math.min(next.left, next.ledgerL);
     if (sign) {
-      if (next.fermata) from = Math.min(from, (HEAD_W - width('fermataAbove')) / 2);
+      if (next.fermata) from = Math.min(from, (HEAD_W - next.fermata) / 2);
       const atBarline = key === Infinity && !next.signed && !next.graced;
-      const w = width(sign.glyph) + (parens ? 2 * parens.room : 0);
+      const w = width(sign.glyph, e.scale) + (parens ? 2 * parens.room : 0);
       from = (atBarline ? -sign.bar : from - sign.next) - w;
-      const mark = { glyph: sign.glyph, x: from, w, parens, col: col < 0 ? n : col };
+      const mark = { glyph: sign.glyph, scale: e.scale, x: from, w, parens, col: col < 0 ? n : col };
       e.signs.push(mark);
       next.breath = sign === SIGNS.breath && !atBarline ? mark : null;
       next.signed = true;
@@ -914,12 +916,12 @@ export function measureBar(model, bi) {
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
     const marks = [
-      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic, m.el.parens]),
-      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((d) => [e.beat, d])),
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic, m.el.parens, m.scale]),
+      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((d) => [e.beat, d, false, e.scale])),
     ];
-    for (const [beat, text, parens] of marks) {
+    for (const [beat, text, parens, scale = 1] of marks) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
-      const w = dynamicWidth(String(text), parens);
+      const w = dynamicWidth(String(text), parens) * scale;
       if (i === 0) lead = Math.max(lead, ((w - HEAD_W) / 2) * staff.size + MARK);
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + w) / 2) * staff.size + MARK, 0]);
     }

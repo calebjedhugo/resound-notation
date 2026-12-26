@@ -11,6 +11,9 @@ import { isMarker } from '../lib/sliceVoiceByMeasure.js';
 import { getKeySignature, keySigns } from '../lib/keySignatures.js';
 import { inferClef } from '../lib/clefInference.js';
 import { computeBeamGroups } from '../lib/beaming.js';
+import { CUE } from './metrics.js';
+import { TYPE } from './tempoText.js';
+import { LAYER, layerOf, runsOf } from './texts.js';
 
 const EPS = 1e-4;
 const STEPS = {
@@ -306,7 +309,7 @@ export function buildModel(input) {
           id: `${staff.index}.${voice.slot}.${ev.at.toFixed(4)}`,
           ev, el: lead, staff, voice, bar: bi, beat: ev.at - bars[bi].start, at: ev.at, dur: ev.dur,
           rest: pitched.length === 0, hidden, fullMeasure: Boolean(lead.fullMeasure), value: lead.fullMeasure ? valueOf('1/1') : valueOf(lead.length),
-          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), tuplets: ev.tuplets, articulations: [...new Set(asList(lead.articulation))], ornaments: asList(lead.ornament),
+          dots: dotCount(lead.dotted), cue: Boolean(lead.cue), scale: lead.cue ? CUE : 1, tuplets: ev.tuplets, articulations: [...new Set(asList(lead.articulation))], ornaments: asList(lead.ornament),
         };
         ev.entry = entry;
         const shifted = (n) => (n.staffShift && staves[staff.index + n.staffShift]) || staff;
@@ -329,6 +332,7 @@ export function buildModel(input) {
           after,
           hidden: [g, ...asList(g.chord)].every((n) => n.hidden),
           value: valueOf(g.length || '1/8'),
+          cueScale: entry.scale,
           src: g,
           notes: [g, ...asList(g.chord)].filter((n) => n.pitch || n.unpitched).map((n) => {
             const p = parsePitchName(n.pitch || n.unpitched);
@@ -348,6 +352,7 @@ export function buildModel(input) {
   }
 
   staves.forEach((staff) => {
+    staff.bars.forEach(shrinkCueMarks);
     restoreLines(staff, bars);
     showClefs(staff, staves, bars, groups);
     stopLines(staff, bars);
@@ -382,6 +387,26 @@ export function buildModel(input) {
   return {
     song, staves, voices, bars, groups,
   };
+}
+
+/**
+ * Dynamics and words of cue notes are as small as these: marks at a beat where
+ * the staff has nothing but cues, or before the next cue. Rests of the staff's own
+ * music do not count, and marks of the tempo or the form never belong to a cue.
+ */
+function shrinkCueMarks(sb) {
+  if (!sb.entries.some((e) => e.cue)) return;
+  const shown = sb.entries.filter((e) => !e.hidden && (e.cue || !e.rest)).sort((a, b) => a.beat - b.beat);
+  for (const m of sb.markers) {
+    const here = shown.filter((e) => e.beat <= m.beat + EPS && e.beat + e.dur > m.beat + EPS);
+    const owners = here.length ? here : [shown.find((e) => e.beat > m.beat) || shown[shown.length - 1]];
+    if (!owners.every((e) => e && e.cue)) continue; // eslint-disable-line no-continue
+    m.scale = CUE;
+    const { el } = m;
+    if ((el.text !== undefined || el.expression !== undefined) && layerOf(el) < LAYER.tempo) {
+      m.el = { ...el, text: runsOf(el).map((r) => ({ ...r, size: (r.size ?? TYPE.usual) * CUE })) };
+    }
+  }
 }
 
 /** How many lines a staff has at a beat of the piece. */
