@@ -10,6 +10,7 @@ import { noteMarkOf } from '../lib/noteMarks.js';
 import {
   parseXml, child, childrenOf, childText,
 } from './xml.js';
+import { readPageTexts } from './pageTexts.js';
 
 let pointsPerSpace = 4.96; // of the file being read
 
@@ -512,7 +513,7 @@ function readPart(partEl, partId, report, grid, distances, lead) {
             if (fifths === undefined) report.add('non-traditional key signature', where);
             else {
               const mode = childText(a, 'mode') || 'none';
-              m.keys.push({ beat: pos, staff, key: KEYS[num(fifths) + 7] || 'C', mode: mode === 'none' ? undefined : mode, hidden: a.attrs['print-object'] === 'no' });
+              m.keys.push({ beat: pos, staff, signs: Math.abs(num(fifths)), key: KEYS[num(fifths) + 7] || 'C', mode: mode === 'none' ? undefined : mode, hidden: a.attrs['print-object'] === 'no' });
             }
           } else if (a.name === 'time') {
             const beats = childrenOf(a, 'beats').map((b) => b.text.trim());
@@ -1103,7 +1104,10 @@ export function importMusicXml(xml) {
     part.measures.forEach(joinTrillAccidentals);
     joinParentheses(part, measures);
   }
-  returnHairpins(parts.filter((part) => !isSpacer(part)), measures);
+  const shownParts = parts.filter((part) => !isSpacer(part));
+  returnHairpins(shownParts, measures);
+  const { footnotes, texts } = readPageTexts(root, shownParts, report, (d, beside) => readRuns(d, beside, report, 'page'));
+  for (const { part, mi, beat, staff, element } of texts) part.measures[mi].markers.push({ beat, staff, element });
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -1263,6 +1267,7 @@ export function importMusicXml(xml) {
     measures,
     voices,
     staffGroups: readStaffGroups(partList, voiceIdsByPart, info),
+    ...(footnotes.length ? { footnotes } : {}),
   };
   return { song, report: { gaps: report.toJSON() } };
 }

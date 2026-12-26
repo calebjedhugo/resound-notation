@@ -5,7 +5,7 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
@@ -1364,7 +1364,7 @@ export class SystemDrawer {
     const outer = (e, below) => e.heads.reduce((a, b) => ((below ? b.y > a.y : b.y < a.y) ? b : a));
     s.attached = new Set();
     s.noteTexts = new Map();
-    s.lineLetters = new Map();
+    s.centred = new Map(); // texts with a middle of their own
     const entries = this.staffEntries(s).filter((e) => !e.rest && e.heads.length);
     const lines = (this.spanners.lines.get(s.staff) || []).filter((l) => l.next && l.from < this.end - EPS && l.to > this.start + EPS);
     entries.forEach((e) => { e.harmonic = null; });
@@ -1378,7 +1378,7 @@ export class SystemDrawer {
       const head = outer(e, below);
       const cx = e.x + head.dx + head.w / 2;
       const kind = noteMarkOf(m.el);
-      if (kind === 'string' && lines.some((l) => l.next === m)) { s.lineLetters.set(m, cx); continue; } // eslint-disable-line no-continue
+      if (kind === 'string' && lines.some((l) => l.next === m)) { s.centred.set(m, cx); continue; } // eslint-disable-line no-continue
       s.attached.add(m);
       if (kind === 'harmonic') e.harmonic = { above: !below, cx, w: head.w }; else s.noteTexts.set(m, { e, cx, kind, above: !below });
     }
@@ -2780,6 +2780,13 @@ export class SystemDrawer {
     this.drawStaffLines(s);
   }
 
+  /** Texts that say how many seconds a heavy line lasts share it evenly, each in the middle of its part. */
+  placeSeconds(s, l, x0, x1) {
+    const from = l.box ? l.box.from : l.from;
+    const texts = this.markers(s, isSeconds).filter((m) => m.at > from - EPS && m.at < l.to - EPS).sort((a, b) => a.at - b.at);
+    texts.forEach((m, i) => s.centred.set(m, x0 + ((x1 - x0) * (i + 0.5)) / texts.length));
+  }
+
   /**
    * A heavy line on the middle line of the staff, or midway between the two
    * hands, from its box or the last ink before it to what comes next. It takes
@@ -2818,6 +2825,7 @@ export class SystemDrawer {
     for (const b of [...s.sky.boxes, ...s.times].filter((q) => q.y0 < y + HEAVY / 2 && q.y1 > y - HEAVY / 2 && q.x0 > x0 && q.x1 < x1).sort((p, q) => p.x0 - q.x0)) {
       d += `H${r1(b.x0 - LINE_GAP)}M${r1(b.x1 + LINE_GAP)} ${r1(y)}`;
     }
+    this.placeSeconds(s, l, x0, x1);
     s.out.push(`<path class="duration-line" d="${d}H${r1(x1)}" fill="none" stroke="currentColor" stroke-width="${HEAVY}"/>`);
     s.sky.add(x0, x1, y - HEAVY / 2, y + HEAVY / 2);
   }
@@ -3363,7 +3371,7 @@ export class SystemDrawer {
       items.push({ m, item: this.fitted(this.textItem(runsOf(m.el))), above: wordsAbove(m.el) });
     }
     const marks = items.map(({ m, item, above }) => {
-      const { x: start, by } = s.lineLetters.has(m) ? { x: s.lineLetters.get(m) - item.w / 2 } : this.textStart(m);
+      const { x: start, by } = s.centred.has(m) ? { x: s.centred.get(m) - item.w / 2 } : this.textStart(m);
       const x = Math.min(start, Math.max(this.x0, this.wordEnd - item.w - item.side));
       return { x, x1: x + item.w, by, item, above, m, name: 'text' };
     });

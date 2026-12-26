@@ -5,6 +5,7 @@
  * A column's x is the left edge of its noteheads. Bars are measured once per
  * song; a width change only re-runs breaking and stretching.
  */
+import { noteRoom } from '../lib/noteRoom.js';
 import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
@@ -62,10 +63,6 @@ export function signX(sign, colX, end) {
 }
 const FLAG_W = 20; // how far an up-stem's flag reaches past its notehead, or the stub of a beam
 const TRILL_W = 62; // a trill sign and one wave of its line, from the notehead's left edge
-// The natural distance from a quarter to the next note, and its growth when the
-// length doubles, fitted to the bar widths of 33 Finale engravings.
-const QUARTER_ROOM = 3.5 * SP;
-const GROWTH = 1.618;
 // Lines are filled by stretching: how far beyond the natural distances they like to be.
 const AIR = 1.3;
 // The least a line of several bars is stretched, and the most a last line is.
@@ -672,7 +669,7 @@ export const clefWidth = (clef) => {
 };
 
 /** The room a note of this length wants before the next one: each doubling of the length widens it by the same factor. */
-const idealWidth = (dur) => QUARTER_ROOM * GROWTH ** Math.log2(dur);
+const idealWidth = (dur) => noteRoom(dur) * SP;
 
 /** The column a text written `beat` beats into a bar belongs to, if any: files have many texts a little after their note, and a few before it. */
 export function columnAt(cols, beat) {

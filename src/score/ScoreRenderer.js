@@ -10,12 +10,13 @@ import {
 } from './spacing.js';
 import { SystemDrawer, SAME_BEAT } from './drawSystem.js';
 import {
-  CHANGE, PLAYING, wordsOf, wordsAbove, levelWord, isHeading,
+  CHANGE, PLAYING, wordsOf, wordsAbove, levelWord, isHeading, isSeconds,
 } from './texts.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
+import { footnoteBar, footnoteBlock, FOOTNOTE_AIR } from './footnotes.js';
 import { noteMarkOf } from '../lib/noteMarks.js';
 
 const EPS = 1e-4;
@@ -130,6 +131,7 @@ export class ScoreRenderer {
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
+    this.footnotes = (song.footnotes || []).map((note) => ({ note, bar: footnoteBar(note, this.model) }));
     this.bracketWidth = placeSigns(this.model.groups, this.model.staves).width;
     // Heavy brackets have one shape throughout: short hooks where none of them joins staves.
     this.shortBrackets = !groupSpans(this.model.groups, this.model.staves).some(({ g, a, z }) => g.type === 'bracket' && a < z);
@@ -309,7 +311,7 @@ export class ScoreRenderer {
     const used = new Set();
     const nexts = new Set();
     const letter = (m) => noteMarkOf(m.el) === 'string';
-    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => /[a-z]{2}/i.test(wordsOf(m.el)) || letter(m)));
+    const all = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => (/[a-z]{2}/i.test(wordsOf(m.el)) && !isSeconds(m.el)) || letter(m)));
     for (const l of this.lines) l.head = l;
     // A staff's own copy of a mark of the system is a tempo mark too.
     const whole = staves.flatMap((s) => s.bars.flatMap((b) => b.markers)).filter((m) => m.el.system && m.el.text !== undefined);
@@ -699,19 +701,35 @@ export class ScoreRenderer {
     const parts = [];
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
     const placed = systems.map((range) => {
-      const sys = { ...new SystemDrawer(this, range, this.options).draw(usable), ...this.songBars(range) };
+      const drawer = new SystemDrawer(this, range, this.options);
+      const sys = { ...drawer.draw(usable), ...this.songBars(range) };
       const ratio = (width - 4) / sys.right;
       const q = ratio > 0.999 ? 1 : ratio;
       const top = y - sys.top * q + 6;
       parts.push(`<g class="system" data-start-measure="${sys.firstBar}" data-end-measure="${sys.lastBar}" transform="translate(2 ${Math.round(top)})${q < 1 ? ` scale(${q.toFixed(4)})` : ''}">${sys.svg}</g>`);
-      y = top + sys.bottom * q + this.options.systemGap;
-      return { ...sys, svg: undefined, y: top, scale: q, top: sys.top * q, bottom: sys.bottom * q };
+      const foot = this.drawFootnotes(parts, sys, top + sys.bottom * q, usable, drawer);
+      y = foot + this.options.systemGap;
+      return { ...sys, svg: undefined, y: top, scale: q, top: sys.top * q, bottom: foot - top };
     });
     const height = Math.ceil(y - this.options.systemGap + 12);
     const defs = [...this.used].map((n) => `<path id="rs-${n}" transform="scale(${FU} ${-FU})" d="${GLYPHS[n].d}"${GLYPHS[n].fillRule ? ` fill-rule="${GLYPHS[n].fillRule}"` : ''}/>`).join('');
     return {
       k, width: right * k, height: height * k, viewBox: `0 0 ${Math.ceil(right)} ${height}`, body: `<defs>${defs}</defs>${parts.join('')}`, systems: placed,
     };
+  }
+
+  /** The footnotes of a system from `y` down, on the left edge of the lines without names. Returns where they end. */
+  drawFootnotes(parts, { firstBar, lastBar }, y, usable, drawer) {
+    const x = this.nameWidth(false);
+    let foot = y;
+    for (const { note, bar } of this.footnotes) {
+      if (bar < firstBar || bar > lastBar) continue; // eslint-disable-line no-continue
+      const { svg, h } = footnoteBlock(note, usable - x, (runs) => drawer.textLine(runs));
+      foot += foot === y ? FOOTNOTE_AIR.music : FOOTNOTE_AIR.note;
+      parts.push(`<g class="footnote" transform="translate(${Math.round(x) + 2} ${Math.round(foot)})">${svg}</g>`);
+      foot += h;
+    }
+    return foot;
   }
 
   /** Bars of the model, counted as the song counts them: several rests may print as one bar. */
