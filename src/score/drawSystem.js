@@ -5,7 +5,7 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, wordsOf, isHeading, wordsAbove, levelWord,
+  LAYER, layerOf, overTime, wordsOf, isHeading, wordsAbove, levelWord,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
@@ -115,10 +115,15 @@ const BAR_NUMBER = {
 };
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const TEXT_APART = 0.6 * SP; // between two texts on one line
-const GIVE_WAY = 2 * SP; // how far a text moves to the right to stay on its line, at most
+const GIVE_WAY = 2 * SP; // how far a text moves to the right of its place in the file to stay on its line, at most
 const NEXT_TO = 2 * SP; // marks of the tempo in two bars, no farther apart, stand on one line
 const BARS_APART = 1.5 * SP; // but no nearer, or they read as one
 const LEVEL = SP; // other texts of a bar that would stand so nearly level do so too
+// Beats from a note to a text that belongs to it: hardly any, so long after it, or so long before it.
+const ON_NOTE = 0.05;
+const AFTER_NOTE = 0.35;
+const BEFORE_NOTE = 0.26;
+const COPY_APART = 1.1; // between the copies of a mark on several staves, at most
 const OWN_NOTE = 0.5; // beats from the start of a text to that of one over another note
 const DESCENT = 7; // what a line of text keeps free under its baseline
 const DESCENDER = 0.25; // and so much more, in sizes of type, where that is larger than 2 spaces
@@ -436,8 +441,7 @@ export class SystemDrawer {
     if (clef0) this.drawClef(s, clef0, x, 1);
     x = this.x0 + this.clefW / this.k;
     this.drawKey(s, keySigns(sb0.keyShown), clef0 || sb0.clef, x + gap);
-    if (this.keyW) x += this.keyW / this.k + gap;
-    if (sb0.timeShown) this.drawTime(s, sb0.timeShown, x + gap);
+    if (sb0.timeShown) this.drawTime(s, sb0.timeShown, this.timeX(this.bars[0]));
     for (const b of this.bars) {
       const sb = staff.bars[b.bi];
       if (b.bi !== this.first) {
@@ -445,8 +449,7 @@ export class SystemDrawer {
         if (sb.clefBack) this.drawClef(s, sb.clefBack, hx, 1);
         if (b.size.clefW) hx += b.size.clefW / this.k + gap;
         if (sb.keyChange) this.drawKey(s, sb.keyChange.signs, sb.clef, hx);
-        if (b.size.keyW) hx += b.size.keyW / this.k + gap;
-        if (sb.timeShown) this.drawTime(s, sb.timeShown, hx);
+        if (sb.timeShown) this.drawTime(s, sb.timeShown, this.timeX(b));
       }
       // The clef for the next bar prints before this bar's closing barline.
       const next = staff.bars[b.bi + 1];
@@ -469,6 +472,14 @@ export class SystemDrawer {
       if (size.keyW) cx += size.keyW / this.k + gap;
       if (sb.timeShown && this.linesAt(staff, this.end - 2 * EPS) > 0) this.drawTime(s, sb.timeShown, cx);
     }
+  }
+
+  /** Where the time signature of a bar is printed. */
+  timeX(b) {
+    const gap = SIG_GAP / this.k;
+    const wide = (w) => (w ? w / this.k + gap : 0);
+    return b.bi === this.first ? this.x0 + this.clefW / this.k + wide(this.keyW) + gap
+      : b.headX + gap + (b.bar.repeatStart ? REPEAT_START / this.k : 0) + wide(b.size.clefW) + wide(b.size.keyW);
   }
 
   /** Print another number of staff lines between two places. */
@@ -3284,9 +3295,10 @@ export class SystemDrawer {
     const last = [...before].sort((p, q) => q.x1 - p.x1)[0];
     const stop = word.x - RULE_GAP;
     if (word.item && !last.item && !last.l.end && last.x1 > stop && last.x1 < stop + GIVE_WAY && stop - last.x >= SP) last.x1 = stop;
-    if (!meet(before, row, last.item ? apart : TEXT_APART)) return true;
-    const by = Math.max(...before.map((t) => t.x1 + (t.item ? t.item.side : 0))) + (last.item ? apart : TEXT_APART) - word.x;
-    if (!word.item || by > GIVE_WAY || word.x1 + by > this.endX) return false;
+    const gap = last.item ? apart : TEXT_APART;
+    if (!meet(before, row, gap)) return true;
+    const by = Math.max(...before.map((t) => t.x1 + (t.item ? t.item.side : 0))) + gap - word.x;
+    if (!word.item || by > GIVE_WAY + Math.max(0, word.by || 0) || word.x1 + by > this.endX) return false;
     const x = word.x1 + by + (next && !next.item ? RULE_GAP : TEXT_APART);
     if (next && (next.item ? next.x : next.x1 - SP) < x) return false;
     word.x += by;
@@ -3352,9 +3364,9 @@ export class SystemDrawer {
       items.push({ m, item: this.fitted(this.textItem(this.wordRuns(m.el))), above: wordsAbove(m.el) });
     }
     const marks = items.map(({ m, item, above }) => {
-      let x = s.lineLetters.has(m) ? s.lineLetters.get(m) - item.w / 2 : this.xAt(m.at);
-      if (x + item.w > this.endX) x = Math.max(this.x0, this.endX - item.w);
-      return { x, x1: x + item.w, item, above, m, name: 'text' };
+      const { x: start, by } = s.lineLetters.has(m) ? { x: s.lineLetters.get(m) - item.w / 2 } : this.textStart(m);
+      const x = start + item.w > this.endX ? Math.max(this.x0, this.endX - item.w) : start;
+      return { x, x1: x + item.w, by, item, above, m, name: 'text' };
     });
     // A text that would run into a beam between two staves goes below the lower one.
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
@@ -3385,6 +3397,37 @@ export class SystemDrawer {
     const outer = over.findIndex((row) => this.layer(row) >= LAYER.tempo && !this.early(row, over));
     s.outerTexts = outer < 0 ? [] : over.splice(outer);
     over.forEach((row) => this.drawRow(s, row));
+  }
+
+  /**
+   * Where a text begins: at a note or rest, and copies on several staves all at
+   * that of the earliest. The marks of the tempo in a bar that prints a time
+   * signature stand over that if a metronome mark or a rehearsal letter is among
+   * them. `by` is how much farther right the file has it, maybe behind another one.
+   */
+  textStart(m) {
+    if (!this.headingMarks) this.headingMarks = this.staves.flatMap((s) => this.markers(s, (el) => layerOf(el) >= LAYER.tempo)).sort((p, q) => p.at - q.at);
+    const nameOf = (el) => wordsOf(el) || headingName(el);
+    const name = nameOf(m.el);
+    const copies = this.headingMarks.filter((q) => Math.abs(q.at - m.at) < COPY_APART && nameOf(q.el) === name);
+    const [{ at }, last] = copies.length ? [copies[0], copies[copies.length - 1]] : [m, m];
+    const { b, col } = this.columnFor(at);
+    if (col === undefined) return { x: this.xAt(at), by: 0 };
+    const opens = (q) => { const c = this.columnFor(q.at); return c.b === b && c.col === 0 && overTime(q.el); };
+    const overMeter = !col && b.size.timeW && layerOf(m.el) >= LAYER.tempo && this.headingMarks.some(opens);
+    return { x: overMeter ? this.timeX(b) : b.colX[col], by: this.xAt(last.at) - b.colX[col] };
+  }
+
+  /** The column of notes a text written at some beat belongs to: files have many a little after their note, and a few before it. */
+  columnFor(at) {
+    const b = this.bars.find((q) => at < q.bar.start + q.bar.beats - EPS) || this.bars[this.bars.length - 1];
+    const after = b.size.cols.map((c) => at - b.bar.start - c.beat);
+    const places = [
+      after.findIndex((d) => Math.abs(d) < ON_NOTE),
+      after.reduce((last, d, i) => (d >= 0 && d < AFTER_NOTE ? i : last), -1),
+      after.findIndex((d) => d < 0 && d > -BEFORE_NOTE),
+    ];
+    return { b, col: places.find((i) => i >= 0) };
   }
 
   /** The staves of the instrument that a staff belongs to, hidden ones too. A brace may also join players, who then have a name each. */
@@ -3598,10 +3641,9 @@ export class SystemDrawer {
       else if (el.navigation !== undefined) item = this.textItem([['segno', 'coda'].includes(el.navigation) ? { glyph: el.navigation, size: 2.4 } : { text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
       else item = this.textItem(this.runsOf(el));
       item = this.fitted(item);
-      const bar = this.model.bars[m.bar];
-      let x = Math.abs(m.at - bar.start) < EPS && m.bar !== this.first ? this.bars[m.bar - this.first].x0 + 4 : this.xAt(m.at);
-      x = Math.min(x, this.endX - item.w - item.side);
-      items.push({ x, x1: x + item.w, item, above: true, m, name: 'system-text' });
+      const { x: start, by } = this.textStart(m);
+      const x = Math.min(start, this.endX - item.w - item.side);
+      items.push({ x, x1: x + item.w, by, item, above: true, m, name: 'system-text' });
     }
     return items;
   }

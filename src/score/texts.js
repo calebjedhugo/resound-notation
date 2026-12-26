@@ -32,3 +32,10 @@ export function layerOf(el) {
   if (CHANGE.test(words) && !LOUDER.test(words)) return LAYER.tempo;
   return isHeading(el) || el.style === 'bold' || runs.some((r) => r.bold) ? LAYER.heading : LAYER.words;
 }
+
+/** Marks that stand over a time signature: a rehearsal letter, and whatever has a metronome mark or notes in it. */
+export function overTime(el) {
+  if (el.rehearsal !== undefined || el.navigation !== undefined) return true;
+  if (el.tempo !== undefined) return el.tempo.bpm !== undefined || el.tempo.equals !== undefined;
+  return Array.isArray(el.text) && measureRuns(el.text).some((r) => r.kind === 'note');
+}
