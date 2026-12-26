@@ -114,6 +114,18 @@ const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
+// Numbers and brackets of tuplets.
+const NUMBER_BEAM = 0.45 * SP; // from a beam to the number that counts its notes
+const NUMBER_CLEAR = 0.5 * SP; // from a number to the staff and to other ink
+const NUMBER_TALL = 1.1 * SP;
+const NUMBER_ASIDE = SP; // between a number and a dynamic beside it
+const NUMBER_ROOM = NUMBER_BEAM + NUMBER_TALL + NUMBER_CLEAR; // what it takes between a beam and a staff
+const UNDER_SLUR = { length: 4 * SP, tip: 1.25 * SP, over: 2.5 }; // the shortest slur that goes round a number, how far its tip is from it; and round a bracket: how many times as long
+const BRACKET_CLEAR = 0.6 * SP; // from the line of a bracket to the ink it goes round
+const BRACKET_STAFF = SP; // and to the staff
+const BRACKET_HOOK = 0.5 * SP;
+const BRACKET_GAP = 0.35 * SP; // on both sides of the number
+const BRACKET_SLOPE = Math.tan(Math.PI / 18); // the steepest: 10 degrees
 const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
 const BAR_NUMBER = {
   size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, apart: 2.5 * SP, // and where every bar has one; `apart` keeps the next system farther off than their own
@@ -374,6 +386,7 @@ export class SystemDrawer {
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
     this.staves.forEach((s) => { this.useStaff(s); this.placeCells(s); });
+    this.staves.forEach((s) => { this.useStaff(s); this.findTuplets(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
     this.staves.forEach((s) => this.attachMarks(s));
     this.staves.forEach((s) => {
@@ -383,12 +396,13 @@ export class SystemDrawer {
       this.drawArticulations(s, false);
     });
     this.staves.forEach((s) => { this.useStaff(s); this.drawGraceMarks(s); });
+    this.staves.forEach((s) => { this.useStaff(s); this.drawTuplets(s, false); });
     this.drawSlurs();
     this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, true); });
     this.staves.forEach((s) => {
       this.useStaff(s);
-      this.drawTuplets(s);
       this.drawOrnaments(s);
+      this.drawTuplets(s, true);
       this.drawNoteTexts(s);
       this.drawCells(s);
       this.drawOttavas(s, true);
@@ -789,7 +803,7 @@ export class SystemDrawer {
     if (!e.heads.length) return;
     if (!e.value.stem || e.el.stem === 'none') { this.drawTremoloAlone(s, parts, e); return; }
     const [upper, lower] = this.stavesOf([e]);
-    if (upper !== lower) { this.crossBeams.push({ split: true, notes: [e], upper, lower }); return; }
+    if (upper !== lower) { this.crossBeams.push({ split: true, notes: [e], upper, lower, numbers: [] }); return; }
     const { svg, y0 } = this.stemInk(e);
     const [top, bottom] = [Math.min(y0, e.stemTip), Math.max(y0, e.stemTip)];
     if (e.crossStaff) {
@@ -944,13 +958,14 @@ export class SystemDrawer {
     const notes = beam.entries.filter((e) => !e.rest && !e.hidden && e.sys === this && e.heads.length);
     beam.strokes = null;
     beam.edge = null;
+    beam.outer = null;
     const ends = this.brokenEnds(beam);
     if (notes.length < 2 && !(notes.length && (ends.before || ends.after))) { notes.forEach((e) => { const p = []; this.drawStem(s, p, e); this.voiceOut(s, e.voice).push(...p); }); return; }
     if (beam.cross) {
       const [upper, lower] = this.stavesOf(notes);
       if (upper !== lower) {
         if (beam.floats && beam.split) { s.floating.push([beam, notes, ends]); return; }
-        const c = { beam, ends, split: beam.split, notes, upper, lower };
+        const c = { beam, ends, split: beam.split, notes, upper, lower, numbers: [] };
         this.crossBeams.push(c);
         if (c.split) return;
         c.hang = notes.filter((e) => e.notes[0].staff.index === upper);
@@ -971,7 +986,7 @@ export class SystemDrawer {
     target.push(out.svg);
     notes.forEach((e) => t.sky.add(e.stemX - 2, e.stemX + 2, Math.min(e.stemTip, e.top), Math.max(e.stemTip, e.bottom)));
     notes.forEach((e) => { if (e.tremoloInk) t.sky.add(...e.tremoloInk); });
-    this.beamSky(t, out);
+    this.beamSky(t, beam, dir, out);
   }
 
   /**
@@ -1019,10 +1034,11 @@ export class SystemDrawer {
   }
 
   /** The main beam as an edge of its staff's ink. */
-  beamSky(t, { along, yAt }) {
+  beamSky(t, beam, dir, { along, yAt }) {
+    beam.outer = { t, dir, yAt };
     for (let i = 1; i < along.length; i += 1) {
       const ys = [yAt(along[i - 1]), yAt(along[i])];
-      t.sky.add(along[i - 1], along[i], Math.min(...ys), Math.max(...ys));
+      t.sky.add(along[i - 1], along[i], Math.min(...ys), Math.max(...ys), { beamOf: beam });
     }
   }
 
@@ -1172,6 +1188,10 @@ export class SystemDrawer {
     const wide = (e) => (tremoloSign(e) || { wide: 2 }).wide;
     stems.forEach(([x, y0, y1], i) => c.ink.push({ x0: x - wide(c.notes[i]), x1: x + wide(c.notes[i]), y0: Math.min(y0, y1), y1: Math.max(y0, y1), stands: !c.hang.includes(c.notes[i]) }));
     for (let i = 1; i < along.length; i += 1) c.ink.push({ x0: along[i - 1], x1: along[i], y0: Math.min(yAt(along[i - 1]), yAt(along[i])) - BEAM - c.over * pitch, y1: Math.max(yAt(along[i - 1]), yAt(along[i])) + c.under * pitch });
+    for (const g of c.numbers) {
+      const k = this.crossNumber(c, g, yAt);
+      c.ink.push({ ...k, x0: k.x0 - NUMBER_ASIDE, x1: k.x1 + NUMBER_ASIDE, stands: true });
+    }
   }
 
   /** Slope and height of a beam between two staves, and the distance the staves need for it. */
@@ -1191,6 +1211,11 @@ export class SystemDrawer {
     };
     c.above = { ink: Math.max(80 + CROSS_AWAY, ...beside(up).map((k) => k.y1 + CROSS_INK), ...hang.map((e) => nearest(e) + room(e, c.over))), head: Math.max(...heads(hang)) };
     c.below = { ink: Math.min(-CROSS_AWAY, ...beside(low).map((k) => k.y0 - CROSS_INK), ...stand.map((e) => nearest(e) - room(e, c.under))), head: Math.min(...heads(stand)) };
+    for (const g of c.numbers) {
+      const near = beside(g.above ? up : low).filter((k) => k.x1 > g.x - g.w / 2 && k.x0 < g.x + g.w / 2);
+      if (g.above) c.above.ink = Math.max(c.above.ink, 80 + NUMBER_ROOM, ...near.map((k) => k.y1 + NUMBER_ROOM));
+      else c.below.ink = Math.min(c.below.ink, -NUMBER_ROOM, ...near.map((k) => k.y0 - NUMBER_ROOM));
+    }
     const [, stem] = CROSS_STEMS;
     const held = this.crossRoom.get(c.beam); // a dynamic under the beam
     return Math.max(
@@ -1217,6 +1242,15 @@ export class SystemDrawer {
     const rows = c.strokes.map((k) => k.row);
     c.over = -Math.min(...rows);
     c.under = Math.max(...rows);
+  }
+
+  /** The ink of a number beside such a beam: at the outermost stroke there. */
+  crossNumber(c, g, yAt) {
+    const [x0, x1] = [g.x - g.w / 2, g.x + g.w / 2];
+    const rows = c.strokes.filter((k) => k.xa < x1 && k.xb > x0).map((k) => k.row);
+    const beyond = (g.above ? Math.min : Math.max)(0, ...rows) * (BEAM + BEAM_GAP);
+    const y0 = yAt(g.x) + beyond + (g.above ? -BEAM - NUMBER_BEAM - g.tall : NUMBER_BEAM);
+    return { x0, x1, y0, y1: y0 + g.tall };
   }
 
   /** The highest place for the beam's upper edge, in the units of the upper staff, with stems of at least `stem`. */
@@ -1272,6 +1306,10 @@ export class SystemDrawer {
       e.stemTip = y1 + beyond * (BEAM + BEAM_GAP) - this.staves[e.notes[0].staff.index].y;
     });
     for (const { xa, xb, row, tremolo } of c.strokes) this.overlay.push(this.beamStroke(xa, xb, (x) => yAt(x) + row * (BEAM + BEAM_GAP), -BEAM, tremolo));
+    for (const g of c.numbers) {
+      g.box = this.crossNumber(c, g, yAt);
+      this.overlay.push(`<g class="tuplet">${this.tupletNumber(g, (g.box.y0 + g.box.y1) / 2)}</g>`);
+    }
   }
 
   /**
@@ -1286,7 +1324,7 @@ export class SystemDrawer {
     const heads = (e) => e.heads.map((h) => h.y + shift(h.note.staff));
     const out = c.beam ? this.beamInk(c.notes, down ? 1 : -1, (e, y, h) => y + shift(h.note.staff), c.ends) : this.stemInk(c.notes[0], heads(c.notes[0]));
     t.late.push(out.svg);
-    if (c.beam) this.beamSky(t, out);
+    if (c.beam) this.beamSky(t, c.beam, down ? 1 : -1, out);
     c.notes.forEach((e) => {
       const [y0, y1] = [Math.min(e.stemTip, ...heads(e)), Math.max(e.stemTip, ...heads(e))];
       // Between the staves the stem is no edge of either: there it is an obstacle of its own.
@@ -2045,6 +2083,7 @@ export class SystemDrawer {
       const [from, to] = [top(foot.note.staff) + foot.y, top(e.notes[0].staff) + e.stemTip];
       ink.add(e.stemX, e.stemX, Math.min(from, to), Math.max(from, to));
     }
+    if (!only) for (const g of this.crossBeams.flatMap((c) => c.numbers)) if (g.box && voices.includes(g.voice)) ink.add(g.box.x0, g.box.x1, g.box.y0, g.box.y1);
     if (stacks) {
       for (const s of only ? [only] : this.staves) for (const b of s.sky.boxes) {
         if (list.includes(b.markOf) && !stacks.includes(b.markOf.stack)) ink.add(b.x0, b.x1, top(s.staff) + b.y0, top(s.staff) + b.y1);
@@ -2302,49 +2341,165 @@ export class SystemDrawer {
     }
   }
 
-  drawTuplets(s) {
-    const groups = [];
-    for (const voice of s.staff.voices) {
-      for (const t of voice.tuplets) {
-        if (!t.entries.length || t.el.show === false || t.el.number === 'none') continue; // eslint-disable-line no-continue
-        const vis = t.entries.map((ev) => ev.entry).filter((e) => !e.hidden && e.x !== undefined && (e.sys === this || (e.rest && e.at >= this.start - EPS && e.at < this.end - EPS)));
-        if (vis.length) groups.push({ t, vis });
-      }
-    }
-    groups.sort((a, b) => b.t.depth - a.t.depth);
-    for (const { t, vis } of groups) {
+  /**
+   * The tuplets of a staff that are printed, inner ones first: number, side, and
+   * the beam if one joins all the notes. The number stands over the middle of the
+   * heads. Voices that have the same tuplet print it once, where a beam or more
+   * notes show it.
+   */
+  findTuplets(s) {
+    s.numbers = [];
+    const list = [];
+    for (const voice of s.staff.voices) for (const { el, entries, depth } of voice.tuplets) {
+      if (!entries.length || el.show === false || el.number === 'none') continue; // eslint-disable-line no-continue
+      const vis = entries.map((ev) => ev.entry).filter((e) => !e.hidden && e.x !== undefined && (e.sys === this || (e.rest && e.at >= this.start - EPS && e.at < this.end - EPS)));
+      if (!vis.length) continue; // eslint-disable-line no-continue
       const notes = vis.filter((e) => !e.rest);
-      const beam = notes.length ? notes[0].beam : null;
-      const wholeBeam = beam && vis.every((e) => e.beam === beam) && beam.entries.length === vis.length;
       const lead = notes[0] || vis[0];
-      let above = lead.forced && !lead.alone && !lead.stemSide ? lead.forced === 'up' : notes.length ? notes.filter((e) => !e.stemDown).length * 2 >= notes.length : true;
-      if (beam && beam.cross) above = true;
-      const bracket = !wholeBeam && t.el.bracket !== false;
-      const x0 = vis[0].x - 2;
-      const end = vis[vis.length - 1];
-      const x1 = end.x + (end.rest ? 18 : HEAD_W) + 2;
-      const cx = wholeBeam && notes.length ? (notes[0].stemX + notes[notes.length - 1].stemX) / 2 : (x0 + x1) / 2;
-      const text = String(t.el.tuplet[0]) + (t.el.number === 'both' ? `:${t.el.tuplet[1]}` : '');
-      const dw = [...text].map((c) => (c === ':' ? 10 : width(`tuplet-${c}`) - 1));
-      const w = dw.reduce((a, b) => a + b, 0);
-      const probe = bracket ? [x0, x1] : [cx - w / 2 - 2, cx + w / 2 + 2];
-      const y = above ? Math.min(-8, s.sky.topIn(...probe) - 6) : Math.max(88, s.sky.bottomIn(...probe) + 6);
-      const mid = above ? y - 14 : y + 14;
-      let nx = cx - w / 2;
-      const parts = [...text].map((c, i) => {
-        const at = nx;
-        nx += dw[i];
-        return c === ':' ? `<text x="${r1(at + 1)}" y="${r1(mid + 8)}" font-size="28" font-weight="bold">:</text>` : this.glyph(`tuplet-${c}`, at - box(`tuplet-${c}`).x0, mid + 14.6);
-      });
-      if (bracket && x1 - x0 > w + 16) {
-        const by = mid;
-        const hook = above ? 11 : -11;
-        parts.push(`<path d="M${r1(x0)} ${r1(by + hook)}V${r1(by)}H${r1(cx - w / 2 - 6)}M${r1(cx + w / 2 + 6)} ${r1(by)}H${r1(x1)}V${r1(by + hook)}" fill="none" stroke="currentColor" stroke-width="2.4"/>`);
-        s.sky.add(x0, x1, by - 2, by + 2);
-      }
-      s.sky.add(cx - w / 2, cx + w / 2, mid - 15, mid + 15);
-      s.out.push(`<g class="tuplet">${parts.join('')}</g>`);
+      const beam = lead.beam && vis.every((e) => e.beam === lead.beam) ? lead.beam : null;
+      const cross = beam && this.crossBeams.find((c) => c.beam === beam && !c.split);
+      const ups = notes.filter((e) => !e.stemDown).length * 2 - notes.length;
+      let above = lead.forced && !lead.alone && !lead.stemSide ? lead.forced === 'up' : ups >= 0;
+      if (!ups && el.side && notes.some((e) => e.beam && e.beam.cross)) above = el.side === 'above';
+      const scale = notes.length && notes.every((e) => e.cue) ? CUE : 1;
+      const text = String(el.tuplet[0]) + (el.number === 'both' ? `:${el.tuplet[1]}` : '');
+      const last = vis[vis.length - 1];
+      const [x0, x1] = [vis[0].x, last.x + (last.rest ? width(restGlyph(last.value), last.scale) : last.headW)];
+      const end = entries[entries.length - 1];
+      const g = {
+        voice, depth, vis, beam, cross, above, scale, text, x0, x1,
+        x: (x0 + x1) / 2,
+        w: [...text].reduce((w, c) => w + this.digitWidth(c), 0) * scale,
+        tall: NUMBER_TALL * scale,
+        bracket: !(beam && beam.entries.length === vis.length) && el.bracket !== false,
+        from: entries[0].at,
+        to: end.at + end.dur,
+        shows: notes.length + (beam ? 100 : 0),
+      };
+      if (cross && !g.bracket) {
+        // Beside the stems that leave the beam on its side.
+        const stems = cross.notes.filter((e) => cross.hang.includes(e) === above).map((e) => e.stemX);
+        const free = (x) => stems.every((at) => Math.abs(at - x) >= g.w / 2 + 0.3 * SP);
+        for (let by = 0; by < (x1 - x0) / 2; by += 2) {
+          const x = [g.x - by, g.x + by].find(free); // eslint-disable-line no-loop-func
+          if (x !== undefined) { g.x = x; break; }
+        }
+      } else g.cross = null;
+      list.push(g);
     }
+    const length = (g) => g.to - g.from;
+    const same = (g, o) => o.voice !== g.voice && o.text === g.text && Math.abs(length(o) - length(g)) < LATE
+      && Math.min(o.to, g.to) - Math.max(o.from, g.from) > length(g) / 2;
+    s.tuplets = list.filter((g, i) => !list.some((o, k) => same(g, o) && (o.shows > g.shows || (o.shows === g.shows && k < i))));
+    s.tuplets.sort((a, b) => b.depth - a.depth);
+    for (const g of s.tuplets) if (g.cross) g.cross.numbers.push(g);
+  }
+
+  digitWidth(c) { return c === ':' ? 8 : width(`tuplet-${c}`) + 0.5; }
+
+  tupletNumber({ text, x, w, scale }, mid) {
+    let at = x - w / 2;
+    return [...text].map((c) => {
+      const from = at;
+      at += this.digitWidth(c) * scale;
+      return c === ':' ? `<text x="${r1(from + 1)}" y="${r1(mid + 6 * scale)}" font-size="${r1(22 * scale)}" font-weight="bold">:</text>`
+        : this.glyph(`tuplet-${c}`, from - box(`tuplet-${c}`, scale).x0, mid + (NUMBER_TALL / 2) * scale, scale);
+    }).join('');
+  }
+
+  /**
+   * Numbers beside a beam, and any tuplet deep inside a long slur, come before the
+   * slurs, which go round them; the others stand outside slurs and ornaments (`late`).
+   */
+  drawTuplets(s, late) {
+    for (const g of s.tuplets) {
+      if (g.cross || this.insideSlurs(g) === late) continue; // eslint-disable-line no-continue
+      const arms = g.bracket && g.x1 - g.x0 + 4 > g.w + 2 * BRACKET_GAP + 4;
+      if (arms) this.drawTupletBracket(s, g); else this.drawTupletNumber(s, g);
+    }
+  }
+
+  /** The beam's edge a number stands at: null if it stands at the heads. */
+  numberEdge({ beam, above }) { return beam && beam.outer && beam.outer.dir < 0 === above ? beam.outer : null; }
+
+  insideSlurs(g) {
+    const place = ({ e }, open) => (e.at < this.start - EPS || e.at >= this.end - EPS ? open : (e.x ?? this.entryX(e)) + HEAD_W / 2);
+    const spans = this.spanners.slurs.filter((q) => q.up === g.above && [q.from, q.to].some(({ e }) => e.voice === g.voice))
+      .map((q) => [place(q.from, this.x0 + this.preludeW), place(q.to, this.x1)]);
+    if (!g.bracket && this.numberEdge(g)) {
+      return spans.filter(([a, z]) => a < g.x && z > g.x)
+        .every(([a, z]) => z - a >= UNDER_SLUR.length && Math.min(g.x - a, z - g.x) >= UNDER_SLUR.tip);
+    }
+    const over = spans.filter(([a, z]) => a < g.x1 && z > g.x0);
+    return over.length > 0 && over.every(([a, z]) => a < g.x0 + HEAD_W && z > g.x1 - HEAD_W && z - a >= UNDER_SLUR.over * (g.x1 - g.x0));
+  }
+
+  /** A number alone: as near to its beam or its notes as other ink allows, never inside the staff. */
+  drawTupletNumber(s, g) {
+    const d = g.above ? -1 : 1;
+    const outer = this.numberEdge(g);
+    const { sky, out, numbers } = outer ? outer.t : s;
+    const [x0, x1] = [g.x - g.w / 2, g.x + g.w / 2];
+    const staff = this.staffEdges(outer ? outer.t : s, g.x)[g.above ? 0 : 1];
+    const from = Math.max(d * staff + NUMBER_CLEAR, ...(outer ? [x0, x1].map((x) => d * outer.yAt(x) + NUMBER_BEAM * g.scale) : []));
+    const air = outer ? 0.3 * SP : NUMBER_CLEAR;
+    const beside = sky.boxes.filter((b) => (!outer || b.beamOf !== g.beam) && b.x1 > x0 - 4 && b.x0 < x1 + 4)
+      .map((b) => ({ y0: b.y0 - air, y1: b.y1 + air }));
+    const mid = sky.clear(beside, g.above, d * from, g.tall) + (d * g.tall) / 2;
+    out.push(`<g class="tuplet">${this.tupletNumber(g, mid)}</g>`);
+    sky.add(x0, x1, mid - g.tall / 2, mid + g.tall / 2, { voice: g.voice });
+    numbers.push({ x0, x1, y0: mid - g.tall / 2, y1: mid + g.tall / 2 });
+  }
+
+  /**
+   * How far a bracket climbs from its first note to its last: as far as the heads
+   * on its side, or as the stems there, if these climb the same way but less. If
+   * the stems are level or climb the other way, heads only a step apart give a
+   * level bracket. So does a rest at one end, or a note of another staff.
+   */
+  bracketRise(s, { vis, above }) {
+    const outer = (ys) => (above ? Math.min(...ys) : Math.max(...ys));
+    const ends = [vis[0], vis[vis.length - 1]].map((e) => {
+      const heads = (e.rest ? [] : e.heads).filter((h) => h.note.staff === s.staff).map((h) => h.y);
+      const stem = e.stemTip !== undefined && e.stemDown !== above && !(e.beam && e.beam.cross) ? [e.stemTip] : [];
+      return heads.length ? [outer(heads), outer([...heads, ...stem])] : null;
+    });
+    if (ends.includes(null)) return 0;
+    const [heads, ink] = [0, 1].map((k) => ends[1][k] - ends[0][k]);
+    if (heads * ink < SP) return Math.abs(heads) > SP / 2 + 1 ? heads : 0;
+    return Math.abs(heads) < Math.abs(ink) ? heads : ink;
+  }
+
+  /** A bracket with its number, clear of all ink from its first note to its last. */
+  drawTupletBracket(s, g) {
+    const d = g.above ? -1 : 1;
+    const [x0, x1] = [g.x0 - 2, g.x1 + 2];
+    const slope = Math.max(-BRACKET_SLOPE, Math.min(BRACKET_SLOPE, this.bracketRise(s, g) / (x1 - x0)));
+    const gap = g.w / 2 + BRACKET_GAP;
+    let far = -Infinity; // how far out the line must lie where it begins
+    const clear = (from, to, y) => { far = Math.max(far, ...[from, to].map((x) => d * (y - slope * (x - x0)))); };
+    [x0, x1].forEach((x) => clear(x, x, this.staffEdges(s, x)[g.above ? 0 : 1] + d * BRACKET_STAFF));
+    for (const b of s.sky.boxes) {
+      const meet = (from, to, air) => { if (b.x1 > from && b.x0 < to) clear(Math.max(from, b.x0), Math.min(to, b.x1), (g.above ? b.y0 : b.y1) + d * air); };
+      meet(x0 - 2, x1 + 2, BRACKET_CLEAR);
+      meet(g.x - g.w / 2 - 4, g.x + g.w / 2 + 4, g.tall / 2 + 0.4 * SP);
+      [x0, x1].forEach((x) => meet(x - 3, x + 3, BRACKET_HOOK + 0.25 * SP));
+    }
+    const yAt = (x) => d * far + slope * (x - x0);
+    const hook = -d * BRACKET_HOOK;
+    const [l, r] = [g.x - gap, g.x + gap];
+    const mid = yAt(g.x);
+    s.out.push(`<g class="tuplet">${this.tupletNumber(g, mid)}<path d="M${r1(x0)} ${r1(yAt(x0) + hook)}V${r1(yAt(x0))}L${r1(l)} ${r1(yAt(l))}M${r1(r)} ${r1(yAt(r))}L${r1(x1)} ${r1(yAt(x1))}V${r1(yAt(x1) + hook)}" fill="none" stroke="currentColor" stroke-width="${this.pen.staff}"/></g>`);
+    for (const [from, to] of [[x0, l], [r, x1]]) {
+      const n = Math.ceil((to - from) / SP); // in short pieces, as it slants
+      for (let i = 0; i < n; i += 1) {
+        const [p, q] = [i, i + 1].map((k) => from + ((to - from) * k) / n);
+        s.sky.add(p, q, Math.min(yAt(p), yAt(q)) - 1, Math.max(yAt(p), yAt(q)) + 1, { voice: g.voice });
+      }
+    }
+    const number = { x0: g.x - g.w / 2, x1: g.x + g.w / 2, y0: mid - g.tall / 2, y1: mid + g.tall / 2 };
+    s.sky.add(number.x0, number.x1, number.y0, number.y1, { voice: g.voice });
+    s.numbers.push(number);
   }
 
   /** Put a mark just outside everything drawn so far, or with `air` only what is nearer than that to it sideways. */
@@ -2883,7 +3038,10 @@ export class SystemDrawer {
   dynamicLevel(s, it, gap) {
     const [top, bottom] = this.levelInk(it);
     const x1 = it.x1 + (it.size ? F_LEAN : 0);
-    return it.above ? Math.min(0, s.sky.topIn(it.x0, x1)) - gap - bottom : Math.max(80, s.sky.bottomIn(it.x0, x1)) + gap - top;
+    // Beside a dynamic the number of a tuplet would look like a part of it.
+    const beside = it.size ? s.numbers.filter((n) => n.x1 > it.x0 - NUMBER_ASIDE && n.x0 < x1 + NUMBER_ASIDE) : [];
+    return it.above ? Math.min(0, s.sky.topIn(it.x0, x1), ...beside.map((n) => n.y0)) - gap - bottom
+      : Math.max(80, s.sky.bottomIn(it.x0, x1), ...beside.map((n) => n.y1)) + gap - top;
   }
 
   /**

@@ -32,6 +32,8 @@ const signParen = (g) => resized(g, 0.62, 0.86);
 /** Marks in the sizes of the composer's engraving, in staff spaces: Bravura's are smaller, but its tenuto is longer and thicker. */
 const MARK_SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42] };
 const COMMA = [0.73, 1.31]; // the breath mark, as they have it
+/** The digit of a tuplet, 1.1 spaces tall there and lighter than Bravura's. */
+const tupletDigit = (g) => resized(g, 0.62, 0.733);
 const sized = (glyph, [w, h]) => {
   const b = glyph.bbox;
   return resized(glyph, (w * SP) / FU / (b.xMax - b.xMin), (h * SP) / FU / (b.yMax - b.yMin));
@@ -52,7 +54,7 @@ export const GLYPHS = {
   ...FLAG_GLYPHS,
   ...prefixed('rest-', REST_GLYPHS),
   ...prefixed('dyn-', DYNAMIC_LETTERS),
-  ...prefixed('tuplet-', TUPLET_DIGITS),
+  ...prefixed('tuplet-', Object.fromEntries(Object.entries(TUPLET_DIGITS).map(([c, g]) => [c, tupletDigit(g)]))),
   ...prefixed('time-', TIME_SIG_DIGITS),
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
@@ -132,7 +134,7 @@ export class Skyline {
     return [lo, hi];
   }
 
-  /** `tag` says what some ink is: { voice } for a slur or tie, { tie: true } for the latter, { markOf: entry } for an articulation, { accidentalOf: entry }, { stemOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
+  /** `tag` says what some ink is: { voice } for a slur or tie, { tie: true } for the latter, { markOf: entry } for an articulation, { accidentalOf: entry }, { stemOf: entry }, { beamOf: beam }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
     this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
