@@ -1776,7 +1776,7 @@ export class SystemDrawer {
       const y = yOf(note.pos);
       const small = t.g && graceTieSide(t.from, t.g, t.note);
       const shape = (up) => this.tieShape(target, t, { a, z, up, small, origin, src, note, y });
-      let tie = shape(small ? small.up : this.tieUp(t));
+      let tie = shape(small ? small.up : this.tieUp(t, z));
       if (t.to && !small && a !== z) {
         const other = shape(!tie.up);
         if (this.tieTurns(target, t, a, tie, other)) tie = other;
@@ -1882,9 +1882,10 @@ export class SystemDrawer {
    * that is the side of its voice, or of the one a single tied note leads into; where
    * the stems divide no voices, the side of its stem. A chord shares its ties out. One
    * tied note of a single voice has its tie away from the stem, above if the stems
-   * change. From a note alone it does not run into the chord it reaches.
+   * change; but the half that ends a line (`lands` is false) knows only the stem it
+   * leaves. From a note alone it does not run into the chord it reaches.
    */
-  tieUp({ from, to, note, toNote }) {
+  tieUp({ from, to, note, toNote }, lands) {
     const divided = (e) => Boolean(e.forced) && !e.alone;
     const role = (e) => this.tieRole(e);
     if (role(from) !== null) return role(from);
@@ -1892,7 +1893,7 @@ export class SystemDrawer {
     const tied = heads.filter((n) => tiedOn(n) || n === note);
     if (tied.length > 1) return divided(from) ? !from.stemDown : this.chordTieUp(tied, note);
     if (divided(from)) return role(to) ?? !from.stemDown;
-    const turns = Boolean(to) && hasStem(from) && hasStem(to) && to.stemDown;
+    const turns = lands && hasStem(from) && hasStem(to) && to.stemDown;
     const up = role(to) ?? (from.stemDown || turns);
     const beyond = (side) => to.notes.some((n) => n.staff === toNote.staff && (side ? n.pos > toNote.pos : n.pos < toNote.pos));
     return to && heads.length === 1 && beyond(up) && !beyond(!up) ? !up : up;

@@ -203,11 +203,14 @@ describe('the side of a tie', () => {
     expect(sides(into('down', 'F5'))).toEqual(['down']);
   });
 
-  test('both halves of a broken tie lie on one side', () => {
-    const whole = (stem, extra) => half('B4', { stem, ...extra });
-    const song = one([half('D5'), whole('up', start), whole('down', stop), half('D5')]);
-    const { ties } = read(new ScoreRenderer({ lineBreaks: [0, 1] }).setSong(song).toSvg(null, 500));
-    expect(ties.map((t) => t.up)).toEqual([true, true]);
+  // Between opposite stems a whole tie lies above; the half that ends a line knows only the stem it leaves.
+  test.each([['up', 'up', [false, false]], ['down', 'down', [true, true]], ['down', 'up', [true, true]], ['up', 'down', [false, true]]])('a broken tie leaves its note away from the stem, and arrives as a whole one does (%s, %s)', (first, second, sidesUp) => {
+    const song = one([half('D5'), half('B4', { stem: first, ...start }), half('B4', { stem: second, ...stop }), half('D5')]);
+    for (const width of [375, 1000]) {
+      const { ties } = read(new ScoreRenderer({ lineBreaks: [0, 1] }).setSong(song).toSvg(null, width));
+      const [back, out] = ties; // the second half begins its line, further left
+      expect([out.up, back.up]).toEqual(sidesUp);
+    }
   });
 
   describe('half a tie leaves that side', () => {
