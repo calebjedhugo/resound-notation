@@ -23,6 +23,11 @@ export const wordsAbove = (el) => isHeading(el) || (el.placement ? el.placement 
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
 
+/** The name of a movement, not of its tempo or character. */
+export const isTitle = (el) => /^(movement|mvmt|mvt)\b/i.test(wordsOf(el));
+/** Words that go back to a tempo. */
+export const isReturn = (el) => /^(a tempo|in tempo|in time|tempo primo|tempo i)\b/i.test(wordsOf(el));
+
 /** Texts over one place, from the staff outward: signs that belong to a note, how to play it, then the tempo and what heads the section. */
 export const LAYER = {
   sign: 0, words: 1, aside: 2, boxed: 3, line: 4, tempo: 5, heading: 6, letter: 7,
