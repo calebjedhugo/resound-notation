@@ -12,7 +12,7 @@ import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE,
+  columnAt, GLISS_GAP, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -3419,7 +3419,8 @@ export class SystemDrawer {
    * "fmp", in the order of the song, but an accent comes before the level: "sfz p".
    */
   spreadDynamics(items) {
-    const bars = this.bars.map((b, i) => [i ? b.x0 + DYN_EDGE : -Infinity, b.x1 - DYN_EDGE]);
+    const bars = this.bars.map((b) => [b.x0, b.x1 - DYN_EDGE]);
+    const span = (it) => [it.bar ? bars[it.bar][0] + (it.lead ? WORD_EDGE : DYN_EDGE) : -Infinity, bars[it.bar][1]];
     const by = (it, d) => { it.x0 += d; it.x1 += d; };
     for (const side of [true, false]) {
       const joined = (a, b) => Boolean(a && b) && Math.abs(a.at - b.at) < EPS;
@@ -3434,7 +3435,7 @@ export class SystemDrawer {
         for (let k = i + 1; joined(it, row[k]); k += 1) by(it, -(row[k].x1 - row[k].x0 + DYN_JOIN) / 2);
       });
       for (const it of row) {
-        const [lo, hi] = bars[it.bar];
+        const [lo, hi] = span(it);
         by(it, Math.min(0, hi - inkEnd(it)));
         by(it, Math.max(0, lo - it.x0));
       }
@@ -3442,13 +3443,13 @@ export class SystemDrawer {
       for (let i = row.length - 2; i >= 0; i -= 1) {
         const it = row[i];
         const over = it.x1 + gap(it, row[i + 1]) - row[i + 1].x0;
-        if (over > 0) by(it, -Math.min(over, DYN_GIVE, Math.max(0, it.x0 - bars[it.bar][0])));
+        if (over > 0) by(it, -Math.min(over, DYN_GIVE, Math.max(0, it.x0 - span(it)[0])));
       }
       push();
       for (let i = row.length - 1; i >= 0; i -= 1) {
         const it = row[i];
         const next = row[i + 1];
-        const [lo, hi] = bars[it.bar];
+        const [lo, hi] = span(it);
         by(it, Math.max(Math.min(0, lo - it.x0), Math.min(0, hi - inkEnd(it), next ? next.x0 - gap(it, next) - it.x1 : 0)));
       }
       push();

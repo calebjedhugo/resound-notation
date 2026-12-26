@@ -50,3 +50,24 @@ test('ink that would squeeze a line sends its last bar to the next', () => {
     }
   }
 });
+
+describe('a beam over the barline', () => {
+  // Every other bar ends in the middle of a beam.
+  const eighth = (beam) => ({ pitch: 'C5', length: '1/8', beam });
+  const pair = [...run(3, '1/4'), eighth('start'), eighth('continue'), eighth('continue'), eighth('end'), ...run(3, '1/4')];
+  const source = song(Array.from({ length: 8 }, () => pair).flat());
+
+  test('stays in one line where another break is nearly as good', () => {
+    const cut = [];
+    for (let width = 500; width <= 1400; width += 50) {
+      const { systems } = new ScoreRenderer().setSong(source).layout(width);
+      cut.push(...systems.filter((s) => s.firstBar % 2));
+    }
+    expect(cut).toHaveLength(0);
+  });
+
+  test('is divided where a line holds only one bar', () => {
+    const { systems } = new ScoreRenderer().setSong(source).layout(200);
+    expect(systems.some((s) => s.firstBar % 2)).toBe(true);
+  });
+});

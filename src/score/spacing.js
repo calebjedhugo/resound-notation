@@ -94,6 +94,7 @@ export const F_LEAN = 8; // an f leans this far past its width
 export const DYN_APART = 0.8 * SP; // between two dynamics
 export const DYN_GIVE = SP; // a dynamic steps this far off its note, at most, to make room beside it
 export const DYN_EDGE = 0.2 * SP; // from a dynamic to a barline
+export const WORD_EDGE = 0.5 * SP; // from a barline to a word that leads to a dynamic
 export const HAIRPIN_LEAST = 2.5 * SP; // the shortest hairpin, and the shortest piece of one at a line break
 const HAIRPIN_HOLDS = 4 * SP + 2 * DYN_GIVE; // the same from its point to a dynamic in its opening; for this no dynamic steps aside
 export const HAIRPIN_AFTER = { gap: 0.8 * SP, least: 0.5 * SP }; // from a mark to the hairpin that starts there
@@ -1068,7 +1069,7 @@ export function measureBar(model, bi) {
     for (const { beat, size, before, past } of dynamics) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
       // Between two staves a mark may stand under the signatures too.
-      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + (past ? before : Math.max(0, before - WORD_GIVE))) * staff.size + MARK - (past && head));
+      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + (past ? before : Math.max(0, before - WORD_GIVE))) * staff.size + (before ? Math.max(MARK, WORD_EDGE) : MARK) - (past && head));
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
     }
     // A sign for the pedal with a word after it, up to the next sign, which gives way a little.
@@ -1134,7 +1135,7 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 
@@ -1296,9 +1297,13 @@ export function fitLine(sizes, room) {
   return { bars, f };
 }
 
+/** What a line break inside a beam costs: as much as a line stretched 1.7 times. */
+const BEAM_CUT = 0.5;
+
 /**
  * Break bars into systems: least total squared deviation from ideal. A bar that
  * would squeeze its line below TIGHTEST goes to the next, even if one bar is left alone.
+ * No line ends inside a beam that runs over the barline where another way is nearly as good.
  */
 export function breakSystems(sizes, available) {
   const n = sizes.length;
@@ -1326,6 +1331,7 @@ export function breakSystems(sizes, available) {
       let bad = r >= 1 ? (r - 1) ** 2 : 4 * (1 - r) ** 2;
       if (!fits) bad += 50;
       if (sizes[j].goesOn) bad += 100; // two notes in tremolo stay in one line
+      if (sizes[j].beamGoesOn) bad += BEAM_CUT;
       // A hole at the end is worse than two loose lines, and the wider the worse.
       if (j === n - 1 && stretched(sizes.slice(i), LOOSEST) < room) bad = r;
       const c = cost[i] + bad + 0.02;

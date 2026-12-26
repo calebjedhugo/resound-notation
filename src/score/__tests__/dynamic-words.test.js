@@ -33,6 +33,17 @@ test('shades of a dynamic stand before it like "sub."', () => {
   }
 });
 
+test.each(WIDTHS)('at the start of a bar "sub." keeps half a space from the barline, at %i px', (width) => {
+  const div = document.createElement('div');
+  const notes = [...four(), p(), word('sub.'), ...four()];
+  div.innerHTML = new ScoreRenderer({ measureNumbers: false, lineBreaks: [0] }).toSvg({ timeSignature: [4, 4], voices: [{ clef: 'treble', keySignature: 'C', notes }] }, width);
+  const barline = num(div.querySelector('.barlines line'), 'x1');
+  const [x] = div.querySelector('.text').getAttribute('transform').match(/-?[\d.]+/g).map(Number);
+  const head = [...div.querySelectorAll('.note use')].map((el) => num(el, 'x')).find((v) => v > barline);
+  expect(x - barline).toBeGreaterThan(0.45 * SP);
+  expect(num(div.querySelector('.dynamic use'), 'x') - head).toBeLessThan(2.1 * SP);
+});
+
 describe('a remark at the beat of a dynamic', () => {
   test.each(WIDTHS)('stands beside it, on its baseline, at %i px', (width) => {
     for (const placement of ['above', 'below']) {
