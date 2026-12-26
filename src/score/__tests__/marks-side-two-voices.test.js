@@ -70,6 +70,17 @@ describe('the other voice takes the place at the head', () => {
     expect(names(draw(song))).toEqual(['staccatoAbove', 'staccatoAbove', 'staccatoBelow']);
   });
 
+  test.each(WIDTHS)('one such note amid the others takes them along, the first or last goes alone, at %i px', (width) => {
+    const upper = [...Array(4)].map(() => n('C5', '1/4', 'up', 'tenuto'));
+    // E4 is close under its note, A3 is far away.
+    const under = (at) => upper.map((_, i) => n(i === at ? 'E4' : 'A3', '1/4', 'down'));
+    const sides = (at) => names(draw(staffOf([4, 4], upper, under(at)), width)).map((name) => name.replace('tenuto', ''));
+    expect(sides(1)).toEqual(Array(4).fill('Above'));
+    expect(sides(2)).toEqual(Array(4).fill('Above'));
+    expect(sides(0)).toEqual(['Above', 'Below', 'Below', 'Below']);
+    expect(sides(3)).toEqual(['Below', 'Below', 'Below', 'Above']);
+  });
+
   test('two such notes take all marks of their voice in the bar, not in the next', () => {
     const line = () => [n('C5', '1/4', 'up', 'tenuto'), n('C5', '1/4', 'up', 'tenuto'), n('D5', '1/4', 'up', 'tenuto'), n('C5', '1/4', 'up')];
     const song = staffOf([4, 4], [...line(), ...line()], [n('E4', '1/4', 'down'), n('F4', '1/4', 'down'), n('E4', '1/2', 'down'), n('A3', '1/1')]);

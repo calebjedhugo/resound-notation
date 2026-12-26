@@ -2020,8 +2020,9 @@ export class SystemDrawer {
   /**
    * The side of each note's marks, `marksUp`: at the head, a marcato above. Among
    * several voices they go over the stem where markPlace says so, all marks under
-   * one beam together, and where two notes of a voice must, all its marks in the
-   * bar, or where the mark would be lost among another voice's notes (markLost).
+   * one beam together, and where two notes of a voice must, or one amid the others,
+   * all its marks in the bar, or where the mark would be lost among another voice's
+   * notes (markLost).
    * A note without a stem keeps its voice's side. Two notes of one beat never
    * share a side.
    */
@@ -2052,8 +2053,14 @@ export class SystemDrawer {
       }
       // Such a mark goes too, unless others under its beam stay at their heads.
       moved.push(...lost.filter((e) => !e.beam || shared.every(({ e: o }) => o.beam !== e.beam || lost.includes(o) || moved.includes(o))));
-      const must = (e) => moved.some((o) => o === e || (o.beam && o.beam === e.beam))
-        || moved.filter((o) => o.voice === e.voice && o.stemDown === e.stemDown).length > 1;
+      const together = (o, e) => o === e || Boolean(o.beam && o.beam === e.beam);
+      const row = (o, e) => o.voice === e.voice && o.stemDown === e.stemDown;
+      const amid = (o) => {
+        const rest = shared.filter(({ e, follows }) => follows && row(o, e) && !together(o, e));
+        return rest.some(({ e }) => e.at < o.at) && rest.some(({ e }) => e.at > o.at);
+      };
+      const must = (e) => moved.some((o) => together(o, e) || (row(o, e) && amid(o)))
+        || moved.filter((o) => row(o, e)).length > 1;
       for (const { e, follows } of shared) if (follows && must(e)) e.marksUp = !e.stemDown;
       shared.forEach(({ e }, i) => shared.slice(i + 1).forEach(({ e: o }) => {
         if (o.voice === e.voice || Math.abs(o.at - e.at) > LATE || o.marksUp !== e.marksUp) return;
