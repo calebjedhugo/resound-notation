@@ -84,9 +84,15 @@ export function textWidth(text, size, style = {}) {
   return w * size * (style.bold ? 1.06 : 1);
 }
 
-/** Heights a staff's ink reaches, sampled every half space (`step`) along the system. */
+/**
+ * Heights a staff's ink reaches, sampled every half space (`step`) along the system.
+ * One that is `partial` knows the heights from x0 to x1 only: other ink is left out,
+ * and it keeps no list of `boxes`.
+ */
 export class Skyline {
-  constructor(x0, x1, step = 10) {
+  constructor(x0, x1, step = 10, partial = false) {
+    this.partial = partial;
+    this.x1 = x1;
     this.x0 = x0;
     this.step = step;
     const n = Math.max(1, Math.ceil((x1 - x0) / this.step) + 1);
@@ -104,7 +110,7 @@ export class Skyline {
 
   /** `tag` says what some ink is: { voice } for a slur or tie, { markOf: entry } for an articulation, { accidentalOf: entry }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
-    this.boxes.push({ x0, x1, y0, y1, ...tag });
+    if (this.partial) { if (x1 < this.x0 || x0 > this.x1) return; } else this.boxes.push({ x0, x1, y0, y1, ...tag });
     const [lo, hi] = this.range(x0, x1);
     for (let i = lo; i <= hi; i += 1) {
       if (y0 < this.top[i]) this.top[i] = y0;

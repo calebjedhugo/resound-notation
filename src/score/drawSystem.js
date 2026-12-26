@@ -71,6 +71,7 @@ const TRILL_NOTE = 0.65; // size of the accidental beside it
 const NAME_GAP = 0.6 * SP; // between a string's letter and the ink next to it
 const NAME_DROP = 3.5 * SP; // a letter further below the usual one than a stem is long leaves the row
 const NEST = 2.7; // a marcato's open end lies this far off its middle
+const SLUR_ROOM = 10 * SP; // ink so far beyond the ends of a slur cannot be in its way
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
@@ -397,6 +398,7 @@ export class SystemDrawer {
     this.later = [];
     this.waves = [];
     this.crossBeams = [];
+    this.entries = null; // of each staff and of all, once their notes are drawn
     this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => {
       s.sky = new Skyline(0, (this.endX + 40) / s.k);
@@ -405,6 +407,7 @@ export class SystemDrawer {
     this.reserveHooks();
     this.largeTimes = this.largeTimeStaves();
     this.staves.forEach((s) => { this.useStaff(s); this.drawStaff(s); });
+    this.entries = new Map();
     this.staves.forEach((s) => { this.useStaff(s); this.placeCells(s); });
     this.crossBeams.forEach((c) => this.shapeCrossBeam(c));
     this.staves.forEach((s) => this.attachMarks(s));
@@ -1529,9 +1532,18 @@ export class SystemDrawer {
   // ---- marks attached to notes ------------------------------------------
 
   staffEntries(s) {
+    const known = this.entries && this.entries.get(s);
+    if (known) return known;
     const list = [];
+    if (this.entries) this.entries.set(s, list);
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (!e.hidden && e.x !== undefined && e.sys === this) list.push(e);
     return list;
+  }
+
+  /** Those of all staves. */
+  allEntries() {
+    if (!this.entries.has(this)) this.entries.set(this, this.staves.flatMap((s) => this.staffEntries(s)));
+    return this.entries.get(this);
   }
 
   /**
@@ -2064,7 +2076,7 @@ export class SystemDrawer {
     if (!all[0] && !all[1]) return null;
     const reach = ({ e, g }) => Math.max(...(g ? g.notes : e.notes).map((n) => -d * n.pos));
     const rises = climbs || reach(q.to) > reach(q.from);
-    const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => !e.rest && e.heads);
+    const near = this.allEntries().filter((e) => !e.rest && e.heads);
     // Marks that stand beyond a note of another voice on the same beat do not take the slur with them.
     const beyond = (stack, { e }) => near.some((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < EPS && this.outerStaff(o, up) === this.outerStaff(e, up) && d * ((up ? o.top : o.bottom) - stack.edge) > SP / 4);
     const over = all.map((stack, i) => (stack && !beyond(stack, ends[i]) ? this.offLine(d * Math.max(...stack.marks.flatMap((m) => m.ink.slice(2)).map((v) => d * v)) + d * SLUR_GAP, up) + off(ends[i]) : null));
@@ -2209,9 +2221,8 @@ export class SystemDrawer {
    * the `stacks` its ends stand under, the other marks of its notes count too.
    */
   crossInk(q, only, step, stacks) {
-    const ink = new Skyline(0, this.endX + 40, step);
-    const list = this.staves.flatMap((s) => this.staffEntries(s))
-      .filter((e) => e.heads && this.ownInk(q, e) && e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS);
+    const ink = this.slurSky(q, step);
+    const list = this.slurNotes(q);
     const top = (staff) => (only ? 0 : this.staves[staff.index].y);
     const lead = q.from.g && !q.from.g.after; // it starts left of its own note's accidentals
     for (const e of list) {
@@ -2232,6 +2243,19 @@ export class SystemDrawer {
       }
     }
     return ink;
+  }
+
+  /** The notes under a slur, on all staves. */
+  slurNotes(q) {
+    if (!this.entries.has(q)) this.entries.set(q, this.allEntries().filter((e) => e.at >= q.from.e.at - EPS && e.at <= q.to.e.at + EPS && e.heads && this.ownInk(q, e)));
+    return this.entries.get(q);
+  }
+
+  /** An empty skyline as long as a slur and a little more. */
+  slurSky({ from, to }, step) {
+    const x = ({ e, g }) => (g && g.sys === this ? g.absX : e.sys === this ? e.x : undefined);
+    const [a, z] = [x(from) ?? this.x0, x(to) ?? this.endX];
+    return new Skyline(Math.floor((a - SLUR_ROOM) / 20) * 20, z + SLUR_ROOM, step, true);
   }
 
   /**
@@ -2272,7 +2296,7 @@ export class SystemDrawer {
       if (!this.ownInk(q, b.markOf || b) && !(others && (up ? b.y1 > chord : b.y0 < chord))) continue; // eslint-disable-line no-continue
       const give = meeting(b) ? (up ? SP / 2 : -SP / 2) : 0;
       if (!b.tie || filled) { ink.add(b.x0, b.x1, b.y0 + give, b.y1 + give); continue; } // eslint-disable-line no-continue
-      if (shares(b.tie)) ink.ties = ink.ties || new Skyline(0, this.endX + 40, 2);
+      if (shares(b.tie)) ink.ties = ink.ties || this.slurSky(q, 2);
       const n = Math.ceil((b.x1 - b.x0) / 4);
       const [x, y] = [(i) => b.x0 + (b.x1 - b.x0) * (i / n), (i) => b.rim[0] + (b.rim[1] - b.rim[0]) * (i / n)];
       for (let i = 0; i < n; i += 1) for (const sky of shares(b.tie) ? [ink, ink.ties] : [ink]) sky.add(x(i), x(i + 1), Math.min(y(i), y(i + 1)), Math.max(y(i), y(i + 1)));
@@ -2401,7 +2425,14 @@ export class SystemDrawer {
     let p = 0;
     const worst = (c1, c2) => {
       let [hit, at] = [0, 0];
-      for (const [x, y, t] of this.slurPoints(a, z, up, c1, c2)) {
+      const [x1, y1, x2, y2] = this.bow(a, z, up, c1, c2);
+      const n = Math.max(12, Math.ceil((z[0] - a[0]) / 5));
+      // As slurPoints, but this runs too often to make a list each time.
+      for (let i = 0; i <= n; i += 1) {
+        const t = i / n;
+        const m = 1 - t;
+        const x = m * m * m * a[0] + 3 * m * m * t * x1 + 3 * m * t * t * x2 + t * t * t * z[0];
+        const y = m * m * m * a[1] + 3 * m * m * t * y1 + 3 * m * t * t * y2 + t * t * t * z[1];
         const near = Math.min(x - a[0], z[0] - x);
         if (near < 9) continue; // eslint-disable-line no-continue
         const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
@@ -2502,7 +2533,7 @@ export class SystemDrawer {
         const open = (y, x0, x1) => {
           if (cross) {
             // Level with a note that hangs on a beam between the staves, clear of its neighbours' heads.
-            const near = this.staves.flatMap((o) => this.staffEntries(o)).filter((e) => e.heads && home({ e }) === s && e.x + HEAD_W > xa && e.x < xz);
+            const near = this.allEntries().filter((e) => e.heads && home({ e }) === s && e.x + HEAD_W > xa && e.x < xz);
             return up ? Math.min(y, ...near.map((e) => off({ e }) + this.noteEdge(e, up) - 6)) : Math.max(y, ...near.map((e) => off({ e }) + this.noteEdge(e, up) + 6));
           }
           const ink = short ? 40 : reach(x0, x1);
@@ -2916,7 +2947,7 @@ export class SystemDrawer {
       const bar = this.bars.find((b) => stop < b.bar.start + b.bar.beats + EPS);
       const barline = barlineOf(bar) - 0.3 * SP;
       const more = s.staff.bars[bar.bi].entries.some((e) => !e.hidden && e.at > o.last + EPS);
-      const after = this.staves.flatMap((t) => this.staffEntries(t)).filter((e) => e.at > stop - EPS && e.heads && e.heads.some((h) => h.note.staff === s.staff));
+      const after = this.allEntries().filter((e) => e.at > stop - EPS && e.heads && e.heads.some((h) => h.note.staff === s.staff));
       const next = Math.min(x1, ...after.map((e) => this.leftInk(e)));
       const head = Math.max(...covered.flatMap((e) => e.heads.map((h) => e.x + h.dx + h.w)));
       // With too little room between the two notes it ends midway.
@@ -2936,9 +2967,13 @@ export class SystemDrawer {
   }
 
   /** How far a dynamic reaches above and below its baseline. */
-  dynamicInk({ letters }) {
-    const boxes = (letters || []).map((c) => box(`dyn-${c}`));
-    return letters ? [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))] : [-24, 10];
+  dynamicInk(size) {
+    if (!size.letters) return [-24, 10];
+    if (!size.ink) {
+      const boxes = size.letters.map((c) => box(`dyn-${c}`));
+      size.ink = [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))];
+    }
+    return size.ink;
   }
 
   /**
@@ -3216,7 +3251,9 @@ export class SystemDrawer {
       };
       const level = (by) => d * this.dynamicLevel(s, { ...it, x0: it.x0 + by, x1: it.x1 + by }, DYN_CLEAR);
       const here = level(0);
-      const by = tries.find((n) => here - level(n) > DYN_DROP && fits(n));
+      const [top, bottom] = this.levelInk(it);
+      const least = DYN_CLEAR + (above ? bottom : 80 - top); // with no ink at all
+      const by = here - least > DYN_DROP && tries.find((n) => here - level(n) > DYN_DROP && fits(n));
       if (by) steps.push({ it, by, mid: it.mid });
     }
     if (!steps.length) return;

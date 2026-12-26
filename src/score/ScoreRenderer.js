@@ -868,8 +868,13 @@ function bareIn(staff, { from, to }) {
   return changes.some((c, i) => c.lines === 0 && c.at < to - EPS && (i + 1 === changes.length || changes[i + 1].at > from + EPS));
 }
 
+const besideStaff = new WeakMap();
 /** The dynamics on the hairpin's side of its staff. */
 function dynamicsBeside({ staff, above }) {
+  if (!besideStaff.has(staff)) besideStaff.set(staff, [false, true].map((side) => dynamicsOn(staff, side)));
+  return besideStaff.get(staff)[Number(above)];
+}
+function dynamicsOn(staff, above) {
   const marks = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && (m.el.placement === 'above') === above);
   const onNotes = above ? [] : staff.bars.flatMap((b) => b.entries).filter((e) => e.el.dynamics);
   return [...marks, ...onNotes];
