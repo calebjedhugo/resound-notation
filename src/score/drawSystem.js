@@ -1658,8 +1658,11 @@ export class SystemDrawer {
       const last = gestures[gestures.length - 1];
       if (last && it.x0 - last.x1 < DYN_GESTURE) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else gestures.push({ x1: it.x1, marks: [it] });
     }
+    // Less than a beat after a dynamic of the upper staff in the same bar, with no hairpin from one to the other, it would read as the next step there.
+    const follows = (it) => it.size && !it.before && there.some((o) => o.size && o.bar === it.bar && it.at > o.at + EPS && it.at < o.at + 1 - EPS
+      && ![...there, ...low.hairpins].some((h) => h.hairpin && h.from > o.at - EPS && h.from < it.at));
     for (const { marks } of gestures) {
-      if (marks.some((it) => [...lines, ...words].some((o) => over(it, o)) || there.some((o) => clash(it, o)))) continue; // eslint-disable-line no-continue
+      if (marks.some((it) => [...lines, ...words].some((o) => over(it, o)) || there.some((o) => clash(it, o)) || follows(it))) continue; // eslint-disable-line no-continue
       for (const it of marks) {
         const [from, to] = it.hairpin ? [low.hairpins, up.hairpins] : [low.dynamics, up.dynamics];
         from.splice(from.indexOf(it), 1);

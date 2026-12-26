@@ -149,6 +149,19 @@ describe('dynamics and hairpins at a beam between two staves', () => {
 });
 
 describe('marks of both hands', () => {
+  test.each(WIDTHS)('a dynamic of the left hand less than a beat after one of the right hand does not stand on its line at %i px', (width) => {
+    const bar = (...between) => piano([dyn('fff', 1, 'below'), between[0], note('C5', 1), between[1], note('C5', 1), ...right.slice(1), back, note('C3', 2), dyn('mf', 2, 'above'), note('C3', 2), ...left.slice(1)]);
+    const of = (d, name) => d.dynamics.find((m) => m.text === name);
+    const apart = draw(bar(), width);
+    expect(of(apart, 'mf').middle - of(apart, 'fff').middle).toBeGreaterThan(10);
+    expectBetween(apart, of(apart, 'mf'));
+    // A hairpin from one to the other makes them one gesture, and a beat later it is no next step.
+    const one = draw(bar(wedge('diminuendo', 1, 'below'), wedge('stop', 1, 'below')), width);
+    expectLevel(...one.dynamics);
+    const later = draw(piano([dyn('fff', 1, 'below'), ...right, back, left[0], dyn('mf', 2, 'above'), ...left.slice(1)]), width);
+    expectLevel(...later.dynamics);
+  });
+
   test.each(WIDTHS)('dynamics of the two hands with a hairpin from one to the other are level at %i px', (width) => {
     const d = draw(piano([dyn('f', 1, 'below'), wedge('diminuendo', 1, 'below'), note('G4', 1), wedge('stop', 1, 'below'), note('G4', 1), quarter('G4', 1), quarter('G4', 1), quarter('G4', 1), back, note('G3', 2), dyn('p', 2, 'above'), note('G3', 2), quarter('G3', 2), quarter('G3', 2), quarter('G3', 2)]), width);
     expectLevel(...d.dynamics, ...d.hairpins);
