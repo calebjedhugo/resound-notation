@@ -45,7 +45,7 @@ Voice: `keyMode` (`'minor'` where the opening key is one; without it, `'major'`)
 | `headParens` | per notehead: `true`, or `'left'` / `'right'` on the first and last note of a passage in parentheses |
 | `signParens` | `true`: the note's breath mark or caesura stands in parentheses |
 
-Tuplets nest: `{ tuplet: [3, 2], notes, bracket?, number?, show? }`.
+Tuplets nest: `{ tuplet: [3, 2], notes, bracket?, number?, show?, side? }`. `side` (`'above' | 'below'`) counts only for notes beamed between two staves with as many stems up as down; else most stems decide.
 
 ## Markers
 

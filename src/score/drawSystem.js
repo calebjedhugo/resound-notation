@@ -120,7 +120,7 @@ const NUMBER_CLEAR = 0.5 * SP; // from a number to the staff and to other ink
 const NUMBER_TALL = 1.1 * SP;
 const NUMBER_ASIDE = SP; // between a number and a dynamic beside it
 const NUMBER_ROOM = NUMBER_BEAM + NUMBER_TALL + NUMBER_CLEAR; // what it takes between a beam and a staff
-const UNDER_SLUR = { length: 4 * SP, tip: 1.25 * SP, over: 2.5 }; // the shortest slur that goes round a number, how far its tip is from it; and round a bracket: how many times as long
+const UNDER_SLUR = { length: 4 * SP, tip: 1.75 * SP, over: 2.5 }; // the shortest slur that goes round a number, how far its tip is from it; and round a bracket: how many times as long
 const BRACKET_CLEAR = 0.6 * SP; // from the line of a bracket to the ink it goes round
 const BRACKET_STAFF = SP; // and to the staff
 const BRACKET_HOOK = 0.5 * SP;
@@ -2423,7 +2423,10 @@ export class SystemDrawer {
   numberEdge({ beam, above }) { return beam && beam.outer && beam.outer.dir < 0 === above ? beam.outer : null; }
 
   insideSlurs(g) {
-    const place = ({ e }, open) => (e.at < this.start - EPS || e.at >= this.end - EPS ? open : (e.x ?? this.entryX(e)) + HEAD_W / 2);
+    const place = ({ e }, open) => {
+      if (e.at < this.start - EPS || e.at >= this.end - EPS) return open;
+      return !e.rest && e.stemDown !== g.above && e.stemX !== undefined ? e.stemX : (e.x ?? this.entryX(e)) + HEAD_W / 2;
+    };
     const spans = this.spanners.slurs.filter((q) => q.up === g.above && [q.from, q.to].some(({ e }) => e.voice === g.voice))
       .map((q) => [place(q.from, this.x0 + this.preludeW), place(q.to, this.x1)]);
     if (!g.bracket && this.numberEdge(g)) {
