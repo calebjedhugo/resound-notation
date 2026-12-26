@@ -12,7 +12,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, HEAD_W, GRACE, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX,
+  columnAt, GLISS_GAP, HEAD_W, GRACE, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -717,7 +717,7 @@ export class SystemDrawer {
         if (h.parens) {
           const p = h.parens;
           const px = x - e.dx;
-          piece.push(this.headParens(p, px));
+          piece.push(this.parens(p, px));
           (target ? this.staves[target.index] : s).sky.add(px + p.x0, px + p.x1, p.y0, p.y1);
         }
         const { pos } = h.note;
@@ -757,10 +757,11 @@ export class SystemDrawer {
     return sign + this.glyph('accidentalParensLeft', x + x0, a.y, a.scale) + this.glyph('accidentalParensRight', x + x1 - width('accidentalParensRight') * a.scale, a.y, a.scale);
   }
 
-  /** Parentheses round a head; `x` is the left edge of its column. */
-  headParens(p, x) {
+  /** Parentheses round a head or another mark, or `only` one of them; `x` is the left edge of its column. */
+  parens(p, x, of = 'head') {
     const y = (p.y0 + p.y1) / 2;
-    return this.glyph('noteheadParensLeft', x + p.x0, y, p.scale, ' class="head-parenthesis"') + this.glyph('noteheadParensRight', x + p.x1 - p.w, y, p.scale, ' class="head-parenthesis"');
+    const one = (name, at) => this.glyph(name, x + at, y, p.scale, ` class="${of}-parenthesis"`);
+    return (p.only === 'right' ? '' : one('noteheadParensLeft', p.x0)) + (p.only === 'left' ? '' : one('noteheadParensRight', p.x1 - p.w));
   }
 
   ledger(map, target, p, x, w) {
@@ -870,7 +871,7 @@ export class SystemDrawer {
         for (const h of g.heads) {
           if (h.accidental) parts.push(this.accidental(h.accidental, gx));
           parts.push(this.glyph(h.glyph, gx + h.dx, h.y, GRACE, ' class="note-head grace"'));
-          if (h.parens) { parts.push(this.headParens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
+          if (h.parens) { parts.push(this.parens(h.parens, gx)); s.sky.add(gx + h.parens.x0, gx + h.parens.x1, h.parens.y0, h.parens.y1); }
           for (let p = 6; p <= h.note.pos; p += 2) this.ledger(led, null, p, gx + h.dx, h.w);
           for (let p = -6; p >= h.note.pos; p -= 2) this.ledger(led, null, p, gx + h.dx, h.w);
           s.sky.add(gx + h.dx, gx + h.dx + h.w, h.y - 7, h.y + 7);
@@ -2447,7 +2448,7 @@ export class SystemDrawer {
   /** Both edges of a note or rest, with accidentals, ledger lines, dots, flag, graces and the breath after it. */
   inkOf(e) {
     const ink = e.heads ? headInk(e, e.scale, hasFlag(e), e.x) : [{ x0: e.x, x1: e.x + width(restGlyph(e.value)) + (e.dots ? 7 + e.dots * DOT_PITCH : 0) }];
-    const signs = (e.signs || []).map((q) => q.absX + width(q.glyph));
+    const signs = (e.signs || []).map((q) => q.absX + q.w);
     return [Math.min(...ink.map((k) => k.x0), this.leftOfGraces(e, false)), Math.max(...ink.map((k) => k.x1), ...signs)];
   }
 
@@ -2463,7 +2464,7 @@ export class SystemDrawer {
    * under a slur that leaves it room.
    */
   drawBreaths(s) {
-    for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const { glyph, absX } of e.signs) {
+    for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const { glyph, absX, w, parens } of e.signs) {
       const m = box(glyph);
       const comma = glyph === 'breathMarkComma';
       const top = (o) => Math.min(Infinity, ...(o.heads || []).filter((h) => h.note.staff === s.staff).map((h) => h.y));
@@ -2472,11 +2473,15 @@ export class SystemDrawer {
       // Other notes or a beam may run through the staff here, where only a comma is clear of them.
       const busy = s.staff.bars[b.bi].polyphonic || (e.beam && e.beam.entries[e.beam.entries.length - 1] !== e);
       let y = Math.min(comma ? -BREATH_RISE : busy ? -4 : SP, head + (comma ? -18 : 10));
-      const ink = s.sky.topIn(absX + 2, absX + m.x1 - 2);
-      if (comma) y = this.breathHeight(s, absX, absX + m.x1 - m.x0, y, m.y1 - m.y0);
+      const ink = s.sky.topIn(absX + 2, absX + w - 2);
+      const middle = (m.y0 + m.y1) / 2;
+      // How far parentheses reach past the sign, up and down.
+      const past = parens ? parens.half - (m.y1 - m.y0) / 2 : 0;
+      if (comma) y = this.breathHeight(s, absX, absX + w, y + past, m.y1 - m.y0 + 2 * past) - past;
       else if (ink < 0) y = Math.min(y, ink - SP / 2);
-      s.out.push(this.glyph(glyph, absX - m.x0, y, 1, ` class="${comma ? 'breath' : 'caesura'}"`));
-      s.sky.add(absX, absX + m.x1 - m.x0, y + m.y0, y);
+      s.out.push(this.glyph(glyph, absX + (parens ? parens.room : 0) - m.x0, y, 1, ` class="${comma ? 'breath' : 'caesura'}"`));
+      if (parens) s.out.push(this.parens({ ...parens, x0: 0, x1: w, y0: y + middle, y1: y + middle }, absX, 'mark'));
+      s.sky.add(absX, absX + w, y + m.y0 - past, y + past);
     }
   }
 
@@ -2678,15 +2683,18 @@ export class SystemDrawer {
   /** An f leans over its neighbour, so its advance is less than its ink. */
   dynAdvance(c) { return box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0); }
 
-  dynamicSize(text) {
+  dynamicSize(text, parens) {
     const letters = [...text];
-    if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return { w: textWidth(text, 32, { bold: true }), text: true };
-    return { w: letters.reduce((a, c) => a + this.dynAdvance(c), 0) - box(`dyn-${letters[0]}`).x0, letters };
+    // An f leans into the curve of the parenthesis after it.
+    const [left, right] = parens ? [DYNAMIC_PARENS.room, DYNAMIC_PARENS.room + (/f$/.test(text) ? F_LEAN / 2 : 0)] : [0, 0];
+    const size = (w, more) => ({ w: left + w + right, left, parens, ...more });
+    if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return size(textWidth(text, 32, { bold: true }), { text: true });
+    return size(letters.reduce((a, c) => a + this.dynAdvance(c), 0) - box(`dyn-${letters[0]}`).x0, { letters });
   }
 
   /** How far a dynamic reaches above and below its baseline. */
-  dynamicInk({ letters }) {
-    const boxes = (letters || []).map((c) => box(`dyn-${c}`));
+  dynamicInk({ letters, parens }) {
+    const boxes = [...(letters || []), ...(parens ? ['f'] : [])].map((c) => box(`dyn-${c}`));
     return letters ? [Math.min(...boxes.map((b) => b.y0)), Math.max(...boxes.map((b) => b.y1))] : [-24, 10];
   }
 
@@ -2930,7 +2938,7 @@ export class SystemDrawer {
   drawDynamics(s) {
     let items = [];
     const add = (at, cx, el, above) => {
-      const size = this.dynamicSize(String(el.dynamic));
+      const size = this.dynamicSize(String(el.dynamic), el.parens);
       items.push({ x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, bar: Math.max(0, this.bars.findIndex((b) => at < b.bar.start + b.bar.beats - EPS)) });
     };
     for (const m of this.markers(s, (el) => el.dynamic !== undefined)) add(m.at, this.xAt(m.at) + HEAD_W / 2, m.el, m.el.placement === 'above');
@@ -3020,12 +3028,13 @@ export class SystemDrawer {
       s.sky.add(it.x0, it.x1, y + it.word.low - it.word.h, y + it.word.low, LABEL);
       return;
     }
-    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
+    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(it.x0 + it.size.left)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
-      let x = it.x0 - box(`dyn-${it.size.letters[0]}`).x0;
+      let x = it.x0 + it.size.left - box(`dyn-${it.size.letters[0]}`).x0;
       s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += this.dynAdvance(c); return g; }).join('')}</g>`);
     }
     const [top, bottom] = this.dynamicInk(it.size);
+    if (it.size.parens) s.out.push(this.parens({ ...DYNAMIC_PARENS, x0: 0, x1: it.size.w, y0: y + top, y1: y + bottom }, it.x0, 'mark'));
     s.sky.add(it.x0, it.x1, y + top, y + bottom, LABEL);
   }
 

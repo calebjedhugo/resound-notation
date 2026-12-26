@@ -96,7 +96,9 @@ const DOT_GAP = 7; // a head, or a flag, to its dot
 const DOT_W = 8;
 export const DOT_PITCH = 19; // from one dot of a note to the next
 const PARENS = 0.85; // round a notehead: 1.7 spaces tall
+const HEAD_AIR = 4; // from the ink of a head to its parentheses
 const PARENS_AIR = 2; // an accidental to its parentheses
+const MARK_PARENS = 0.3 * SP; // a breath mark or a dynamic to its parentheses
 const SIGN_AIR = 6; // an accidental, or its parentheses, to the head
 const headGlyph = (shape) => ({
   long: 'noteheadBreve', breve: 'noteheadBreve', whole: 'noteheadWhole', half: 'noteheadHalf', black: 'noteheadBlack',
@@ -224,10 +226,23 @@ function placeAccidentals(items, startOf, heads = []) {
   return Math.min(...placed.map((p) => p.x0));
 }
 
+/** Parentheses round a mark so tall: their size, and the room each takes beside it. */
+function markParens(tall) {
+  const glyph = box('noteheadParensLeft');
+  const scale = Math.max(PARENS, tall / (glyph.y1 - glyph.y0));
+  const w = (glyph.x1 - glyph.x0) * scale;
+  return { scale, w, room: w + MARK_PARENS, half: glyph.y1 * scale };
+}
+
+/** Parentheses round a dynamic are as tall as an f, whatever its letters. */
+export const DYNAMIC_PARENS = markParens(box('dyn-f').y1 - box('dyn-f').y0);
+
 /**
  * Parentheses round noteheads. One pair stands outside everything at its own
  * height: accidentals, dots, ledger lines, the other voice, a flag. Heads too
  * close for a pair each share a taller one. `ink` is that ink, around x = 0.
+ * Of a pair that encloses several notes the first has the left one only, the
+ * last the right one.
  */
 function placeParens(entry, ink, scale) {
   const list = entry.heads.filter((h) => h.note.src.headParens && !h.invisible).sort((a, b) => a.y - b.y);
@@ -236,8 +251,9 @@ function placeParens(entry, ink, scale) {
   const pairs = [];
   for (const h of list) {
     const last = pairs[pairs.length - 1];
-    if (last && last.staff === h.note.staff && h.y - last.y1 < 2 * half) last.y1 = h.y;
-    else { h.parens = { staff: h.note.staff, y0: h.y, y1: h.y }; pairs.push(h.parens); }
+    const only = h.note.src.headParens;
+    if (last && last.only === only && last.staff === h.note.staff && h.y - last.y1 < 2 * half) last.y1 = h.y;
+    else { h.parens = { only, staff: h.note.staff, y0: h.y, y1: h.y }; pairs.push(h.parens); }
   }
   for (const p of pairs) {
     p.scale = PARENS * scale + (p.y1 - p.y0) / (glyph.y1 - glyph.y0);
@@ -245,8 +261,9 @@ function placeParens(entry, ink, scale) {
     p.y0 -= half;
     p.y1 += half;
     const inside = ink.filter((k) => k.staff === p.staff && k.y0 < p.y1 - 1 && k.y1 > p.y0 + 1);
-    p.x0 = Math.min(...inside.map((k) => k.x0)) - 4 * scale - p.w;
-    p.x1 = Math.max(...inside.map((k) => k.x1)) + 4 * scale + p.w;
+    const room = HEAD_AIR * scale + p.w;
+    p.x0 = Math.min(...inside.map((k) => k.x0)) - (p.only === 'right' ? 0 : room);
+    p.x1 = Math.max(...inside.map((k) => k.x1)) + (p.only === 'left' ? 0 : room);
     ink.push(p);
   }
   return pairs;
@@ -623,10 +640,11 @@ const keyChangeWidth = ({ keyChange, clef }, size) => (keyChange && !clef.starts
 /** Room for signatures in a row: each stands clear of whatever is before it. */
 export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (timeW ? SIG_GAP + timeW + SIG_PAD : 0);
 
-const dynamicWidth = (text) => {
+const dynamicWidth = (text, parens) => {
   const letters = [...text];
-  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return textWidth(text, 32, { bold: true });
-  return letters.reduce((a, c) => a + box(`dyn-${c}`).x1, -box(`dyn-${letters[0]}`).x0);
+  const room = parens ? 2 * DYNAMIC_PARENS.room : 0;
+  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return textWidth(text, 32, { bold: true }) + room;
+  return letters.reduce((a, c) => a + box(`dyn-${c}`).x1, -box(`dyn-${letters[0]}`).x0) + room;
 };
 
 /** How far a bar's closing barline reaches back into the bar. */
@@ -746,7 +764,8 @@ export function measureBar(model, bi) {
         if (e.hidden || !e.articulations.includes(kind)) continue; // eslint-disable-line no-continue
         // Voices that breathe together share one sign.
         if (closing.some((c) => c.list === list && c.sign === SIGNS[kind] && Math.abs(c.beat - beat) < EPS)) continue; // eslint-disable-line no-continue
-        closing.push({ e, list, sign: SIGNS[kind], graces: [], beat });
+        const { y0, y1 } = box(SIGNS[kind].glyph);
+        closing.push({ e, list, sign: SIGNS[kind], graces: [], beat, parens: e.el.signParens && markParens(y1 - y0) });
       }
       if (after.length) closing.push({ e, list, graces: after, beat: e.beat + e.dur });
     }
@@ -763,7 +782,7 @@ export function measureBar(model, bi) {
   // graces of what follows, then a breath, then the graces that close the note.
   const order = ({ sign, graces }) => (sign ? 1 : graces[0].after ? 2 : 0);
   closing.sort((a, b) => order(a) - order(b));
-  for (const { e, list, graces, beat, sign } of closing) {
+  for (const { e, list, graces, beat, sign, parens } of closing) {
     const col = cols.findIndex((c) => c.beat * 4096 >= Math.round(beat * 4096) - 1);
     const key = col < 0 ? Infinity : Math.round(cols[col].beat * 4096);
     let next = list.find((s) => s.key === key);
@@ -777,8 +796,9 @@ export function measureBar(model, bi) {
     if (sign) {
       if (next.fermata) from = Math.min(from, (HEAD_W - width('fermataAbove')) / 2);
       const atBarline = key === Infinity && !next.signed && !next.graced;
-      from = (atBarline ? -sign.bar : from - sign.next) - width(sign.glyph);
-      const mark = { glyph: sign.glyph, x: from, col: col < 0 ? n : col };
+      const w = width(sign.glyph) + (parens ? 2 * parens.room : 0);
+      from = (atBarline ? -sign.bar : from - sign.next) - w;
+      const mark = { glyph: sign.glyph, x: from, w, parens, col: col < 0 ? n : col };
       e.signs.push(mark);
       next.breath = sign === SIGNS.breath && !atBarline ? mark : null;
       next.signed = true;
@@ -897,12 +917,12 @@ export function measureBar(model, bi) {
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
     const marks = [
-      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic]),
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic, m.el.parens]),
       ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((d) => [e.beat, d])),
     ];
-    for (const [beat, text] of marks) {
+    for (const [beat, text, parens] of marks) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
-      const w = dynamicWidth(String(text));
+      const w = dynamicWidth(String(text), parens);
       if (i === 0) lead = Math.max(lead, ((w - HEAD_W) / 2) * staff.size + MARK);
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + w) / 2) * staff.size + MARK, 0]);
     }

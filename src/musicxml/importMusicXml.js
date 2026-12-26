@@ -866,6 +866,61 @@ function joinTrillAccidentals(m) {
   });
 }
 
+const PARENS = { '(': 'left', ')': 'right', noteheadParenthesisLeft: 'left', noteheadParenthesisRight: 'right' };
+
+/** Which parenthesis a text is that consists of nothing else. */
+function parenthesisOf({ text }) {
+  const [run, more] = Array.isArray(text) ? text.filter((r) => r.glyph || r.text.trim()) : [];
+  return run && !more ? PARENS[run.glyph || run.text.trim()] : undefined;
+}
+
+/**
+ * Finale writes parentheses as two marks. On one beat they enclose the dynamic
+ * written between them, else the breath mark, the dynamic or the note there; on
+ * two beats all the notes from the first to the last. With nothing to enclose
+ * they are one text.
+ */
+function joinParentheses(part, measures) {
+  const marks = part.measures.flatMap((m) => m.markers).sort((a, b) => a.at - b.at);
+  const pairs = [];
+  const open = new Map();
+  for (const mark of marks) {
+    const side = parenthesisOf(mark.element);
+    if (side === 'right' && open.has(mark.staff)) pairs.push([open.get(mark.staff), mark]);
+    if (side) open.delete(mark.staff);
+    if (side === 'left') open.set(mark.staff, mark);
+  }
+  if (!pairs.length) return;
+  let at = 0;
+  const notes = part.measures.flatMap((m, mi) => {
+    at += measures[mi].beats;
+    return [...m.voices.values()].flat().filter((e) => e.notes.some((n) => (n.pitch || n.unpitched) && !n.hidden)).map((e) => ({ e, at: at - measures[mi].beats + e.beat }));
+  });
+  for (const [left, right] of pairs) {
+    const here = (x) => Math.abs(x.at - left.at) < EPS;
+    const own = notes.filter(({ e }) => e.staff === left.staff).sort((a, b) => a.at - b.at || (b.e.voice === left.voice) - (a.e.voice === left.voice));
+    const first = own.find((x) => x.at > left.at - EPS);
+    const last = own.filter((x) => x.at < right.at + EPS && x.e.voice === (first || x).e.voice).pop();
+    const dynamics = marks.filter((x) => x.staff === left.staff && x.element.dynamic !== undefined && here(x));
+    const between = dynamics.find((x) => marks.indexOf(x) > marks.indexOf(left) && marks.indexOf(x) < marks.indexOf(right));
+    const breath = own.find((x) => here(x) && [].concat(x.e.props.articulation).some((a) => a === 'breath' || a === 'caesura'));
+    const drop = [left, right];
+    if (here(right) && (between || (!breath && dynamics.length))) (between || dynamics[0]).element.parens = true;
+    else if (here(right) && breath) breath.e.props.signParens = true;
+    else if (first && first === last && (here(first) || !here(right))) first.e.notes.forEach((n) => { n.headParens = true; });
+    else if (first && last && first.at < last.at) {
+      // The first note of a chord is its lowest, where Finale has the sign.
+      const [start, end] = [(first.e.graces || [])[0] || first.e, (last.e.gracesAfter || []).slice(-1)[0] || last.e];
+      start.notes[0].headParens = 'left';
+      end.notes[0].headParens = 'right';
+    } else {
+      left.element.text = [...left.element.text, { text: ' ' }, ...right.element.text];
+      drop.shift();
+    }
+    part.measures.forEach((m) => { m.markers = m.markers.filter((x) => !drop.includes(x)); });
+  }
+}
+
 /** A staff without lines from first bar to last and without a visible note, there to make room. */
 const isSpacer = (part) => part.staffCount === 1 && ((part.measures[0] || {}).staffLines || []).length > 0
   && part.measures.every((m) => (m.staffLines || []).every((l) => l.lines === 0)
@@ -1046,6 +1101,7 @@ export function importMusicXml(xml) {
   for (const part of parts) {
     settleMarkers(part.measures, measures, fullBeats);
     part.measures.forEach(joinTrillAccidentals);
+    joinParentheses(part, measures);
   }
   returnHairpins(parts.filter((part) => !isSpacer(part)), measures);
 
