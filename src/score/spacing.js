@@ -11,6 +11,11 @@ import {
 import { clefParts, stemDownFor } from './model.js';
 import { tremoloSign, PAIR_ROOM } from './tremolo.js';
 import { keySigns } from '../lib/keySignatures.js';
+import { barlinesJoin } from './brackets.js';
+import { runsWidth } from './tempoText.js';
+import {
+  overTime, runsOf, wordsAbove, levelWord,
+} from './texts.js';
 
 const EPS = 1e-4;
 const LATE = 3e-3; // tuplets leave tiny gaps between notes
@@ -22,6 +27,12 @@ export const FERMATA_AIR = 0.2 * SP; // between a fermata and the graces beside 
 const LEAD = 28; // barline to a notehead or rest
 const LEAD_INK = 20; // barline to an accidental, grace note or arpeggio
 const TAIL = 14; // last note to the barline
+const WORDS_AIR = 0.5 * SP; // from a text to the barline
+const WORDS_WIDEN = 1.5; // how much wider than on their own account the gaps of a bar may get for its texts
+// Beats from a note to a text that belongs to it: hardly any, so long after it, or so long before it.
+const ON_NOTE = 0.05;
+const AFTER_NOTE = 0.35;
+const BEFORE_NOTE = 0.26;
 // Grace notes: from one's ink to the next ink of any kind, and what a flag or
 // a ledger line adds to the ink of its notehead.
 const GRACE_GAP = 11;
@@ -645,6 +656,35 @@ export const clefWidth = (clef) => {
 /** The room a note of this length wants before the next one: each doubling of the length widens it by the same factor. */
 const idealWidth = (dur) => QUARTER_ROOM * GROWTH ** Math.log2(dur);
 
+/** The column a text written `beat` beats into a bar belongs to, if any: files have many texts a little after their note, and a few before it. */
+export function columnAt(cols, beat) {
+  const after = cols.map((c) => beat - c.beat);
+  const places = [
+    after.findIndex((d) => Math.abs(d) < ON_NOTE),
+    after.reduce((last, d, i) => (d >= 0 && d < AFTER_NOTE ? i : last), -1),
+    after.findIndex((d) => d < 0 && d > -BEFORE_NOTE),
+  ];
+  return places.find((i) => i >= 0);
+}
+
+/**
+ * The texts of a bar that its closing barline must not cross, each with its
+ * column and width: those between two staves that the barline joins, and all of
+ * them in a bar without notes, where nothing else makes room.
+ */
+function textsInside(model, bi, cols, empty) {
+  const { start } = model.bars[bi];
+  const joins = barlinesJoin(model.groups, model.staves);
+  return model.staves.flatMap((staff, i) => staff.bars[bi].markers
+    .filter(({ el }) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined || el.tempo !== undefined) && !levelWord(el))
+    .filter(({ el }) => empty || (!el.system && joins[wordsAbove(el) || el.tempo !== undefined ? i - 1 : i]))
+    .map(({ el, at }) => {
+      const beat = at - start;
+      const last = cols.reduce((k, c, j) => (c.beat <= beat + EPS ? j : k), 0);
+      return { col: columnAt(cols, beat) ?? last, w: runsWidth(runsOf(el)) * staff.size + WORDS_AIR, overTime: overTime(el) };
+    }));
+}
+
 export function measureBar(model, bi) {
   const bar = model.bars[bi];
   const columns = new Map();
@@ -899,10 +939,14 @@ export function measureBar(model, bi) {
   if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); least.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
   // A rest over several bars grows less than music does on a loose line.
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
-  const { rise, even } = evenRuns(ideal, min, runs);
   // Changes printed at the head of the bar.
   const keyW = Math.max(0, ...model.staves.map((s) => keyChangeWidth(s.bars[bi], s.size)));
   const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
+  const empty = n === 0 && !bar.rests;
+  // A mark over the time signature begins so much earlier.
+  const texts = textsInside(model, bi, cols, n === 0).map((t) => ({ ...t, w: t.w - (timeW && t.overTime && !t.col ? timeW + SIG_PAD + lead : 0) }));
+  const words = wordRoom({ ideal, min }, texts);
+  const { rise, even } = evenRuns(ideal, min, runs);
   // A clef that comes back with the lines stands after the barline, full size.
   const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.size : 0)));
   const head = (clefW && SIG_GAP + clefW) + (signatureWidth(keyW, timeW) || (clefW && SIG_PAD)) + (bar.repeatStart ? REPEAT_START : 0);
@@ -911,8 +955,19 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty: n === 0 && !bar.rests, idealSum: stretched([{ ideal, min, rise, even }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
+}
+
+/**
+ * How wide the gaps of a bar should be for its texts: all opened alike, until the
+ * text that needs most ends before the barline. For a text over a later note that
+ * would be in vain if it took more than the bar may give.
+ */
+function wordRoom({ ideal, min }, texts) {
+  const needs = texts.map(({ col, w }) => ({ col, by: solveStretch([{ ideal: ideal.slice(col), min: min.slice(col) }], w) }));
+  const by = Math.max(0, ...needs.filter((t) => !t.col || t.by <= WORDS_WIDEN).map((t) => t.by));
+  return ideal.map((w) => w * by);
 }
 
 /** A bar of rests is about half as wide as the music around it. */
@@ -924,7 +979,8 @@ export function sizeEmptyBars(model, sizes) {
     const half = around.length ? around.reduce((a, b) => a + b, 0) / around.length / 2 : 0;
     // Never less than one long note would take, nor swollen beside a cadenza.
     s.ideal[0] = Math.max(idealWidth(model.bars[i].beats), Math.min(12 * SP, half) - s.lead);
-    s.idealSum = s.ideal[0];
+    s.words = wordRoom(s, s.texts);
+    s.idealSum = stretched([s], 1);
   });
   return sizes;
 }
@@ -974,12 +1030,13 @@ function closest(ideal, needs) {
   return ideal.map((_, i) => x[i + 1] - x[i]);
 }
 
-/** Width of a bar's columns stretched by `f`, those in runs that need it by `lift` at least. */
-const widthAt = ({ min, ideal, rise }, f, lift) => {
-  let s = 0;
-  for (let i = 0; i < ideal.length; i += 1) s += Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0));
-  return s;
-};
+/** The gap after column `i` of a bar stretched by `f`, in a run that needs it by `lift` at least, and wider for the bar's texts. */
+const gapAt = ({
+  min, ideal, rise, words,
+}, i, f, lift) => Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0), words ? Math.min(words[i], ideal[i] * f * WORDS_WIDEN) : 0);
+
+/** Width of a bar's columns, all their gaps together. */
+const widthAt = (bar, f, lift) => bar.ideal.reduce((s, _, i) => s + gapAt(bar, i, f, lift), 0);
 
 /**
  * How far the gaps of a run may open for its sake on a line stretched by `f`: `even`
@@ -1005,8 +1062,10 @@ export function liftAt(bar, f) {
  * The distance from column `i` of a bar to the next when its line is stretched
  * by `f`. From 0 down to -1 the ink gives way: from even runs to the closest columns.
  */
-export const gapWidth = ({ min, least = min, ideal, rise }, i, f, lift) => (f < 0 ? min[i] + f * (min[i] - least[i])
-  : Math.max(min[i], ideal[i] * Math.max(f, rise ? Math.min(rise[i], lift) : 0)));
+export const gapWidth = (bar, i, f, lift) => {
+  const { min, least = min } = bar;
+  return f < 0 ? min[i] + f * (min[i] - least[i]) : gapAt(bar, i, f, lift);
+};
 
 /** How far ledger lines reach past the head on a line stretched by `f`. */
 export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEAST);

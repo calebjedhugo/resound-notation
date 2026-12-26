@@ -1,5 +1,5 @@
 /** What the words of a score say, and so where they stand. */
-import { measureRuns } from './tempoText.js';
+import { measureRuns, tempoRuns } from './tempoText.js';
 
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
@@ -8,6 +8,13 @@ const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) sord|mute|trem|flutter|growl)/i;
 /** A text mark's words, one string. */
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
+/** The runs a text mark is printed with. */
+export function runsOf(el) {
+  if (Array.isArray(el.text)) return el.text;
+  if (el.text !== undefined) return [{ text: String(el.text), italic: el.style !== 'normal' && el.style !== 'bold', bold: el.style === 'bold' }];
+  if (el.tempo !== undefined) return tempoRuns(typeof el.tempo === 'object' ? el.tempo : { text: String(el.tempo) });
+  return [{ text: String(el.expression ?? el.tempoChange), italic: true }];
+}
 /** A mark of the tempo stands over the staff it is written for, and one of the whole system over the top staff. */
 export const isHeading = (el) => Boolean(el.system || el.directive);
 export const wordsAbove = (el) => isHeading(el) || (el.placement ? el.placement !== 'below' : el.expression === undefined);

@@ -1,5 +1,7 @@
 /** Sizes of texts, and what is special about notes inside them: "Allegro ♩. = 60-72". */
-import { SP, GLYPHS, box } from './metrics.js';
+import {
+  SP, GLYPHS, box, width, textWidth,
+} from './metrics.js';
 
 /** Sizes of type, in staff spaces. */
 export const TYPE = { least: 1.1, usual: 1.75, tempo: 2, letter: 2.2, most: 6 };
@@ -18,6 +20,23 @@ const isNote = (r) => Boolean(r && r.glyph) && NOTE.test(r.glyph) && Boolean(GLY
 const isDot = (r, before) => Boolean(r) && (r.glyph === 'metAugmentationDot' || (r.glyph === 'articStaccatoAbove' && isNote(before)));
 const isDash = (r, before, after) => r.glyph === 'articTenutoAbove' && Boolean(before && after) && /\d\s*$/.test(before.text) && /^\s*\d/.test(after.text);
 const isWord = (r) => !r.glyph && r.text.trim() !== '';
+
+/** The runs of "Allegro ♩ = 120". `size` is that of the numbers; `noteSize` makes the note a sign of the music font in a type of its own. */
+export function tempoRuns({
+  text, bpm, beat = '1/4', dotted, equals, size = TYPE.tempo, noteSize,
+}) {
+  const names = {
+    '1/1': 'Whole', '1/2': 'Half', '1/4': 'Quarter', '1/8': '8th', '1/16': '16th', '3/8': 'Quarter', '3/4': 'Half', '3/16': '8th',
+  };
+  const note = (value, dots) => [
+    { glyph: `${noteSize ? 'note' : 'metNote'}${names[value] || 'Quarter'}Up`, size: noteSize },
+    ...(dots || /^3\//.test(value) ? [{ glyph: 'metAugmentationDot' }] : []),
+  ];
+  const runs = text ? [{ text: `${text}  `, bold: true, size }] : [];
+  if (equals) runs.push(...note(beat, dotted), { text: ' = ', size }, ...note(equals));
+  else if (bpm !== undefined) runs.push(...note(beat, dotted), { text: ` = ${bpm}`, size });
+  return runs;
+}
 
 /** The scale at which a note of this kind has its height, given for a quarter note. */
 const scaleFor = (tall) => { const b = box('metNoteQuarterUp'); return tall / (b.y1 - b.y0); };
@@ -43,4 +62,14 @@ export function measureRuns(runs) {
     const blank = !r.glyph && !isWord(r);
     return { ...r, px: blank && (isNote(before) || isNote(after) || isDot(before, runs[i - 2])) ? beside : textSize(r.size) };
   });
+}
+
+/** How wide a text is about, for the spacing of its bar. */
+export function runsWidth(runs) {
+  const lines = [0];
+  for (const r of measureRuns(runs)) {
+    if (r.glyph) lines[lines.length - 1] += GLYPHS[nameOf(r)] ? width(nameOf(r)) * (r.scale || (r.px || SP) / (2 * SP)) : 0;
+    else r.text.split('\n').forEach((text, i) => { if (i) lines.push(0); lines[lines.length - 1] += textWidth(text.replace(/\s+/g, ' '), r.px, r); });
+  }
+  return Math.max(...lines);
 }

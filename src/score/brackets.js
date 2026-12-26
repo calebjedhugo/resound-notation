@@ -23,6 +23,12 @@ export function groupSpans(groups, staves) {
   }).filter(({ a, z }) => a <= z);
 }
 
+/** Whether the barlines are drawn on from each staff to the one below it. */
+export function barlinesJoin(groups, staves) {
+  const through = groupSpans(groups, staves).filter(({ g }) => g.barlines !== false && (g.type !== 'square' || g.barlines === true));
+  return staves.map((_, i) => through.some(({ a, z }) => i >= a && i < z));
+}
+
 /**
  * Give every sign its place. Heavy brackets, nested ones too, share one
  * vertical at the system line. Thin brackets and braces stand outside them,
