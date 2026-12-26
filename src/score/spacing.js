@@ -617,13 +617,13 @@ export function restGlyph(value) {
 }
 
 /** From one sign of a key signature to the next. */
-const KEY_STEP = { sharp: 20, flat: 17.5, natural: 19 };
+const KEY_STEP = { sharp: 22.5, flat: 20, natural: 19 };
 
 /** The signs of a key signature with the place each takes from its left end, and their whole width. */
 export function keyRow(signs) {
-  let w = 0;
-  const row = signs.map((sign) => { const at = { ...sign, x: w }; w += KEY_STEP[sign.type]; return at; });
-  return { row, w };
+  let x = 0;
+  const row = signs.map((sign) => { const at = { ...sign, x }; x += KEY_STEP[sign.type]; return at; });
+  return { row, w: row.length && row[row.length - 1].x + SP };
 }
 
 const signsWidth = (signs, size) => (signs.length ? keyRow(signs).w * size + SIG_PAD : 0);

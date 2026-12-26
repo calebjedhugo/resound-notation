@@ -91,8 +91,8 @@ describe('the clef and key columns', () => {
 
   test('a key takes the room of its printed size', () => {
     const gap = (size) => { const [s] = staves({ timeSignature: [4, 4], measures: [{ beats: 4, time: [4, 4], timeHidden: true }], voices: [voice('a', quarters('B4'), { keySignature: 'E', size })] }); return s.head - s.key; };
-    // Four sharps of one space each; what stands around them does not shrink.
-    expect(gap(1) - gap(0.75)).toBeCloseTo(4 * 20 * 0.25, 0);
+    // Four sharps: three steps and the last sign; what stands around them does not shrink.
+    expect(gap(1) - gap(0.75)).toBeCloseTo((3 * 22.5 + 20) * 0.25, 0);
   });
 });
 
