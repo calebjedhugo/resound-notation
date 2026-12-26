@@ -9,7 +9,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, OUTSIDE, wordsOf, wordsAbove, levelWord, plainWords,
+  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, wordsOf, wordsAbove, levelWord, plainWords, hairpinFor,
 } from './drawSystem.js';
 import {
   placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
@@ -422,7 +422,8 @@ export class ScoreRenderer {
    * Short words that stand on the line of the dynamics (`staff.words`, with the
    * beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
    * any other is a remark beside it where there is room ("p A little slower").
-   * Tempo words, "sempre" and "molto" are neither. Runs before the bars are
+   * One at a hairpin goes into its opening (`hairpin.word`): "molto", "much vib.".
+   * Tempo words, "sempre" and any other "molto" are none of these. Runs before the bars are
    * measured, because they need room.
    */
   pairWords() {
@@ -432,16 +433,22 @@ export class ScoreRenderer {
     const shared = new Set(staves.flatMap(all).filter((m) => m.el.system).map(spot));
     for (const staff of staves) {
       staff.words = [];
+      const hairpins = this.hairpins.filter((h) => h.staff === staff);
       for (const m of all(staff)) {
         const words = wordsOf(m.el);
         const size = !m.el.system && !levelWord(m.el) && plainWords(m.el);
         if (!size || shared.has(spot(m)) || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
         const above = wordsAbove(m.el);
         const leads = LEADING.test(words);
-        if (!leads && (size.bold || words.split(' ').length > 3 || [CHANGE, PEDALLING, OUTSIDE].some((kind) => kind.test(words)))) continue; // eslint-disable-line no-continue
+        const degree = DEGREE.test(words);
+        const count = words.split(' ').length;
+        if (!leads && (size.bold || count > 3 || [CHANGE, PEDALLING, LASTING].some((kind) => kind.test(words)))) continue; // eslint-disable-line no-continue
         const near = (d) => Math.abs(d.at - m.at);
         const [d] = dynamicsBeside({ staff, above }).filter((q) => (leads ? q.at > m.at - 0.25 && q.at < m.at + 1 : q.at > m.at - 1 - EPS && q.at < m.at + EPS)).sort((a, b) => near(a) - near(b));
-        if (d) staff.words.push({ m, leads, above, at: d.at, w: size.w });
+        const hairpin = !(leads && d) && count < 3 && !SUDDEN.test(words) && !PLAYING.test(words)
+          && hairpins.find((h) => h.above === above && !h.word && m.at > h.from - (degree ? 1 : 0.3) && m.at < h.to - EPS);
+        if (hairpin) Object.assign(hairpin, { word: m, least: hairpinFor(size) });
+        else if (d && !degree) staff.words.push({ m, leads, above, at: d.at, w: size.w });
       }
     }
   }

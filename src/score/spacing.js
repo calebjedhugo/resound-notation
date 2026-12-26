@@ -67,12 +67,15 @@ export const DYN_APART = 0.8 * SP; // between two dynamics
 export const DYN_GIVE = SP; // a dynamic steps this far off its note, at most, to make room beside it
 export const DYN_EDGE = 0.2 * SP; // from a dynamic to a barline
 export const HAIRPIN_LEAST = 2.5 * SP; // the shortest hairpin, and the shortest piece of one at a line break
+const HAIRPIN_HOLDS = 4 * SP + 2 * DYN_GIVE; // the same from its point to a dynamic in its opening; for this no dynamic steps aside
 export const HAIRPIN_AFTER = { gap: 0.8 * SP, least: 0.5 * SP }; // from a mark to the hairpin that starts there
 export const HAIRPIN_BEFORE = { gap: SP, least: 0.6 * SP }; // from a hairpin to the mark that it leads to
 export const HAIRPIN_APART = 0.6 * SP; // between two hairpins that follow each other
 export const HAIRPIN_EDGE = 0.5 * SP; // from the end of a hairpin to a barline
 export const WORD_GAP = 0.6 * SP; // from a dynamic to the word that is one mark with it
 const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may stand so far to the right of its note
+/** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
+export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
@@ -620,7 +623,12 @@ export const dynamicSize = (text) => {
  * `before` a dynamic is the room of the words that lead to it.
  */
 function levelNeeds(dynamics, hairpins, beats) {
-  const inside = hairpins.map(({ from, to }) => [from + 0.25, to - 0.25]);
+  // A dynamic in the half of a hairpin towards its open end needs room for the rest beside it.
+  const half = (h) => (h.to - h.from) / 2;
+  const inside = hairpins.map((h) => [
+    h.from + (h.type === 'diminuendo' ? half(h) : nearEnd(h)),
+    h.to - (h.type === 'crescendo' ? half(h) : nearEnd(h)),
+  ]);
   const marks = [];
   for (const { beat, size, before } of [...dynamics].sort((a, b) => a.beat - b.beat)) {
     const [left, right] = [size.w / 2 + before, size.w / 2 + size.lean];
@@ -631,9 +639,10 @@ function levelNeeds(dynamics, hairpins, beats) {
   // Dynamics are centred on the heads that start at their beats.
   const row = [{ beat: 0, right: -HEAD_W / 2 }, ...marks, { beat: beats, left: HEAD_W / 2 }];
   const between = (p, q) => {
-    const count = hairpins.filter(({ from, to }) => (from + to) / 2 > p.beat && (from + to) / 2 < q.beat && to < beats + 0.25).length;
-    if (!count) return p.dynamic ? (q.dynamic ? DYN_APART : DYN_EDGE) : -Infinity;
-    return (p.dynamic ? HAIRPIN_AFTER.least : 0) + count * (HAIRPIN_LEAST + HAIRPIN_APART) + (q.dynamic ? HAIRPIN_BEFORE.least : HAIRPIN_EDGE);
+    const here = hairpins.filter(({ from, to }) => (from + to) / 2 > p.beat && (from + to) / 2 < q.beat && to < beats + 0.25);
+    if (!here.length) return p.dynamic ? (q.dynamic ? DYN_APART : DYN_EDGE) : -Infinity;
+    const least = (h) => ((q.dynamic && h.to > q.beat + nearEnd(h)) || (p.dynamic && h.from < p.beat - nearEnd(h)) ? Math.max(h.least, HAIRPIN_HOLDS) : h.least);
+    return (p.dynamic ? HAIRPIN_AFTER.least : 0) + here.reduce((sum, h) => sum + least(h) + HAIRPIN_APART, 0) + (q.dynamic ? HAIRPIN_BEFORE.least : HAIRPIN_EDGE);
   };
   // On the first beat the barline is near.
   const give = (p) => (p.dynamic ? Math.min(DYN_GIVE, p.beat < EPS ? Math.max(LEAD + HEAD_W / 2 - p.left, MARK) - DYN_EDGE : DYN_GIVE) : 0);
@@ -906,7 +915,7 @@ export function measureBar(model, bi) {
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
     }
     for (const above of [true, false]) {
-      const hairpins = sb.hairpins.filter((h) => h.above === above).map((h) => ({ from: h.from - bar.start, to: h.to - bar.start }));
+      const hairpins = sb.hairpins.filter((h) => h.above === above).map((h) => ({ type: h.type, from: h.from - bar.start, to: h.to - bar.start, least: h.least || HAIRPIN_LEAST }));
       for (const [from, to, room] of levelNeeds(dynamics.filter((d) => d.above === above), hairpins, bar.beats)) {
         const [i, a] = placeOf(from);
         const [k, z] = placeOf(to);
