@@ -24,7 +24,7 @@ const draw = (music, width = 900) => {
     const at = (t, k) => (1 - t) ** 3 * c[k] + 3 * (1 - t) ** 2 * t * c[k + 2] + 3 * (1 - t) * t * t * c[k + 4] + t ** 3 * c[k + 6];
     return Array.from({ length: 101 }, (_, i) => [at(i / 100, 0), at(i / 100, 1)]);
   });
-  return { marks: glyphs('.articulation'), heads: glyphs('.note-head'), ties: curves('.tie') };
+  return { marks: glyphs('.articulation'), heads: glyphs('.note-head'), ties: curves('.tie'), slurs: curves('.slur') };
 };
 const middle = (m) => (m.x0 + m.x1) / 2;
 const headOf = (mark, heads) => heads.reduce((a, b) => (Math.abs(middle(b) - middle(mark)) < Math.abs(middle(a) - middle(mark)) ? b : a));
@@ -68,4 +68,29 @@ test.each(WIDTHS)('marks stand over the middle of a whole note, like those of an
       marks.forEach((m) => expect(middle(m)).toBeCloseTo(middle(headOf(m, heads)), 0));
     }
   }
+});
+
+describe('the small slur of a grace note and an accent on its side', () => {
+  const graced = (from, to, extra, side) => bars([
+    n('B4', '1/4'),
+    n(to, '1/4', { ...accent, ...extra, slurs: { id: 1, type: 'stop' }, grace: [{ pitch: from, length: '1/8', slurs: { id: 1, type: 'start', side } }] }),
+    n('B4', '1/2'),
+  ]);
+
+  test.each(WIDTHS)('the slur makes way and the accent keeps its place at %i px', (width) => {
+    for (const [from, to, extra] of [['D4', 'F4'], ['F4', 'F4'], ['F4', 'E4'], ['A4', 'G4'], ['D4', 'F4', { articulation: ['tenuto', 'accent'] }], ['D5', 'F5', { stem: 'down' }]]) {
+      const { marks, heads, slurs } = draw(graced(from, to, extra), width);
+      const [slur] = slurs;
+      expect(slurs).toHaveLength(1);
+      expect(Math.min(...marks.map((m) => gap(m, heads)))).toBeCloseTo(NORMAL, 0);
+      marks.forEach((m) => expect(cuts(slur, m)).toBe(false));
+      expect(slur[100][0] - slur[0][0]).toBeGreaterThan(1.2 * SP);
+    }
+  });
+
+  test.each(WIDTHS)('where too little would be left of the slur the accent goes outside it at %i px', (width) => {
+    const { marks: [mark], heads, slurs: [slur] } = draw(graced('F5', 'G5', { stem: 'down' }, 'above'), width);
+    expect(gap(mark, heads)).toBeGreaterThan(NORMAL + 4);
+    expect(cuts(slur, mark)).toBe(false);
+  });
 });
