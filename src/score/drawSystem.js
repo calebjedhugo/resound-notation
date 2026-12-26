@@ -8,7 +8,7 @@ import {
   SP, FU, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd,
+  GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, F_LEAN, dynamicAdvance, dynamicSize, typeSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd,
 } from './spacing.js';
 import {
   groupSpans, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -123,7 +123,6 @@ export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) so
 /** A text mark's words, one string. */
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
 export const wordsAbove = (el) => (el.placement ? el.placement !== 'below' : el.expression === undefined);
-const typeSize = (run, most = 52) => Math.max(22, Math.min(most, (run.size || 1.75) * SP));
 /** The width of a text mark, and how far its ink reaches over and under its baseline, if it is one line of plain words. */
 export const plainWords = (el) => {
   const runs = SystemDrawer.prototype.wordRuns(el);
@@ -3234,7 +3233,7 @@ export class SystemDrawer {
   dynamicsOf(s) {
     const items = [];
     const add = (mark, at, cx, el, above, loose) => {
-      const size = dynamicSize(String(el.dynamic));
+      const size = dynamicSize(String(el.dynamic), el);
       items.push({ mark, home: cx + size.w / 2, x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, loose, bar: this.barOf(at) });
     };
     const inner = this.instrument(s).indexOf(s) > 0;
@@ -3273,7 +3272,7 @@ export class SystemDrawer {
   hairpinRoom(hairpin, marks) {
     this.useStaff(this.staves[hairpin.staff.index]);
     const row = marks.filter((m) => m.at > this.start - EPS && m.at < this.end - EPS).sort((a, b) => a.at - b.at).map((m) => {
-      const size = dynamicSize([].concat(m.el.dynamic ?? m.el.dynamics).join(''));
+      const size = dynamicSize([].concat(m.el.dynamic ?? m.el.dynamics).join(''), m.el);
       const cx = this.xAt(m.at) + HEAD_W / 2;
       return { at: m.at, size, x0: cx - size.w / 2, x1: cx + size.w / 2 };
     });
@@ -3529,7 +3528,9 @@ export class SystemDrawer {
     if (it.word) { write(it.word, it.x0); return; }
     if (it.lead) write(it.lead, it.x0);
     const x0 = it.x0 + (it.lead ? it.lead.w + WORD_GAP : 0);
-    if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
+    const { niente } = it.size;
+    if (niente) s.out.push(this.letters(it.el.dynamic, x0, mid + niente.half, niente.px, { attrs: ' class="dynamic"', italic: niente.italic, bold: niente.bold }));
+    else if (it.size.text) s.out.push(`<text class="dynamic" x="${r1(x0)}" y="${r1(y)}" font-size="32" font-weight="bold" font-style="italic">${esc(it.el.dynamic)}</text>`);
     else {
       let x = x0 - box(`dyn-${it.size.letters[0]}`).x0;
       s.out.push(`<g class="dynamic" data-dynamic="${esc(it.el.dynamic)}">${it.size.letters.map((c) => { const g = this.glyph(`dyn-${c}`, x, y); x += dynamicAdvance(c); return g; }).join('')}</g>`);

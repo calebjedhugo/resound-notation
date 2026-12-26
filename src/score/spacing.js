@@ -61,6 +61,7 @@ const LINE_RUNS_ON = 44;
 const MARK_AIR = 5; // between the accents or tenutos of neighbouring notes
 const MARK_GIVE = 4; // how much of that a line that is full may take back
 const MARK = 8; // barline to a ledger line, dynamic or fermata
+const X_HEIGHT = 0.45; // of the type size
 export const F_LEAN = 8; // an f leans this far past its width
 // Dynamics and hairpins side by side.
 export const DYN_APART = 0.8 * SP; // between two dynamics
@@ -610,9 +611,16 @@ export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (ti
 /** An f leans over its neighbour, so its advance is less than its ink. */
 export const dynamicAdvance = (c) => box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0);
 
-/** The width of a dynamic, how far its ink leans out to the right of that, and its letters if it is not plain text. */
-export const dynamicSize = (text) => {
+/** The size of letters in a text, `size` being in staff spaces. */
+export const typeSize = (run, most = 52) => Math.max(22, Math.min(most, (run.size || 1.75) * SP));
+
+/** The width of a dynamic, how far its ink leans out to the right of that, and its letters if it is not plain text. An n (niente) is set in the type of its text, `half` of its x-height to each side of the line. */
+export const dynamicSize = (text, { italic = true, bold = false, size = 2.25 } = {}) => {
   const letters = [...text];
+  if (text === 'n') {
+    const px = typeSize({ size });
+    return { w: textWidth(text, px, { bold }), lean: 0, niente: { italic, bold, px, half: (X_HEIGHT * px) / 2 } };
+  }
   if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return { w: textWidth(text, 32, { bold: true }), lean: 0, text: true };
   return { w: letters.reduce((a, c) => a + dynamicAdvance(c), -box(`dyn-${letters[0]}`).x0), lean: text.endsWith('f') ? F_LEAN : 0, letters };
 };
@@ -904,11 +912,11 @@ export function measureBar(model, bi) {
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
     const dynamics = [
-      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => ({ beat: m.at - bar.start, text: m.el.dynamic, above: m.el.placement === 'above' })),
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => ({ beat: m.at - bar.start, text: m.el.dynamic, font: m.el, above: m.el.placement === 'above' })),
       ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((text) => ({ beat: e.beat, text, above: false }))),
     ].map((d) => {
       const leading = staff.words.filter((q) => q.leads && q.above === d.above && Math.abs(q.at - bar.start - d.beat) < EPS);
-      return { ...d, size: dynamicSize(String(d.text)), before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) };
+      return { ...d, size: dynamicSize(String(d.text), d.font), before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) };
     });
     for (const { beat, size, before } of dynamics) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;

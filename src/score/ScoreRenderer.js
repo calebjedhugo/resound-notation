@@ -411,6 +411,7 @@ export class ScoreRenderer {
       for (const h of open.values()) found.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
     this.hairpins = withoutOverlaps(found);
+    for (const h of this.hairpins) reachNiente(h, this.hairpins);
     for (const h of this.hairpins) h.staff.bars.find(({ bar }) => h.from < bar.start + bar.beats - EPS).hairpins.push(h);
     // One that leads to a dynamic behind grace notes runs on under these.
     for (const h of this.hairpins) {
@@ -887,6 +888,17 @@ function stretch(h, before, hairpins) {
   h.to = Math.min(nextDynamic(h, h.from + EPS), ...next);
   const { bar } = h.staff.bars[h.staff.bars.length - 1];
   if (h.to === Infinity) h.to = Math.min(h.from + 4, bar.start + bar.beats);
+}
+
+/** An n within a beat of the closed end of a hairpin is part of the gesture, which reaches to it. */
+function reachNiente(h, hairpins) {
+  const grows = h.type === 'crescendo';
+  const tip = grows ? h.from : h.to;
+  const near = (at) => (grows ? tip - at : at - tip);
+  const [first] = dynamicsBeside(h).filter((m) => near(m.at) > -EPS && near(m.at) < 1 + EPS).sort((a, b) => near(a.at) - near(b.at));
+  if (!first || first.el.dynamic !== 'n') return;
+  const between = (o) => o !== h && o.staff === h.staff && o.above === h.above && o.from < Math.max(tip, first.at) - EPS && o.to > Math.min(tip, first.at) + EPS;
+  if (!hairpins.some(between)) h[grows ? 'from' : 'to'] = first.at;
 }
 
 /**
