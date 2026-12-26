@@ -27,6 +27,7 @@ export const graceScale = (g) => Math.round(GRACE * g.cueScale * 1000) / 1000;
 export const GRACE_STEM = 46; // from the head's middle to the tip
 export const FERMATA_AIR = 0.2 * SP; // between a fermata and the graces beside it; what comes nearer than half of it is cleared upward
 // Room around barlines and signatures, measured from Finale engravings.
+export const REST_BESIDE = 0.35 * SP; // from a stem or chord to the rest right of it
 const LEAD = 28; // barline to a notehead or rest
 const LEAD_INK = 20; // barline to an accidental, grace note or arpeggio
 const TAIL = 14; // last note to the barline
@@ -518,9 +519,8 @@ function layoutStack(entries) {
   }
   for (const e of entries) {
     if (e.rest && !e.hidden && !e.fullMeasure) {
-      e.dx = 0;
-      const g = restGlyph(e.value);
-      right = Math.max(right, (width(g) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0)) * e.scale);
+      e.dx = e.restPos === undefined ? 0 : pastChords(e, sounding.map((o) => ({ e: o, heads: o.heads.filter((h) => h.note.staff === e.staff) })));
+      right = Math.max(right, e.dx + restRoom(e));
     }
   }
   for (const e of sounding) {
@@ -533,7 +533,7 @@ function layoutStack(entries) {
   const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
   const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
-    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, marks, graced, fermata,
+    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
   };
 }
 
@@ -580,6 +580,33 @@ function tieNeeds(entries, list, index) {
   return needs;
 }
 
+/** What a rest takes to the right of its left edge, dots included. */
+const restRoom = (e) => (width(restGlyph(e.value)) + e.value.flags * 1 + (e.dots ? DOT_GAP + DOT_W + 3 + (e.dots - 1) * DOT_PITCH : 0)) * e.scale;
+
+/** The height the song gives a rest, or the usual one. A whole rest hangs from its line. */
+export const restLevel = (e) => (e.restPos !== undefined ? yOf(e.restPos) : e.value.head === 'whole' ? 20 : 40);
+
+/**
+ * How far right of its column a rest stands that keeps its height although a
+ * chord of its beat is there: past the heads if it lies between them, else past
+ * the stem. `chords` come with the heads they have on the staff of the rest.
+ */
+function pastChords(rest, chords) {
+  if (rest.beam || rest.graces.length) return 0;
+  const { y0, y1 } = box(restGlyph(rest.value), rest.scale);
+  const y = restLevel(rest);
+  const meets = (a, b) => y + y0 < Math.max(a, b) && y + y1 > Math.min(a, b);
+  return Math.max(0, ...chords.map(({ e, heads }) => {
+    if (!heads.length || !e.value.stem || e.el.stem === 'none') return 0;
+    const ys = heads.map((h) => h.y);
+    const [top, bottom] = [Math.min(...ys) - 10, Math.max(...ys) + 10];
+    if (meets(top, bottom)) return e.dx + Math.max(e.headW, e.dots ? dotsEnd(e) : 0, ...heads.map((h) => h.dx + h.w)) + REST_BESIDE;
+    const long = heads[0].note.staff === e.staff ? 3 * SP * e.scale : Infinity;
+    if (!meets(...(e.stemDown ? [bottom, bottom + long] : [top, top - long])) || (e.value.flags && !e.beam)) return 0;
+    return e.dx + (e.stemDown ? 0 : e.headW) + REST_BESIDE;
+  }));
+}
+
 /**
  * Notes printed on another staff take their room there too: for each staff they
  * visit, a list of its own stacks and theirs together. On a beat that both
@@ -602,8 +629,15 @@ function visitedStacks(stacks, entries) {
         left = placeAccidentals(signs.map((h) => h.accidental), () => Math.min(left, own.left));
         signs.forEach((h) => { h.accidental.dx -= h.e.dx; });
       } else for (const { e, accidental: a } of signs) left = Math.min(left, e.dx + signBox(a).x0);
-      if (own) Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
-      else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {} });
+      if (own) {
+        Object.assign(own, { left: Math.min(own.left, left), right: Math.max(own.right, home.right) });
+        const chords = visitors.filter((e) => here.some((h) => h.e === e)).map((e) => ({ e, heads: here.filter((h) => h.e === e) }));
+        for (const e of own.rests) {
+          if (e.restPos === undefined && e.staff.bars[e.bar].polyphonic) continue; // eslint-disable-line no-continue
+          e.dx = Math.max(e.dx, pastChords(e, chords));
+          own.right = Math.max(own.right, e.dx + restRoom(e));
+        }
+      } else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {} });
     }
   }
   lists.forEach((list) => list.sort((a, b) => a.key - b.key));

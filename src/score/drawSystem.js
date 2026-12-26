@@ -12,7 +12,7 @@ import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS,
+  columnAt, GLISS_GAP, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -36,6 +36,8 @@ const DASH = 0.75 * SP; // of a dashed barline, and the gap after it
 const BEAM = 10;
 const BEAM_GAP = 5;
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
+const REST_LIFT = 3 * SP; // how far the rests of two voices stand from the usual height, one up and one down
+const REST_AIR = 0.1 * SP; // between a rest and the ink of another voice
 const CROSS_CLEAR = 0.5 * SP; // from a beam between two staves down to a dynamic
 const CROSS_STEMS = [3 * SP, 2 * SP]; // least length of a stem as far as such a beam; the second if nothing else fits
 const CROSS_GAP = 8 * SP; // two staves joined by such a beam stand this far apart, and no farther to keep a dynamic between them
@@ -369,7 +371,7 @@ export class SystemDrawer {
 
   draw(systemWidth) {
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], floating: [], ledgers: [], ties: [],
+      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], loose: [], floating: [], ledgers: [], ties: [],
     }));
     this.hideSilent();
     this.layoutX(systemWidth);
@@ -398,7 +400,7 @@ export class SystemDrawer {
     this.staves.forEach((s) => { this.useStaff(s); this.drawGraceMarks(s); });
     this.staves.forEach((s) => { this.useStaff(s); this.drawTuplets(s, false); });
     this.drawSlurs();
-    this.staves.forEach((s) => { this.useStaff(s); this.drawArticulations(s, true); });
+    this.staves.forEach((s) => { this.useStaff(s); this.leaveSlurs(s); this.drawArticulations(s, true); });
     this.staves.forEach((s) => {
       this.useStaff(s);
       this.drawOrnaments(s);
@@ -475,10 +477,14 @@ export class SystemDrawer {
       for (const c of sb.clefChanges) if (c.owner !== undefined) this.drawClef(s, c.clef, this.xAt(b.bar.start + c.owner / 4096) + c.dx, c.scale);
       this.drawBarContent(s, sb, b);
     }
-    // After every bar: a beam may cross a barline.
-    for (const beam of s.beams) this.drawBeam(s, beam);
-    // These rests give way to stems and beams, so they come last.
-    for (const args of s.lateRests) this.drawRest(s, ...args);
+    // After every bar: a beam may cross a barline. Rests come after the stems and beams they give way to,
+    // but before their own beam where another voice leaves it to the beam to clear them.
+    const held = s.lateRests.filter(([, , e]) => e.beam && !e.alone);
+    const holding = new Set(held.map(([, , e]) => e.beam));
+    for (const beam of s.beams) if (!holding.has(beam)) this.drawBeam(s, beam);
+    for (const args of held) this.drawRest(s, ...args);
+    for (const beam of holding) if (s.beams.has(beam)) this.drawBeam(s, beam);
+    for (const args of s.lateRests) if (!held.includes(args)) this.drawRest(s, ...args);
     for (const args of s.floating) this.drawFloating(s, ...args);
     // Courtesy key and time for a change that opens the next line.
     const next = this.model.bars[this.last + 1];
@@ -600,8 +606,7 @@ export class SystemDrawer {
       if (e.hidden) continue; // eslint-disable-line no-continue
       const out = this.voiceOut(s, e.voice);
       if (e.rest) {
-        const late = !e.fullMeasure && ((e.beam && e.alone) || (sb.polyphonic && e.restPos !== undefined));
-        if (late) s.lateRests.push([out, sb, e, b, true]); else this.drawRest(s, out, sb, e, b);
+        if (sb.polyphonic || e.beam) s.lateRests.push([out, sb, e, b]); else this.drawRest(s, out, sb, e, b);
         continue; // eslint-disable-line no-continue
       }
       const x = this.entryX(e);
@@ -642,69 +647,100 @@ export class SystemDrawer {
     s.sky.add(start - 0.6 * SP, start + w + 0.6 * SP, -48, -6);
   }
 
-  drawRest(s, out, sb, e, b, late = false) {
-    if (e.fullMeasure) {
-      if (sb.polyphonic && e.rank > 0) return;
-      const mid = this.middleOf(b);
-      const y = (this.linesAt(e.staff, e.at) === 1 ? 40 : 20) + (sb.polyphonic ? -SP : 0);
-      const g = e.dur > 6 && b.bar.time && b.bar.time[0] / b.bar.time[1] >= 2 ? 'rest-whole' : 'rest-whole';
-      out.push(this.glyph(g, mid - width(g, e.scale) / 2, y, e.scale, ` class="rest" data-beat="${r1(e.at)}"`));
-      s.sky.add(mid - 12, mid + 12, y, y + 12);
-      e.x = mid - width(g, e.scale) / 2;
-      s.rests.push(e);
-      return;
-    }
-    let x = this.entryX(e);
+  drawRest(s, out, sb, e, b) {
     const g = restGlyph(e.value);
+    // A cue's rest is not printed beside the same rest of the staff, nor a second whole-bar rest.
+    const twin = (o) => o !== e && o.rest && !o.hidden && Math.abs(o.at - e.at) < EPS && Math.abs(o.dur - e.dur) < EPS && o.restPos === undefined;
+    if (e.restPos === undefined && sb.entries.some((o) => twin(o) && ((e.cue && !o.cue) || (e.fullMeasure && o.fullMeasure && o.rank < e.rank)))) return;
     const bx = box(g, e.scale);
-    let y = g === 'rest-whole' && this.linesAt(e.staff, e.at) !== 1 ? 20 : 40;
-    // Voices that rest together share one rest, in the middle.
-    const alike = sb.entries.filter((o) => o.rest && !o.hidden && !o.fullMeasure && Math.abs(o.at - e.at) < EPS && o.restPos === undefined && Math.abs(o.dur - e.dur) < EPS);
-    const shared = e.restPos === undefined && alike.length > 1 && !sb.entries.some((o) => !o.rest && !o.hidden && o.at < e.at + e.dur - EPS && o.at + o.dur > e.at + EPS);
-    if (shared && (alike.find((o) => !o.cue) || alike[0]) !== e) return;
-    if (shared) { /* stays centred */ } else if (e.restPos !== undefined) y = yOf(Math.round(e.restPos / 2) * 2) - (g === 'rest-whole' ? 20 : 0);
-    else if (sb.polyphonic) {
-      y += (e.rank % 2 === 0 ? -1 : 1) * SP;
-      // Step clear of the other voice's notes at this beat.
-      for (const o of sb.entries) {
-        if (o === e || o.rest || o.hidden || o.at > e.at + e.dur - EPS || o.at + o.dur < e.at + EPS) continue; // eslint-disable-line no-continue
-        const ys = o.notes.map((n) => yOf(n.pos));
-        if (e.rank % 2 === 0) while (y + bx.y1 > Math.min(...ys) - 12) y -= SP;
-        else while (y + bx.y0 < Math.max(...ys) + 12) y += SP;
-      }
-    }
-    if (late) [x, y] = this.clearRest(sb, e, x, y, bx);
+    let x = e.fullMeasure ? this.middleOf(b) - width(g, e.scale) / 2 : this.entryX(e);
+    let y = this.restHeight(sb, e);
+    if (sb.polyphonic || e.beam) [x, y] = this.clearRest(s, e, x, y, bx);
     e.x = x;
     s.rests.push(e);
-    out.push(this.glyph(g, x, y, e.scale, ` class="rest" data-beat="${r1(e.at)}"`));
-    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) out.push(line(x - 6, y, x + width(g, e.scale) + 6, y, this.pen.ledger));
+    const at = out.push(this.restInk(e, x, y)) - 1;
     s.sky.add(x, x + bx.x1, y + bx.y0, y + bx.y1);
-    for (let i = 0; i < e.dots; i += 1) out.push(this.glyph('dot', x + bx.x1 + (7 + i * DOT_PITCH) * e.scale, y + (g === 'rest-whole' ? 10 : -10), e.scale));
+    if (sb.polyphonic && !e.beam) s.loose.push({ e, y, out, at, ink: s.sky.boxes[s.sky.boxes.length - 1] });
+    if (e.fullMeasure) return;
     e.top = y + bx.y0;
     e.bottom = y + bx.y1;
   }
 
+  restInk(e, x, y) {
+    const g = restGlyph(e.value);
+    const { x1 } = box(g, e.scale);
+    const parts = [this.glyph(g, x, y, e.scale, ` class="rest" data-beat="${r1(e.at)}"`)];
+    if ((g === 'rest-whole' || g === 'rest-half') && (y < 0 || y > 80)) parts.push(line(x - 6, y, x + width(g, e.scale) + 6, y, this.pen.ledger));
+    for (let i = 0; i < e.dots; i += 1) parts.push(this.glyph('dot', x + x1 + (7 + i * DOT_PITCH) * e.scale, y + (g === 'rest-whole' ? 10 : -10), e.scale));
+    return parts.join('');
+  }
+
+  /** Rests of several voices that a slur or tie runs into step farther away from it, if there is room. */
+  leaveSlurs(s) {
+    for (const { e, y, out, at, ink } of s.loose) {
+      const beside = s.sky.boxes.filter((k) => k !== ink && k.x0 < ink.x1 && k.x1 > ink.x0);
+      const hits = (d) => beside.filter((k) => k.y0 < ink.y1 + d - 1 && k.y1 > ink.y0 + d + 1);
+      const met = hits(0);
+      if (!met.length) continue; // eslint-disable-line no-continue
+      const dir = Math.min(...met.map((k) => k.y0)) + Math.max(...met.map((k) => k.y1)) > ink.y0 + ink.y1 ? -SP : SP;
+      const d = [dir, 2 * dir, 3 * dir].find((v) => !hits(v).length);
+      if (!d) continue; // eslint-disable-line no-continue
+      out[at] = this.restInk(e, e.x, y + d);
+      s.sky.add(ink.x0, ink.x1, ink.y0 + d, ink.y1 + d);
+      s.sky.boxes.splice(s.sky.boxes.indexOf(ink), 1);
+      if (!e.fullMeasure) { e.top += d; e.bottom += d; }
+    }
+  }
+
   /**
-   * Step a rest, by whole spaces, clear of the other voices' notes and of the
+   * The side a rest goes to in a bar with several voices: -1 up, 1 down. A
+   * third voice, a cue and a rest inside a beam keep to the usual height, and
+   * so do voices that all rest for the whole bar.
+   */
+  restSide(sb, e) {
+    if (!sb.polyphonic || e.cue || e.beam || sb.entries.every((o) => o.hidden || o.fullMeasure)) return 0;
+    return [-1, 1][e.rank] || 0;
+  }
+
+  /** Where a rest stands if nothing is in its way: as the song says, else by its voice. */
+  restHeight(sb, e) {
+    if (e.restPos !== undefined) return restLevel(e);
+    return (this.linesAt(e.staff, e.at) === 1 ? 40 : restLevel(e)) + this.restSide(sb, e) * REST_LIFT;
+  }
+
+  /**
+   * Step a rest, by whole spaces, clear of the ink in its own column and of the
    * beam that runs over it. Beside a stem alone it moves right instead.
    */
-  clearRest(sb, e, x0, y0, bx) {
+  clearRest(s, e, x0, y0, bx) {
+    const sb = e.staff.bars[e.bar];
     let x = x0;
     let y = y0;
-    const meets = (top, bottom) => y + bx.y0 < bottom + 2 && y + bx.y1 > top - 2;
+    const meets = (k, at = y, air = REST_AIR) => at + bx.y0 < k.y1 + air && at + bx.y1 > k.y0 - air;
     for (const o of sb.entries) {
-      if (o.voice === e.voice || o.rest || o.hidden || o.sys !== this) continue; // eslint-disable-line no-continue
-      const heads = o.heads.filter((h) => h.note.staff === e.staff);
-      const stem = o.stemTip !== undefined && !o.crossStaff && !(o.beam && o.beam.cross);
-      const inHeads = () => heads.some((h) => o.x + h.dx < x + bx.x1 && o.x + h.dx + h.w > x) && meets(o.top, o.bottom);
-      const inStem = () => stem && o.stemX > x - 3 && o.stemX < x + bx.x1 + 3 && meets(Math.min(o.stemTip, o.top), Math.max(o.stemTip, o.bottom));
-      if (o.stemDown && (o.beam || !o.value.flags) && inStem() && !inHeads()) x = Math.max(x, o.stemX + 0.35 * SP);
-      const middle = y + (bx.y0 + bx.y1) / 2;
-      const up = middle < o.top || (middle <= o.bottom && e.rank % 2 === 0);
-      while (inHeads() || inStem()) y += up ? -SP : SP;
+      if (o.voice === e.voice || o.rest || o.hidden || o.sys !== this || o.stemTip === undefined || o.crossStaff || (o.beam && o.beam.cross)) continue; // eslint-disable-line no-continue
+      const inHeads = o.heads.some((h) => o.x + h.dx < x + bx.x1 && o.x + h.dx + h.w > x) && meets({ y0: o.top, y1: o.bottom });
+      const inStem = o.stemX > x - 3 && o.stemX < x + bx.x1 + 3 && meets({ y0: Math.min(o.stemTip, o.top), y1: Math.max(o.stemTip, o.bottom) });
+      if (o.stemDown && (o.beam || !o.value.flags) && inStem && !inHeads) x = Math.max(x, o.stemX + REST_BESIDE);
     }
-    for (const { dir, xa, xb, edge } of (e.beam && e.beam.strokes) || []) {
-      if (xa > x + bx.x1 + 3 || xb < x - 3) continue; // eslint-disable-line no-continue
+    const beside = (k, air = REST_AIR) => k.x0 < x + bx.x1 + air && k.x1 > x - air;
+    const strokes = [...s.beams].flatMap((beam) => (beam.strokes || []).map((stroke) => ({ ...stroke, beam }))).filter(({ xa, xb }) => beside({ x0: xa, x1: xb }));
+    const ink = [
+      ...s.sky.boxes.filter((k) => beside(k) && !(k.beamOf && s.beams.has(k.beamOf))),
+      ...strokes.filter((k) => k.beam !== e.beam).map(({ dir, edge, thick }) => {
+        const ys = [edge(x), edge(x + bx.x1)];
+        return { x0: x, x1: x + bx.x1, y0: Math.min(...ys) - (dir < 0 ? thick : 0), y1: Math.max(...ys) + (dir < 0 ? 0 : thick) };
+      }),
+    ];
+    const middle = y + (bx.y0 + bx.y1) / 2;
+    const side = e.restPos === undefined ? this.restSide(sb, e)
+      : ink.every((k) => middle < k.y0) ? -1 : ink.every((k) => middle > k.y1) ? 1 : [-1, 1][e.rank] || 0;
+    const free = (at) => !ink.some((k) => meets(k, at, beside(k, 0) ? REST_AIR : -1)); // two corners may be close
+    for (let k = 0; !free(y) && k < 40; k += 1) {
+      const step = Math.floor(k / 2 + 1) * SP;
+      y = side ? y0 + side * (k + 1) * SP : y0 + (k % 2 ? step : -step);
+    }
+    for (const { dir, edge } of strokes.filter((k) => k.beam === e.beam)) {
       const [l, r] = [edge(x), edge(x + bx.x1)];
       if (dir < 0) while (y + bx.y0 < Math.max(l, r) + REST_CLEAR) y += SP;
       else while (y + bx.y1 > Math.min(l, r) - REST_CLEAR) y -= SP;
@@ -1094,7 +1130,7 @@ export class SystemDrawer {
     const th = BEAM * small;
     return this.beamRuns(notes, xs, look).map(({ xa, xb, level, tremolo }) => {
       const o = -dir * level * (BEAM + BEAM_GAP) * small;
-      strokes.push({ dir, xa, xb, edge: (x) => yAt(x) + o - dir * th }); // the side toward the notes
+      strokes.push({ dir, xa, xb, thick: th, edge: (x) => yAt(x) + o - dir * th }); // the side toward the notes
       return this.beamStroke(xa, xb, (x) => yAt(x) + o, -dir * th, tremolo);
     }).join('');
   }
