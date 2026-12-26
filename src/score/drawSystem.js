@@ -11,7 +11,7 @@ import {
   GLISS_GAP, HEAD_W, GRACE, yOf, restGlyph, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, dotsWidth, dotsEnd, signBox, BOX_SIDE, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd,
 } from './spacing.js';
 import {
-  groupSpans, placeSigns, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
+  groupSpans, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
 } from './brackets.js';
 import { EXTENDER } from './lyrics.js';
 import { clefParts, linesOf } from './model.js';
@@ -105,7 +105,7 @@ const BOX_AIR = 2.5 * SP; // from its notes to its side, at most, beyond the lea
 const LINE_GAP = 0.5 * SP; // from such a line to other ink
 const STAFF_BACK = SP; // staff lines that come back start so far before the note
 const PEDAL = 0.8; // size of the pedal signs
-const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
+export const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** Words that ask for a gradual change, and "a tempo", which ends one. */
 export const CHANGE = /\b(accel|rit|rall|string(endo|\.)|allarg|slarg|calando|morendo|smorz|cresc|decresc|dim|tempo)/i;
@@ -114,6 +114,8 @@ export const LEADING = /^(sub|subito|pi[uù]|meno|poco)\.?$/i;
 export const SUDDEN = /^sub(ito)?\.?$/i; // of these, no word for a hairpin
 export const DEGREE = /^molto\.?$/i; // belongs to a hairpin, and may come with the dynamic before it
 export const LASTING = /^sempre\.?$/i; // never on the line of the dynamics
+/** Words that go on with a pedal sign: how long it lasts, or how freely. */
+export const WITH_PEDAL = /^(sempre|simile|sim|ad lib)\.?$/i;
 export const PEDALLING = /\bped(\b|al)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 /** Words that say how to play, and for how long if a line follows. */
@@ -134,6 +136,8 @@ export const plainWords = (el) => {
     bold: runs.some((r) => r.bold),
   };
 };
+const pedalGlyph = ({ pedal }) => (pedal === 'stop' ? 'keyboardPedalUp' : 'keyboardPedalPed');
+export const pedalWidth = (el) => width(pedalGlyph(el)) * PEDAL;
 /** How long a hairpin has to be to hold such words in its opening. */
 export const hairpinFor = ({ w, top, bottom }) => (w + INSIDE.least) / (1 - ((bottom - top) / 2 + INSIDE.least) / HAIRPIN_WIDEST);
 /** "cresc." and the like stand on the line of the dynamics. */
@@ -3732,7 +3736,7 @@ export class SystemDrawer {
   drawTexts(s) {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !el.system)) {
-      if (s.attached.has(m) || s.level.has(m)) continue; // eslint-disable-line no-continue
+      if (m.sign || s.attached.has(m) || s.level.has(m)) continue; // eslint-disable-line no-continue
       items.push({ m, item: this.textItem(this.wordRuns(m.el)), above: wordsAbove(m.el) });
     }
     // The part's own copy of a mark already printed for the whole system.
@@ -3756,9 +3760,9 @@ export class SystemDrawer {
     }
     marks.push(...(s.guestTexts || []));
     marks.sort((p, q) => p.x - q.x);
-    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
+    const rules = (this.spanners.lines.get(s.staff) || []).filter((l) => !l.system && !l.level && !l.sign && !this.isPedal(s, l) && l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     // Words about the pedal, with their dashes, wait for its row.
-    const staves = this.instrument(s);
+    const staves = this.pedalStaves(s);
     const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
     const pedalled = (t) => {
       const m = t.item ? t.m : t.l.head.word;
@@ -3775,9 +3779,11 @@ export class SystemDrawer {
     return staves.filter((t) => t.staff.name).length > 1 ? [s] : staves;
   }
 
+  pedalStaves(s) { return pedalStaves(this.model, s.staff).map((t) => this.staves[t.index]); }
+
   /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
   isPedal(s, l) {
-    return !l.above && !l.system && l.dash === 'solid' && l.begin === 'up' && l.end === 'up' && this.instrument(s).length > 1;
+    return !l.above && !l.system && l.dash === 'solid' && l.begin === 'up' && l.end === 'up' && this.pedalStaves(s).length > 1;
   }
 
   /**
@@ -3786,22 +3792,28 @@ export class SystemDrawer {
    * staff than the dynamics, which it stands beside where it finds room.
    */
   drawPedals(s) {
-    const mine = this.instrument(s);
+    const mine = this.pedalStaves(s);
     if (mine.filter((t) => !t.hidden).pop() !== s) return;
     const signs = mine.flatMap((t) => this.markers(t, (el) => el.pedal === 'start' || el.pedal === 'stop'))
-      .map(({ at, el }) => ({ at, x: this.xAt(at), stop: el.pedal === 'stop', name: el.pedal === 'stop' ? 'keyboardPedalUp' : 'keyboardPedalPed' }))
+      .map((m) => ({ m, at: m.at, x: this.xAt(m.at), stop: m.el.pedal === 'stop', name: pedalGlyph(m.el), glyphW: pedalWidth(m.el), word: m.word && this.textItem(this.wordRuns(m.word.el)) }))
       .sort((a, b) => (Math.abs(a.at - b.at) < EPS ? b.stop - a.stop : a.at - b.at));
-    signs.forEach((g) => { g.w = width(g.name) * PEDAL; });
+    signs.forEach((g) => { g.w = g.glyphW + (g.word ? PEDAL_GAP + g.word.w : 0); });
     // Signs side by side: a release gives way to the left, then the next sign to the right.
     signs.forEach((g, i) => { const next = signs[i + 1]; if (g.stop && next) g.x = Math.max(g.x - 1.5 * SP, Math.min(g.x, next.x - g.w - PEDAL_GAP)); });
     let end = -Infinity;
     for (const g of signs) { g.x = Math.max(g.x, end); end = g.x + g.w + PEDAL_GAP; }
     end = this.endX + PEDAL_GAP;
     for (const g of [...signs].reverse()) { g.x = Math.min(g.x, end - PEDAL_GAP - g.w); end = g.x; }
-    const spans = mine.flatMap((t) => (this.spanners.lines.get(t.staff) || []).filter((l) => this.isPedal(t, l) && l.from < this.end - EPS && l.to > this.start + EPS))
+    const lines = (pick) => mine.flatMap((t) => (this.spanners.lines.get(t.staff) || []).filter((l) => pick(t, l) && l.from < this.end - EPS && l.to > this.start + EPS))
       .sort((a, b) => a.from - b.from).map((l) => this.ruleSpan(l));
+    const spans = lines((t, l) => this.isPedal(t, l));
     const taken = [...spans];
-    const words = s.pedalWords.filter((row) => this.fitPedalWords(row, signs, taken) || this.drawRow(s, row, 'text'));
+    const held = lines((t, l) => l.sign).map((r) => {
+      const own = signs.find((g) => g.m === r.l.sign);
+      const x = own ? own.x + own.w + (own.word ? RULE_GAP : PEDAL_GAP) : r.x;
+      return [{ ...r, x: own && r.l === r.l.head ? x : Math.max(r.x, x) }];
+    });
+    const words = [...held.filter((row) => this.fitPedalWords(row, signs, taken)), ...s.pedalWords.filter((row) => this.fitPedalWords(row, signs, taken) || this.drawRow(s, row, 'text'))];
     // Brackets stop short of each other and of the signs.
     const rules = [];
     spans.forEach((r, i) => {
@@ -3815,7 +3827,8 @@ export class SystemDrawer {
       piece(x1, true);
     });
     const items = [
-      ...signs.map((g) => ({ x0: g.x - PEDAL_GAP, x1: g.x + g.w + PEDAL_GAP, h: -box(g.name).y0 * PEDAL })),
+      ...signs.map((g) => ({ x0: g.x - PEDAL_GAP, x1: g.x + g.glyphW + PEDAL_GAP, h: -box(g.name).y0 * PEDAL })),
+      ...signs.filter((g) => g.word).map((g) => ({ x0: g.x + g.glyphW, x1: g.x + g.w + PEDAL_GAP, h: g.word.h - 7 })),
       ...rules.flatMap((r) => [{ x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
     ];
     if (!items.length && !words.length) return;
@@ -3824,7 +3837,8 @@ export class SystemDrawer {
     const y = Math.max(88 + DYN_LINE, ...beside.map((it) => it.mid + 8), ...words.map((row) => this.placeRow(s, row, 0, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
     for (const g of signs) {
       s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
-      s.sky.add(g.x, g.x + g.w, y + box(g.name).y0 * PEDAL, y, LABEL);
+      s.sky.add(g.x, g.x + g.glyphW, y + box(g.name).y0 * PEDAL, y, LABEL);
+      if (g.word) this.drawRow(s, [{ x: g.x + g.w - g.word.w, x1: g.x + g.w, item: g.word }], 'text', 0, 0, y);
     }
     for (const r of rules) this.drawRule(s, r, y + RULE_RISE);
     for (const row of words) this.drawRow(s, row, 'text', 0, 0, y);

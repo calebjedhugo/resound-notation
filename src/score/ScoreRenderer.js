@@ -9,10 +9,10 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, wordsOf, wordsAbove, levelWord, plainWords, hairpinFor,
+  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
-  placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
+  placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
@@ -31,6 +31,7 @@ const STAFF_FEE = 8;
 const SNAP = 0.15;
 const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
+const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
 const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
 
 /**
@@ -125,6 +126,7 @@ export class ScoreRenderer {
     this.pairLines();
     this.joinLines();
     this.leaveCrossBeams();
+    this.pairPedals();
     this.pairHairpins();
     this.pairWords();
     this.needed = undefined;
@@ -419,6 +421,48 @@ export class ScoreRenderer {
   }
 
   /**
+   * "Ped. sempre": a word that says how long the pedal lasts is one mark with the
+   * sign before it (`sign.word`), and so are dashes (`line.sign`), unless a dynamic
+   * stands nearer. A sign that both staves have at one beat is printed once. Runs
+   * before the bars are measured, because the word needs room up to the next sign.
+   */
+  pairPedals() {
+    const { staves } = this.model;
+    for (const staff of staves) {
+      const mine = pedalStaves(this.model, staff);
+      if (mine[0] !== staff) continue; // eslint-disable-line no-continue
+      const signs = [];
+      for (const b of mine.flatMap((s) => s.bars)) {
+        b.markers = b.markers.filter((m) => {
+          const again = m.el.pedal && signs.some((q) => q.el.pedal === m.el.pedal && Math.abs(q.at - m.at) < EPS);
+          if (m.el.pedal && !again) signs.push(m);
+          return !again;
+        });
+      }
+      if (!signs.length) continue; // eslint-disable-line no-continue
+      signs.sort((a, b) => a.at - b.at || (b.el.pedal === 'stop') - (a.el.pedal === 'stop'));
+      const signBefore = (at, on, reach) => {
+        const sign = signs.findLast((q) => q.at < at + EPS && q.at > at - reach - EPS);
+        return sign && !sign.word && !dynamicsBeside({ staff: on, above: false }).some((d) => d.at > sign.at + EPS && d.at < at + EPS) ? sign : undefined;
+      };
+      for (const m of mine.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
+        const size = WITH_PEDAL.test(wordsOf(m.el)) && !m.el.system && !wordsAbove(m.el) && plainWords(m.el);
+        const sign = size && signBefore(m.at, m.staff, PEDAL_REACH.word);
+        if (!sign) continue; // eslint-disable-line no-continue
+        const next = signs[signs.indexOf(sign) + 1];
+        Object.assign(sign, { word: m, room: pedalWidth(sign.el) + size.w + 2 * PEDAL_GAP, until: next ? next.at : Infinity });
+        m.sign = sign;
+      }
+      for (const l of this.lines) {
+        const run = this.lines.filter((q) => q.head === l);
+        if (!mine.includes(l.staff) || !run.length || l.above || l.dash === 'solid' || run.some((q) => q.next || q.begin || q.end)) continue; // eslint-disable-line no-continue
+        const sign = l.word ? l.word.sign : signBefore(l.from, l.staff, PEDAL_REACH.dashes);
+        if (sign) for (const q of run) Object.assign(q, { sign, level: false });
+      }
+    }
+  }
+
+  /**
    * Short words that stand on the line of the dynamics (`staff.words`, with the
    * beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
    * any other is a remark beside it where there is room ("p A little slower").
@@ -437,7 +481,7 @@ export class ScoreRenderer {
       for (const m of all(staff)) {
         const words = wordsOf(m.el);
         const size = !m.el.system && !levelWord(m.el) && plainWords(m.el);
-        if (!size || shared.has(spot(m)) || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
+        if (!size || m.sign || shared.has(spot(m)) || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
         const above = wordsAbove(m.el);
         const leads = LEADING.test(words);
         const degree = DEGREE.test(words);

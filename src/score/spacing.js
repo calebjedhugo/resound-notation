@@ -76,6 +76,7 @@ export const WORD_GAP = 0.6 * SP; // from a dynamic to the word that is one mark
 const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may stand so far to the right of its note
 /** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
 export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
+const PEDAL_GIVE = 1.5 * SP; // the next pedal sign gives way so far to a word before it
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
@@ -913,6 +914,14 @@ export function measureBar(model, bi) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
       if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + Math.max(0, before - WORD_GIVE)) * staff.size + MARK);
       if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
+    }
+    // A sign for the pedal with a word after it, up to the next sign, which gives way a little.
+    for (const { at, room, until } of sb.markers.filter((m) => m.room)) {
+      const next = until < bar.start + bar.beats - EPS;
+      const [i] = placeOf(at - bar.start);
+      const [j] = next ? placeOf(until - bar.start) : [n];
+      const wide = (room - (next ? PEDAL_GIVE : 0)) * staff.size;
+      if (n && j > i) needs.push([i, j, wide, 0]); else marked = Math.max(marked, wide);
     }
     for (const above of [true, false]) {
       const hairpins = sb.hairpins.filter((h) => h.above === above).map((h) => ({ type: h.type, from: h.from - bar.start, to: h.to - bar.start, least: h.least || HAIRPIN_LEAST }));
