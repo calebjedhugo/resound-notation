@@ -335,7 +335,7 @@ export function buildModel(input) {
             const at = after ? ev.at + ev.dur - 2 * EPS : ev.at;
             const on = shifted(n);
             return {
-              src: n, staff: on, pos: p.index - on.middleAt(at) - octaves(on, at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
+              src: n, staff: on, head: n.notehead, pos: p.index - on.middleAt(at) - octaves(on, at), step: p.step, alter: p.alter, octave: p.octave, pitch: n.pitch,
             };
           }).sort((a, b) => a.pos - b.pos),
         }));
