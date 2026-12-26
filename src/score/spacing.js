@@ -61,6 +61,25 @@ const LINE_RUNS_ON = 44;
 const MARK_AIR = 5; // between the accents or tenutos of neighbouring notes
 const MARK_GIVE = 4; // how much of that a line that is full may take back
 const MARK = 8; // barline to a ledger line, dynamic or fermata
+const X_HEIGHT = 0.45; // of the type size
+export const F_LEAN = 8; // an f leans this far past its width
+// Dynamics and hairpins side by side.
+export const DYN_APART = 0.8 * SP; // between two dynamics
+export const DYN_GIVE = SP; // a dynamic steps this far off its note, at most, to make room beside it
+export const DYN_EDGE = 0.2 * SP; // from a dynamic to a barline
+export const HAIRPIN_LEAST = 2.5 * SP; // the shortest hairpin, and the shortest piece of one at a line break
+const HAIRPIN_HOLDS = 4 * SP + 2 * DYN_GIVE; // the same from its point to a dynamic in its opening; for this no dynamic steps aside
+export const HAIRPIN_AFTER = { gap: 0.8 * SP, least: 0.5 * SP }; // from a mark to the hairpin that starts there
+export const HAIRPIN_BEFORE = { gap: SP, least: 0.6 * SP }; // from a hairpin to the mark that it leads to
+export const HAIRPIN_APART = 0.6 * SP; // between two hairpins that follow each other
+export const HAIRPIN_EDGE = 0.5 * SP; // from the end of a hairpin to a barline
+export const WORD_GAP = 0.6 * SP; // from a dynamic to the word that is one mark with it
+const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may stand so far to the right of its note
+const STEM_CLEAR = 0.4 * SP; // from a dynamic to the stem of a beam between two staves
+/** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
+export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
+const PEDAL_GIVE = 1.5 * SP; // the next pedal sign gives way so far to a word before it
+const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
 export const SIG_GAP = 20; // before every clef, key and time signature
 export const SIG_PAD = 12; // after the last of them, on top of the lead
@@ -244,6 +263,9 @@ function dotPlaces(entry) {
 /** Does a head of one entry stand level with a dot of the other? */
 const levelWithDot = (head, entry) => entry.dotPlaces.some((d) => d.staff === head.note.staff && Math.abs(d.pos - head.note.pos) <= 1);
 
+/** Does a slur over the notes lead on from here? */
+const slurredOver = (e) => [].concat(e.el.slurs || []).some((q) => q.type === 'start' && q.side === 'above');
+
 /** From the left edge of a note's first dot to the right edge of its last. */
 export const dotsWidth = (e) => (DOT_W + (e.dots - 1) * DOT_PITCH) * e.scale;
 
@@ -357,8 +379,9 @@ function layoutStack(entries) {
   });
   // Two voices on one beat: share a unison head, else step the stem-down one aside.
   sounding.sort((a, b) => Number(a.stemDown) - Number(b.stemDown));
-  // But a dotted head goes right of an undotted one that would part it from its dot.
-  if (sounding.length === 2 && sounding[0].dots && !sounding[1].dots && sounding[1].heads.some((h) => levelWithDot(h, sounding[0]))) sounding.reverse();
+  // But a dotted head goes right of an undotted one that would part it from its dot,
+  // unless a slur over that one would have to cross its stem.
+  if (sounding.length === 2 && sounding[0].dots && !sounding[1].dots && !slurredOver(sounding[1]) && sounding[1].heads.some((h) => levelWithDot(h, sounding[0]))) sounding.reverse();
   for (let i = 1; i < sounding.length; i += 1) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
@@ -586,11 +609,72 @@ const keyChangeWidth = ({ keyChange, clef }, size) => (keyChange && !clef.starts
 /** Room for signatures in a row: each stands clear of whatever is before it. */
 export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (timeW ? SIG_GAP + timeW + SIG_PAD : 0);
 
-const dynamicWidth = (text) => {
+/** An f leans over its neighbour, so its advance is less than its ink. */
+export const dynamicAdvance = (c) => box(`dyn-${c}`).x1 - (c === 'f' ? F_LEAN : 0);
+
+/** The size of letters in a text, `size` being in staff spaces. */
+export const typeSize = (run, most = 52) => Math.max(22, Math.min(most, (run.size || 1.75) * SP));
+
+/** The width of a dynamic, how far its ink leans out to the right of that, and its letters if it is not plain text. An n (niente) is set in the type of its text, `half` of its x-height to each side of the line. */
+export const dynamicSize = (text, { italic = true, bold = false, size = 2.25 } = {}) => {
   const letters = [...text];
-  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return textWidth(text, 32, { bold: true });
-  return letters.reduce((a, c) => a + box(`dyn-${c}`).x1, -box(`dyn-${letters[0]}`).x0);
+  if (text === 'n') {
+    const px = typeSize({ size });
+    return { w: textWidth(text, px, { bold }), lean: 0, niente: { italic, bold, px, half: (X_HEIGHT * px) / 2 } };
+  }
+  if (!letters.every((c) => GLYPHS[`dyn-${c}`])) return { w: textWidth(text, 32, { bold: true }), lean: 0, text: true };
+  return { w: letters.reduce((a, c) => a + dynamicAdvance(c), -box(`dyn-${letters[0]}`).x0), lean: text.endsWith('f') ? F_LEAN : 0, letters };
 };
+
+/**
+ * The room that the dynamics and hairpins on one side of a staff need side by side
+ * in a bar, as clearances between beats: [from, to, width]. Hairpins may move
+ * between the dynamics and barlines beside them, and dynamics may step aside a little.
+ * `before` a dynamic is the room of the words that lead to it.
+ */
+function levelNeeds(dynamics, hairpins, beats) {
+  // A dynamic in the half of a hairpin towards its open end needs room for the rest beside it.
+  const half = (h) => (h.to - h.from) / 2;
+  const inside = hairpins.map((h) => [
+    h.from + (h.type === 'diminuendo' ? half(h) : nearEnd(h)),
+    h.to - (h.type === 'crescendo' ? half(h) : nearEnd(h)),
+  ]);
+  const marks = [];
+  for (const { beat, size, before } of [...dynamics].sort((a, b) => a.beat - b.beat)) {
+    const [left, right] = [size.w / 2 + before, size.w / 2 + size.lean];
+    const last = marks[marks.length - 1];
+    if (inside.some(([from, to]) => beat > from && beat < to)) continue; // eslint-disable-line no-continue
+    if (last && beat - last.beat < EPS) { last.left += left; last.right += right; } else marks.push({ beat, left, right, dynamic: true });
+  }
+  // Dynamics are centred on the heads that start at their beats.
+  const row = [{ beat: 0, right: -HEAD_W / 2 }, ...marks, { beat: beats, left: HEAD_W / 2 }];
+  const between = (p, q) => {
+    const here = hairpins.filter(({ from, to }) => (from + to) / 2 > p.beat && (from + to) / 2 < q.beat && to < beats + 0.25);
+    if (!here.length) return p.dynamic ? (q.dynamic ? DYN_APART : DYN_EDGE) : -Infinity;
+    const least = (h) => ((q.dynamic && h.to > q.beat + nearEnd(h)) || (p.dynamic && h.from < p.beat - nearEnd(h)) ? Math.max(h.least, HAIRPIN_HOLDS) : h.least);
+    return (p.dynamic ? HAIRPIN_AFTER.least : 0) + here.reduce((sum, h) => sum + least(h) + HAIRPIN_APART, 0) + (q.dynamic ? HAIRPIN_BEFORE.least : HAIRPIN_EDGE);
+  };
+  // On the first beat the barline is near.
+  const give = (p) => (p.dynamic ? Math.min(DYN_GIVE, p.beat < EPS ? Math.max(LEAD + HEAD_W / 2 - p.left, MARK) - DYN_EDGE : DYN_GIVE) : 0);
+  const needs = [];
+  row.forEach((p, i) => {
+    if (p.beat > beats - LATE) return;
+    let room = p.right - give(p);
+    for (let k = i + 1; k < row.length && room > -Infinity; k += 1) {
+      const q = row[k];
+      room += between(row[k - 1], q) + q.left;
+      if (room > give(q)) needs.push([p.beat, q.beat, room - give(q)]);
+      room += q.right;
+    }
+  });
+  return needs;
+}
+
+/** Whether a beam between this staff and another starts at a beat. */
+const startsCross = (model, staff, at) => model.voices.some((v) => v.beams.some((b) => {
+  const notes = b.cross ? b.entries.filter((e) => !e.rest) : [];
+  return notes.length > 0 && Math.abs(notes[0].at - at) < EPS && notes.some((e) => e.notes.some((n) => n.staff === staff));
+}));
 
 /** How far a bar's closing barline reaches back into the bar. */
 function barlineWidth(model, bi) {
@@ -822,18 +906,59 @@ export function measureBar(model, bi) {
     const room = (LINES_BACK + LINE_RUNS_ON) * staff.size;
     if (i === 0) lead = Math.max(lead, room); else if (i) needs.push([0, i, room - lead, 0]);
   }
+  // Changes printed at the head of the bar.
+  const keyW = Math.max(0, ...model.staves.map((s) => keyChangeWidth(s.bars[bi], s.size)));
+  const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
+  // A clef that comes back with the lines stands after the barline, full size.
+  const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.size : 0)));
+  const head = (clefW && SIG_GAP + clefW) + (signatureWidth(keyW, timeW) || (clefW && SIG_PAD)) + (bar.repeatStart ? REPEAT_START : 0);
   // A dynamic is centred on its note and may be much wider than the head.
+  let marked = 0; // what the marks need in a bar without notes
+  const along = (i, part = 0) => ideal.slice(0, i).reduce((a, w) => a + w, part && part * ideal[i]);
+  /** The column at a beat or before it, and how much of the way to the next one lies between. */
+  const placeOf = (beat) => {
+    if (beat > bar.beats - LATE) return [n, 0];
+    const i = Math.max(0, cols.findLastIndex((c) => c.beat < beat + LATE));
+    const part = n ? (beat - cols[i].beat) / gaps[i] : 0;
+    return [i, part * gaps[i] > LATE ? part : 0];
+  };
   for (const staff of model.staves) {
     const sb = staff.bars[bi];
-    const marks = [
-      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => [m.at - bar.start, m.el.dynamic]),
-      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((d) => [e.beat, d])),
-    ];
-    for (const [beat, text] of marks) {
+    const dynamics = [
+      ...sb.markers.filter((m) => m.el.dynamic !== undefined).map((m) => ({ beat: m.at - bar.start, text: m.el.dynamic, font: m.el, above: m.el.placement === 'above' })),
+      ...sb.entries.filter((e) => !e.hidden && !e.fullMeasure).flatMap((e) => [].concat(e.el.dynamics || []).map((text) => ({ beat: e.beat, text, above: false }))),
+    ].map((d) => {
+      const leading = staff.words.filter((q) => q.leads && q.above === d.above && Math.abs(q.at - bar.start - d.beat) < EPS);
+      const size = dynamicSize(String(d.text), d.font);
+      // Over a beam's first note, with the beam between this staff and the one above, both stand before its stem.
+      const past = leading.length && d.above && startsCross(model, staff, bar.start + d.beat) ? (HEAD_W + size.w) / 2 + size.lean + STEM_CLEAR : 0;
+      return { ...d, size, before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) + past, past };
+    });
+    for (const { beat, size, before, past } of dynamics) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
-      const w = dynamicWidth(String(text));
-      if (i === 0) lead = Math.max(lead, ((w - HEAD_W) / 2) * staff.size + MARK);
-      if (n && i === n - 1) needs.push([i, n, ((HEAD_W + w) / 2) * staff.size + MARK, 0]);
+      // Between two staves a mark may stand under the signatures too.
+      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + (past ? before : Math.max(0, before - WORD_GIVE))) * staff.size + MARK - (past && head));
+      if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
+    }
+    // A sign for the pedal with a word after it, up to the next sign, which gives way a little.
+    for (const { at, room, until } of sb.markers.filter((m) => m.room)) {
+      const next = until < bar.start + bar.beats - EPS;
+      const [i] = placeOf(at - bar.start);
+      const [j] = next ? placeOf(until - bar.start) : [n];
+      const wide = (room - (next ? PEDAL_GIVE : 0)) * staff.size;
+      if (n && j > i) needs.push([i, j, wide, 0]); else marked = Math.max(marked, wide);
+    }
+    for (const above of [true, false]) {
+      const hairpins = sb.hairpins.filter((h) => h.above === above).map((h) => ({ type: h.type, from: h.from - bar.start, to: h.to - bar.start, least: h.least || HAIRPIN_LEAST }));
+      for (const [from, to, room] of levelNeeds(dynamics.filter((d) => d.above === above), hairpins, bar.beats)) {
+        const [i, a] = placeOf(from);
+        const [k, z] = placeOf(to);
+        const j = z > 0 ? k + 1 : k;
+        // Between two columns the marks have only their share of the gap.
+        const share = n ? (along(k, z) - along(i, a)) / (along(j) - along(i)) : (to - from) / bar.beats;
+        const whole = (room * staff.size) / Math.max(MARK_SHARE, share);
+        if (n) needs.push([i, j, whole, 0]); else marked = Math.max(marked, whole);
+      }
     }
   }
   needs.sort((a, b) => a[1] - b[1]);
@@ -865,16 +990,10 @@ export function measureBar(model, bi) {
     const grown = stretched([{ ideal, min }], 1) / law;
     ideal.forEach((w, i) => { ideal[i] = w * grown; });
   }
-  if (n === 0) { ideal.push(3.2 * SP); min.push(3 * SP); least.push(3 * SP); cols.push({ beat: 0, virtual: true }); }
+  if (n === 0) { ideal.push(3.2 * SP); min.push(Math.max(3 * SP, marked)); least.push(Math.max(3 * SP, marked)); cols.push({ beat: 0, virtual: true }); }
   // A rest over several bars grows less than music does on a loose line.
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
   const { rise, even } = evenRuns(ideal, min, runs);
-  // Changes printed at the head of the bar.
-  const keyW = Math.max(0, ...model.staves.map((s) => keyChangeWidth(s.bars[bi], s.size)));
-  const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
-  // A clef that comes back with the lines stands after the barline, full size.
-  const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.size : 0)));
-  const head = (clefW && SIG_GAP + clefW) + (signatureWidth(keyW, timeW) || (clefW && SIG_PAD)) + (bar.repeatStart ? REPEAT_START : 0);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
   const barlineW = barlineWidth(model, bi);

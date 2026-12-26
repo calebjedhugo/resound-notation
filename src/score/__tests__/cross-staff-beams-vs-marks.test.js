@@ -92,8 +92,9 @@ describe('marks at a beam between two staves', () => {
     expectClear(d);
   });
 
-  test.each(WIDTHS)('a dynamic that starts the line below the lower staff joins it at %i px', (width) => {
-    const d = draw(piano(dyn('p', 1), note('E4', 1, 'begin'), wedge('crescendo', 2), note('C3', 2, 'end'), ...cross, wedge('stop', 2)), width);
+  // With room before the first stem it stays between the staves: keyboard-gap-marks.test.js.
+  test.each(WIDTHS)('a dynamic that starts the line below the lower staff joins it where the beam before leaves no room at %i px', (width) => {
+    const d = draw(piano(...cross, dyn('p', 1), note('E4', 1, 'begin'), wedge('crescendo', 2), note('C3', 2, 'end'), wedge('stop', 2)), width);
     expect(d.dynamics[0].y0).toBeGreaterThan(floor(d));
     expect(d.hairpins[0].y0).toBeGreaterThan(floor(d));
     expectClear(d);

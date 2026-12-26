@@ -315,8 +315,10 @@ function readDirection(el, report, where) {
   const playTempo = sound && sound.attrs.tempo ? { playTempo: Number(sound.attrs.tempo) } : {};
   let runs = null;
   const flushText = () => {
-    if (runs && runs.length === 1 && placement === 'below' && (runs[0].text || '').trim() === 'n') out.push({ dynamic: 'n', ...base }); // niente
-    else if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base });
+    if (runs && runs.length === 1 && !runs[0].enclosure && (runs[0].text || '').trim() === 'n') {
+      const { italic = false, bold = false, size } = runs[0];
+      out.push({ dynamic: 'n', italic, bold, ...(size ? { size } : {}), ...base }); // niente
+    } else if (runs && runs.length === 1 && runs[0].enclosure && /^\s*\S{1,4}\s*$/.test(runs[0].text || '')) out.push({ rehearsal: runs[0].text.trim(), ...base });
     else if (runs && runs.some((r) => r.glyph || r.text.trim())) out.push({ text: runs, ...base, ...playTempo });
     runs = null;
   };

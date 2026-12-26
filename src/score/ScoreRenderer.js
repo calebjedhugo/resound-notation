@@ -9,10 +9,10 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, CHANGE, PLAYING, wordsOf, wordsAbove, levelWord,
+  SystemDrawer, HAIRPIN_LEAST, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
-  placeSigns, groupSpans, LABEL_GAP, LABEL_SIZE,
+  placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
 import { GLYPHS, FU, textWidth } from './metrics.js';
 
@@ -30,6 +30,8 @@ const STAFF_FEE = 8;
 // Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
 const SNAP = 0.15;
 const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
+const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
+const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
 const LINE_PAUSE = 2; // a line of dashes that starts within so many beats after the last one goes on with it
 
 /**
@@ -122,6 +124,11 @@ export class ScoreRenderer {
     this.pairGlisses();
     this.pairTrills();
     this.pairLines();
+    this.joinLines();
+    this.leaveCrossBeams();
+    this.pairPedals();
+    this.pairHairpins();
+    this.pairWords();
     this.needed = undefined;
     this.sizes = sizeEmptyBars(this.model, this.model.bars.map((_, i) => measureBar(this.model, i)));
     this.collectSpanners();
@@ -180,10 +187,9 @@ export class ScoreRenderer {
   // ---- spanners ------------------------------------------------------------
 
   /**
-   * A beam between two staves fills the space between them. Hairpins, texts
-   * and marks placed above go outside: below the lower staff, or above the
-   * upper one. A dynamic goes along when it belongs to a line down there.
-   * Any other may stay between the staves, if drawDynamics finds it room.
+   * A beam between two staves fills the space between them. Texts go outside:
+   * below the lower staff, or above the upper one. For dynamics and hairpins,
+   * which may find room there, see SystemDrawer.
    */
   leaveCrossBeams() {
     const { staves } = this.model;
@@ -198,10 +204,6 @@ export class ScoreRenderer {
     if (!beams.length) return;
     const outside = (b, above) => staves[above ? b.hi : b.lo];
     const between = (b, staff, above) => staff.index >= b.hi && staff.index <= b.lo && staff !== outside(b, above);
-    for (const h of this.hairpins) {
-      const beam = beams.find((b) => between(b, h.staff, h.above) && b.notes.some((e) => e.at >= h.from - EPS && e.at < h.to - EPS));
-      if (beam) h.staff = outside(beam, h.above);
-    }
     const move = (m, staff) => {
       const old = m.staff.bars[m.bar].markers;
       old.splice(old.indexOf(m), 1);
@@ -219,25 +221,11 @@ export class ScoreRenderer {
       for (const m of [l.word, l.next]) if (m && m.staff === l.staff) move(m, staff);
       l.staff = staff;
     }
-    const dynamics = staves.map((s) => s.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && m.el.placement !== 'above'));
-    /** Does this dynamic start, end or continue the line below the lower staff? */
-    const joins = (m, b) => {
-      const low = dynamics[b.lo].filter((d) => d !== m);
-      const free = (from, to) => !low.some((d) => d.at >= from - EPS && d.at <= to + EPS);
-      const lines = this.hairpins.filter((h) => !h.above && h.staff.index === b.lo);
-      if (lines.some((h) => (h.from > m.at + EPS && h.from <= m.at + 1 && free(h.from - 1, h.from)) || (h.to <= m.at + EPS && h.to >= m.at - 0.5 && free(h.to, m.at)))) return true;
-      return low.some((d) => d.at >= b.from - EPS && d.at < m.at - EPS)
-        && !dynamics[m.staff.index].some((d) => d !== m && d.at >= b.from - EPS && d.at < m.at)
-        && !this.hairpins.some((h) => !h.above && h.staff === m.staff && h.from > m.at - EPS && h.from <= m.at + 1);
-    };
     for (const m of staves.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
-      const { el } = m;
-      const dynamic = el.dynamic !== undefined;
-      if (!dynamic && (el.text === undefined || el.system)) continue; // eslint-disable-line no-continue
-      const above = dynamic ? el.placement === 'above' : el.placement !== 'below';
+      if (m.el.text === undefined || m.el.system) continue; // eslint-disable-line no-continue
+      const above = m.el.placement !== 'below';
       const beam = beams.find((b) => between(b, m.staff, above) && m.at >= b.from - EPS && m.at <= b.to + EPS);
-      if (!beam || (dynamic && !above && !joins(m, beam))) continue; // eslint-disable-line no-continue
-      move(m, outside(beam, above));
+      if (beam) move(m, outside(beam, above));
     }
   }
 
@@ -295,7 +283,7 @@ export class ScoreRenderer {
    * one beat the one about playing, "sul G". A line without a word of its own that
    * starts soon after the last one goes on with it (`head`). A bracket that opens
    * with a hook stands for itself. What touches a mark of the whole system is
-   * printed with it.
+   * printed with it. Dashes without any word, right after a dynamic, lie on its line.
    */
   joinLines() {
     const { staves, bars } = this.model;
@@ -330,7 +318,8 @@ export class ScoreRenderer {
       const words = [head.word, ...run.map((l) => l.next)].filter(Boolean);
       const system = words.some((m) => m.el.system) && words.every((m) => m.el.text !== undefined);
       if (system) for (const m of words) m.el = { ...m.el, system: true };
-      const level = Boolean(head.word) && !system && levelWord(head.word.el);
+      const prolongs = () => head.dash === 'dashed' && run.every((l) => !l.begin && !l.end) && dynamicsBeside(head).some((d) => head.from > d.at - EPS && head.from < d.at + DASHES_AFTER);
+      const level = !system && (head.word ? levelWord(head.word.el) : prolongs());
       for (const l of run) Object.assign(l, { system, level });
     }
   }
@@ -339,8 +328,6 @@ export class ScoreRenderer {
     const { model } = this;
     this.ties = [];
     this.slurs = [];
-    this.hairpins = [];
-    const end = model.bars.reduce((s, b) => s + b.beats, 0);
     for (const staff of model.staves) {
       const entries = staff.bars.flatMap((b) => b.entries).filter((e) => !e.hidden).sort((a, b) => a.at - b.at || a.voice.slot - b.voice.slot);
       const byStart = new Map();
@@ -375,6 +362,31 @@ export class ScoreRenderer {
           }
         }
       }
+    }
+    // A tie does not cross the side of a box: it rings on up to it.
+    for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
+    for (const t of this.trills) Object.assign(t, this.endTrill(t));
+    this.pairSlurs();
+    for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
+      // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
+      const old = e.ev.notes.map((n) => n.slur).filter(Boolean);
+      for (const t of old) {
+        e.voice.slurStack = e.voice.slurStack || [];
+        if (t === 'stop' && e.voice.slurStack.length) this.addSlur(e.voice.slurStack.pop(), { e }, {});
+        else if (t === 'start') e.voice.slurStack.push({ e });
+      }
+    }
+  }
+
+  /**
+   * The hairpins, one at a time on each side of a staff. Runs before the bars are
+   * measured, because they need room.
+   */
+  pairHairpins() {
+    const { model } = this;
+    const found = [];
+    const end = model.bars.reduce((s, b) => s + b.beats, 0);
+    for (const staff of model.staves) {
       const open = new Map();
       const strayStops = new Map();
       // A hairpin whose stop is missing ends at the next one or the next dynamic.
@@ -390,37 +402,121 @@ export class ScoreRenderer {
         const key = `${m.voice.id}|${el.id || ''}`;
         if (el.hairpin) {
           const last = open.get(key);
-          if ((el.stop || el.start) && last) { this.hairpins.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
+          if ((el.stop || el.start) && last) { found.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
           if (el.stop && !last) strayStops.set(key, m.at);
-          if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', stray: strayStops.get(key) }); strayStops.delete(key); }
+          if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', loose: !el.placement, stray: strayStops.get(key) }); strayStops.delete(key); }
         }
       }
       const starts = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.hairpin && m.el.start);
-      for (const h of open.values()) this.hairpins.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
+      for (const h of open.values()) found.push(unstopped(h, Math.min(end, h.from + 4, ...starts.filter((m) => m.at > h.from + EPS && (m.el.placement === 'above') === h.above).map((m) => m.at))));
     }
-    // A tie does not cross the side of a box: it rings on up to it.
-    for (const { entries } of model.boxes) for (const t of this.ties) if (entries.includes(t.to) && !entries.includes(t.from)) t.to = null;
-    for (const t of this.trills) Object.assign(t, this.endTrill(t));
-    this.joinLines();
-    this.leaveCrossBeams();
-    this.hairpins = withoutOverlaps(this.hairpins);
-    // One that ends a hair past a barline, or just past it on a dynamic, leaves no
-    // tail on a new line: where the music breaks there it ends at the barline.
+    this.hairpins = withoutOverlaps(found);
+    for (const h of this.hairpins) reachNiente(h, this.hairpins);
+    for (const h of this.hairpins) h.staff.bars.find(({ bar }) => h.from < bar.start + bar.beats - EPS).hairpins.push(h);
+    // One that leads to a dynamic behind grace notes runs on under these.
     for (const h of this.hairpins) {
-      const bar = [...model.bars].reverse().find((b) => b.start < h.to - EPS);
-      const past = h.to - bar.start;
-      if (h.from < bar.start - EPS && (past < 0.1 || (past < 0.25 && nextDynamic(h, bar.start - EPS) < h.to))) h.toAtBreak = bar.start;
+      const at = nextDynamic(h, h.to - EPS);
+      h.underGraces = at < h.to + 0.25 && h.staff.bars.some((b) => b.entries.some((e) => Math.abs(e.at - at) < EPS && e.graces.some((g) => !g.after && !g.hidden)));
+      if (h.underGraces) h.to = at;
     }
-    this.pairSlurs();
-    for (const e of model.voices.flatMap((v) => v.events.map((ev) => ev.entry)).filter((x) => !x.hidden)) {
-      // The older per-voice form: `slur: 'start' | 'stop'`, nested by stack.
-      const old = e.ev.notes.map((n) => n.slur).filter(Boolean);
-      for (const t of old) {
-        e.voice.slurStack = e.voice.slurStack || [];
-        if (t === 'stop' && e.voice.slurStack.length) this.addSlur(e.voice.slurStack.pop(), { e }, {});
-        else if (t === 'start') e.voice.slurStack.push({ e });
+  }
+
+  /**
+   * "Ped. sempre": a word that says how long the pedal lasts is one mark with the
+   * sign before it (`sign.word`), and so are dashes (`line.sign`), unless a dynamic
+   * stands nearer. A sign that both staves have at one beat is printed once. Runs
+   * before the bars are measured, because the word needs room up to the next sign.
+   */
+  pairPedals() {
+    const { staves } = this.model;
+    for (const staff of staves) {
+      const mine = pedalStaves(this.model, staff);
+      if (mine[0] !== staff) continue; // eslint-disable-line no-continue
+      const signs = [];
+      for (const b of mine.flatMap((s) => s.bars)) {
+        b.markers = b.markers.filter((m) => {
+          const again = m.el.pedal && signs.some((q) => q.el.pedal === m.el.pedal && Math.abs(q.at - m.at) < EPS);
+          if (m.el.pedal && !again) signs.push(m);
+          return !again;
+        });
+      }
+      if (!signs.length) continue; // eslint-disable-line no-continue
+      signs.sort((a, b) => a.at - b.at || (b.el.pedal === 'stop') - (a.el.pedal === 'stop'));
+      const signBefore = (at, on, reach) => {
+        const sign = signs.findLast((q) => q.at < at + EPS && q.at > at - reach - EPS);
+        return sign && !sign.word && !dynamicsBeside({ staff: on, above: false }).some((d) => d.at > sign.at + EPS && d.at < at + EPS) ? sign : undefined;
+      };
+      for (const m of mine.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
+        const size = WITH_PEDAL.test(wordsOf(m.el)) && !m.el.system && !wordsAbove(m.el) && plainWords(m.el);
+        const sign = size && signBefore(m.at, m.staff, PEDAL_REACH.word);
+        if (!sign) continue; // eslint-disable-line no-continue
+        const next = signs[signs.indexOf(sign) + 1];
+        Object.assign(sign, { word: m, room: pedalWidth(sign.el) + size.w + 2 * PEDAL_GAP, until: next ? next.at : Infinity });
+        m.sign = sign;
+      }
+      for (const l of this.lines) {
+        const run = this.lines.filter((q) => q.head === l);
+        if (!mine.includes(l.staff) || !run.length || l.above || l.dash === 'solid' || run.some((q) => q.next || q.begin || q.end)) continue; // eslint-disable-line no-continue
+        const sign = l.word ? l.word.sign : signBefore(l.from, l.staff, PEDAL_REACH.dashes);
+        if (sign) for (const q of run) Object.assign(q, { sign, level: false });
       }
     }
+  }
+
+  /**
+   * Short words that stand on the line of the dynamics (`staff.words`, with the
+   * side and beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
+   * any other is a remark beside it where there is room ("p A little slower").
+   * One at a hairpin goes into its opening (`hairpin.word`): "molto", "much vib.".
+   * Tempo words, "sempre" and any other "molto" are none of these. Runs before the bars are
+   * measured, because they need room.
+   */
+  pairWords() {
+    const { staves } = this.model;
+    const all = (staff) => staff.bars.flatMap((b) => b.markers);
+    const spot = (m) => `${wordsOf(m.el)}@${m.at.toFixed(2)}`;
+    const shared = new Set(staves.flatMap(all).filter((m) => m.el.system).map(spot));
+    for (const staff of staves) {
+      staff.words = [];
+      const hairpins = this.hairpins.filter((h) => h.staff === staff);
+      for (const m of all(staff)) {
+        const words = wordsOf(m.el);
+        const size = !m.el.system && !levelWord(m.el) && plainWords(m.el);
+        if (!size || m.sign || shared.has(spot(m)) || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
+        const above = wordsAbove(m.el);
+        const leads = LEADING.test(words);
+        const degree = DEGREE.test(words);
+        const count = words.split(' ').length;
+        if (!leads && (size.bold || count > 3 || [CHANGE, PEDALLING, LASTING].some((kind) => kind.test(words)))) continue; // eslint-disable-line no-continue
+        const near = (d) => Math.abs(d.at - m.at);
+        const [own] = dynamicsBeside({ staff, above }).filter((q) => (leads ? q.at > m.at - 0.25 && q.at < m.at + 1 : q.at > m.at - 1 - EPS && q.at < m.at + EPS)).sort((a, b) => near(a) - near(b));
+        // A leading word says nothing alone: with no dynamic on its side it goes to the one across the staff.
+        const d = own || (leads && dynamicsBeside({ staff, above: !above }).find((q) => near(q) < EPS));
+        const hairpin = !(leads && d) && count < 3 && !SUDDEN.test(words) && !PLAYING.test(words)
+          && hairpins.find((h) => h.above === above && !h.word && m.at > h.from - (degree ? 1 : 0.3) && m.at < h.to - EPS);
+        if (hairpin) Object.assign(hairpin, { word: m, least: hairpinFor(size) });
+        else if (d && !degree) staff.words.push({ m, leads, above: own ? above : !above, at: d.at, w: size.w });
+      }
+    }
+  }
+
+  /**
+   * Where a line of music ends, no piece of a hairpin is a mere crumb: a tail that
+   * would be one is left out, so that the hairpin ends with the line, and one that
+   * would begin with one begins on the next line.
+   */
+  breakHairpins(lines) {
+    for (const h of this.hairpins) Object.assign(h, { shownFrom: h.from, shownTo: h.to });
+    lines.slice(1).forEach((line, i) => {
+      const at = line.start;
+      const crossing = this.hairpins.filter((h) => h.from < at - EPS && (h.to > at + EPS || (h.underGraces && h.to > at - EPS)));
+      for (const h of crossing) {
+        const marks = dynamicsBeside(h);
+        const [head, tail] = [lines[i].hairpinRoom(h, marks), line.hairpinRoom(h, marks)];
+        if (tail < HAIRPIN_LEAST && tail <= head) h.shownTo = at;
+        else if (head < HAIRPIN_LEAST) h.shownFrom = at;
+      }
+    });
   }
 
   /** Everything that is under way at some point of a system, by staff. */
@@ -612,10 +708,11 @@ export class ScoreRenderer {
     const crossing = !from.g && !to.g && [e, to.e].some((o) => o.beam && o.beam.cross);
     if (crossing) {
       // On a beam between two staves Finale's stored side is not the one it prints: the
-      // slur lies on the notehead side. Ends that face both ways take it above, unless
-      // they are on two staves and the file says below.
+      // slur lies on the notehead side, or above where its ends face both ways. Between
+      // notes on two staves the file is right.
       const twoStaves = e.notes[0].staff !== to.e.notes[0].staff;
-      up = e.stemDown === to.e.stemDown ? e.stemDown : !(twoStaves && mark.side === 'below');
+      if (twoStaves && mark.side) up = mark.side === 'above';
+      else up = e.stemDown === to.e.stemDown ? e.stemDown : true;
     } else if (mark.side) up = mark.side === 'above';
     else if (e.forced && !e.alone) up = e.forced === 'up';
     else {
@@ -670,8 +767,10 @@ export class ScoreRenderer {
     const right = width;
     const parts = [];
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
-    const placed = systems.map((range) => {
-      const sys = { ...new SystemDrawer(this, range, this.options).draw(usable), ...this.songBars(range) };
+    const lines = systems.map((range) => new SystemDrawer(this, range, this.options).prepare(usable));
+    this.breakHairpins(lines);
+    const placed = systems.map((range, i) => {
+      const sys = { ...lines[i].draw(usable), ...this.songBars(range) };
       const ratio = (width - 4) / sys.right;
       const q = ratio > 0.999 ? 1 : ratio;
       const top = y - sys.top * q + 6;
@@ -769,8 +868,13 @@ function bareIn(staff, { from, to }) {
   return changes.some((c, i) => c.lines === 0 && c.at < to - EPS && (i + 1 === changes.length || changes[i + 1].at > from + EPS));
 }
 
+const besideStaff = new WeakMap();
 /** The dynamics on the hairpin's side of its staff. */
 function dynamicsBeside({ staff, above }) {
+  if (!besideStaff.has(staff)) besideStaff.set(staff, [false, true].map((side) => dynamicsOn(staff, side)));
+  return besideStaff.get(staff)[Number(above)];
+}
+function dynamicsOn(staff, above) {
   const marks = staff.bars.flatMap((b) => b.markers).filter((m) => m.el.dynamic !== undefined && (m.el.placement === 'above') === above);
   const onNotes = above ? [] : staff.bars.flatMap((b) => b.entries).filter((e) => e.el.dynamics);
   return [...marks, ...onNotes];
@@ -791,6 +895,17 @@ function stretch(h, before, hairpins) {
   h.to = Math.min(nextDynamic(h, h.from + EPS), ...next);
   const { bar } = h.staff.bars[h.staff.bars.length - 1];
   if (h.to === Infinity) h.to = Math.min(h.from + 4, bar.start + bar.beats);
+}
+
+/** An n within a beat of the closed end of a hairpin is part of the gesture, which reaches to it. */
+function reachNiente(h, hairpins) {
+  const grows = h.type === 'crescendo';
+  const tip = grows ? h.from : h.to;
+  const near = (at) => (grows ? tip - at : at - tip);
+  const [first] = dynamicsBeside(h).filter((m) => near(m.at) > -EPS && near(m.at) < 1 + EPS).sort((a, b) => near(a.at) - near(b.at));
+  if (!first || first.el.dynamic !== 'n') return;
+  const between = (o) => o !== h && o.staff === h.staff && o.above === h.above && o.from < Math.max(tip, first.at) - EPS && o.to > Math.min(tip, first.at) + EPS;
+  if (!hairpins.some(between)) h[grows ? 'from' : 'to'] = first.at;
 }
 
 /**

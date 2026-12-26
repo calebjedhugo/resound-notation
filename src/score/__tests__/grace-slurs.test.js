@@ -13,7 +13,7 @@ const song = (...notes) => ({
 });
 const note = (pitch, extra = {}) => ({ pitch, length: '1/4', ...extra });
 
-/** Slurs (outer edge), noteheads (x at the left edge), stems, beams and accidentals of a one-staff song, left to right. */
+/** Slurs (outer edge, and `inner`), noteheads (x at the left edge), stems, beams and accidentals of a one-staff song, left to right. */
 const draw = (score, width = 700, options = {}) => {
   const div = document.createElement('div');
   div.innerHTML = new ScoreRenderer(options).toSvg(score, width);
@@ -35,8 +35,9 @@ const draw = (score, width = 700, options = {}) => {
     beams: all('.beam').map(numbers),
     slurs: all('.slur').map((p) => {
       const v = numbers(p);
-      const at = (t) => [0, 1].map((k) => (1 - t) ** 3 * v[k] + 3 * (1 - t) ** 2 * t * v[2 + k] + 3 * (1 - t) * t * t * v[4 + k] + t ** 3 * v[6 + k]);
-      return { xa: v[0], ya: v[1], xz: v[6], yz: v[7], points: Array.from({ length: 101 }, (_, i) => at(i / 100)) };
+      const at = (t, o = 0) => [0, 1].map((k) => (1 - t) ** 3 * v[o + k] + 3 * (1 - t) ** 2 * t * v[o + 2 + k] + 3 * (1 - t) * t * t * v[o + 4 + k] + t ** 3 * v[o + 6 + k]);
+      const edge = (o) => Array.from({ length: 101 }, (_, i) => at(i / 100, o));
+      return { xa: v[0], ya: v[1], xz: v[6], yz: v[7], points: edge(0), inner: edge(6) };
     }).sort((a, b) => a.xa - b.xa),
   };
 };
@@ -133,6 +134,91 @@ describe('slur that ends on a grace note', () => {
     expect(Math.abs(s.xz - (grace.x + 7.4))).toBeLessThan(2);
     expect(s.yz - grace.y).toBeGreaterThan(0.7 * SP);
     expect(touched(s, page)).toEqual([]);
+  });
+});
+
+describe('slurs of graces to high and low notes', () => {
+  const slope = (s) => Math.abs(s.yz - s.ya) / (s.xz - s.xa);
+
+  test.each([['E4', 'F5'], ['B3', 'A4'], ['F4', 'G5']])('up to a note without a stem it sweeps to under the head (%s to %s)', (grace, main) => {
+    for (const width of [375, 1000]) {
+      const page = draw(song(note(main, { grace: from(grace), stem: 'none', ...stop }), note(main)), width);
+      const { slurs: [s], graces: [small], heads: [head] } = page;
+      expect(Math.abs(s.xa - (small.x + 7.4))).toBeLessThan(2);
+      expect(Math.abs(s.xz - (head.x + 12))).toBeLessThan(2);
+      expect(s.yz - head.y).toBeGreaterThan(0.9 * SP);
+      expect(s.yz - head.y).toBeLessThan(3 * SP);
+      expect(s.ya - s.yz).toBeGreaterThan(1.5 * SP);
+      expect(slope(s)).toBeLessThan(1.05);
+      expect(touched(s, page)).toEqual([]);
+    }
+  });
+
+  test('a note without a stem inside a beamed group has its slur at the head, not at the beam', () => {
+    const e = (beam, extra) => ({ pitch: 'B4', length: '1/8', beam, ...extra });
+    const page = draw(song(e('start'), e('continue', { stem: 'none', grace: from('C5'), ...stop }), e('end')));
+    const { slurs: [s], heads } = page;
+    expect(Math.abs(s.xz - (heads[1].x + 12))).toBeLessThan(2);
+    expect(s.yz - heads[1].y).toBeLessThan(1.4 * SP);
+  });
+
+  test('nor does the end of the beam push it away from the last note, if that has no stem', () => {
+    const e = (pitch, beam, extra) => ({ pitch, length: '1/8', beam, stem: 'none', ...extra });
+    for (const width of [375, 1000]) {
+      const page = draw(song(e('G5', 'start', { stem: 'down' }), e('B5', 'continue'), e('G5', 'continue'), e('F#5', 'end', { grace: from('G5'), ...stop })), width);
+      const { slurs: [s], heads, beams: [[xa, ya, xz, yz]] } = page;
+      const last = heads[heads.length - 1];
+      expect(Math.abs(s.xz - (last.x + 12))).toBeLessThan(2);
+      expect(s.yz - last.y).toBeLessThan(1.4 * SP);
+      for (const [x, y] of s.points) if (x < xz) expect(y).toBeLessThan(ya + ((yz - ya) * (x - xa)) / (xz - xa));
+    }
+  });
+
+  test.each([['A5', 'B4', 'down'], ['A5', 'E4', 'up'], ['A5', 'C5', 'none']])('below, down to a low note it is no steeper than 45 degrees (%s to %s, stem %s)', (grace, main, stem) => {
+    const page = draw(song(note(main, { grace: from(grace), stem, ...stop }), note(main)));
+    const { slurs: [s], graces: [small] } = page;
+    expect(slope(s)).toBeLessThan(1.05);
+    expect(s.ya - small.y).toBeGreaterThan(0.5 * SP);
+    expect(touched(s, page)).toEqual([]);
+  });
+
+  test('above, down to a note with its stem up it stays short and shallow between the stems', () => {
+    const page = draw(song(note('E4', { grace: from('C5', '1/8', 'above'), ...stop }), note('E4')));
+    const { slurs: [s], graces: [small], heads: [head], stems } = page;
+    const stem = stems.find((t) => t.x > head.x);
+    expect(s.xa).toBeGreaterThan(small.x + 25); // past the flag
+    expect(s.xz).toBeLessThan(stem.x);
+    expect(s.yz).toBeGreaterThan(stem.y0);
+    expect(s.yz).toBeLessThan(stem.y0 + 2 * SP);
+    expect(slope(s)).toBeLessThan(1.05);
+    expect(touched(s, page)).toEqual([]);
+  });
+
+  test('into a grace it ends before the stem, under the flag', () => {
+    const page = draw(song(note('C5', { slurs: slur('start', 'above') }), note('B4', { grace: g('D5', slur('stop'), '1/8') })));
+    const { slurs: [s], graces: [small] } = page;
+    expect(s.xz).toBeLessThan(small.x + 13);
+    expect(s.xz).toBeGreaterThan(small.x);
+    expect(small.y - s.yz).toBeGreaterThan(0.8 * SP);
+    expect(small.y - s.yz).toBeLessThan(1.4 * SP);
+    expect(touched(s, page)).toEqual([]);
+  });
+
+  test('from close by into a much lower grace it is a short level arc high over it', () => {
+    // A closing grace stands at the end of its note's time, so the first note is a short one.
+    const page = draw(song(note('F5', { length: '1/32', stem: 'none', slurs: slur('start', 'above') }), note('B4', { grace: g('B3', slur('stop'), '1/8') })));
+    const { slurs: [s], graces: [small] } = page;
+    expect(s.xz - s.xa).toBeLessThan(2.5 * SP);
+    expect(slope(s)).toBeLessThan(0.3);
+    expect(small.y - s.yz).toBeGreaterThan(3 * SP);
+  });
+
+  test.each([['E4', 'E4', 'E4'], ['C4', 'E4', 'F4'], ['E4', 'F4', 'G4']])('over a beamed group of graces it clears the beam (%s %s to %s)', (first, second, main) => {
+    const page = draw(song(note(main, { grace: [g(first, slur('start', 'above')), g(second)], ...stop }), note(main)));
+    const { slurs: [s], beams: [[xa, ya, xz, yz]] } = page;
+    const over = s.inner.filter(([x]) => x > xa + 8 && x < xz);
+    expect(over.length).toBeGreaterThan(3);
+    for (const [x, y] of over) expect(ya + ((yz - ya) * (x - xa)) / (xz - xa) - y).toBeGreaterThan(0.28 * SP);
   });
 });
 

@@ -14,6 +14,7 @@ const draw = (song, width = 700) => {
   const byX = (a, b) => a.x - b.x;
   return {
     heads: [...div.querySelectorAll('.note-head')].map((h) => ({ x: num(h, 'x') + 12, y: num(h, 'y') })).sort(byX),
+    graces: [...div.querySelectorAll('.note-head[transform]')].map((h) => h.getAttribute('transform').match(/-?[\d.]+/g).map(Number)).map(([x, y, scale]) => ({ x: x + 12 * scale, y })).sort(byX),
     signs: [...div.querySelectorAll('.accidental')].map((h) => ({ x: num(h, 'x'), y: num(h, 'y') })).sort(byX),
     stems: [...div.querySelectorAll('.note-stem')].map((l) => ({ x: num(l, 'x1'), y0: Math.min(num(l, 'y1'), num(l, 'y2')), y1: Math.max(num(l, 'y1'), num(l, 'y2')) })).sort(byX),
     beams: [...div.querySelectorAll('.beam')].map((p) => p.getAttribute('d').match(/-?[\d.]+/g).map(Number)).map((v) => ({ x: v[0], x1: v[2], yAt: (x) => v[1] + ((v[3] - v[1]) * (x - v[0])) / (v[2] - v[0]) })).sort(byX),
@@ -130,5 +131,58 @@ describe('slur shape', () => {
         expect(crosses(slur, stems.slice(1, 3))).toBe(false);
       }
     }
+  });
+
+  describe('between notes far apart', () => {
+    const slope = (slur) => Math.abs(slur.yz - slur.ya) / (slur.xz - slur.xa);
+    const eighths = (...pitches) => pitches.map((pitch) => ({ pitch, length: '1/8', beam: 'none' }));
+    const bar = (side, pitches) => {
+      const notes = eighths(...pitches);
+      Object.assign(notes[0], start(side));
+      Object.assign(notes[pitches.length - 1], stop);
+      return one([...notes, ...Array.from({ length: 8 - pitches.length }, () => eighths('B4')[0])]);
+    };
+
+    test.each([
+      ['above', ['C4', 'C6'], 1], ['above', ['C6', 'C4'], 0], ['below', ['A5', 'A3'], 1], ['below', ['A3', 'A5'], 0],
+    ])('a slur %s %p is no steeper than 45 degrees and stays by its outer note', (side, pitches, outer) => {
+      for (const width of [300, 375, 700]) {
+        const { heads, slurs: [slur] } = draw(bar(side, pitches), width);
+        expect(slope(slur)).toBeLessThan(1.02);
+        expect(Math.abs([slur.ya, slur.yz][outer] - heads[outer].y)).toBeLessThan(26);
+      }
+    });
+
+    test('beside a long stem it ends just short of the tip', () => {
+      const { stems, slurs: [slur] } = draw(one([q('F3', start('above')), q('D4', stop), q('B4'), q('B4')]));
+      expect(stems[0].y1 - stems[0].y0).toBeGreaterThan(90);
+      expect(slur.ya - stems[0].y0).toBeGreaterThan(8);
+      expect(slur.ya - stems[0].y0).toBeLessThan(22);
+    });
+
+    test.each([300, 375])('over a high note between two low ones it lies level and shallow (%i px)', (width) => {
+      const { heads, slurs: [slur] } = draw(bar('above', ['E4', 'D6', 'E4']), width);
+      expect(meets(slur, heads)).toBe(false);
+      expect(Math.abs(slur.yz - slur.ya)).toBeLessThan(6);
+      expect(slur.bow).toBeLessThan(0.45 * (slur.xz - slur.xa));
+    });
+
+    test('over a run of grace notes its inner edge too keeps off the heads', () => {
+      const grace = (pitch, extra = {}) => ({ pitch, length: '1/16', ...extra });
+      const run = [grace('C5', start('below')), grace('G4'), grace('E4'), grace('G4'), grace('C5', stop)];
+      const { graces, slurs: [slur] } = draw(one([q('B4', { grace: run }), q('B4'), q('B4'), q('B4')]));
+      expect(graces).toHaveLength(5);
+      for (const { x, y } of graces.slice(1, 4)) {
+        expect(Math.min(...slur.points.filter((p) => Math.abs(p[0] - x) < 6).map((p) => p[1]))).toBeGreaterThan(y + 9.5);
+      }
+    });
+
+    test('two slurs that end on one note meet there, so the outer one stays shallow', () => {
+      const both = { slurs: [{ id: 1, type: 'stop' }, { id: 2, type: 'stop' }] };
+      const inner = { slurs: { id: 2, type: 'start', side: 'below' } };
+      const { slurs: [outer] } = draw(one([q('A4', start('below')), q('A4'), q('A4', inner), q('G4', both)]), 375);
+      const { slurs: [alone] } = draw(one([q('A4', start('below')), q('A4'), q('A4'), q('G4', stop)]), 375);
+      expect(outer.bow).toBeLessThan(alone.bow + 12);
+    });
   });
 });

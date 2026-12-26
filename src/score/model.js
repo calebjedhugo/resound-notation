@@ -216,7 +216,7 @@ export function buildModel(input) {
 
   for (const staff of staves) {
     staff.bars = bars.map((bar) => ({
-      bar, staff, entries: [], markers: [], clefChanges: [],
+      bar, staff, entries: [], markers: [], hairpins: [], clefChanges: [],
     }));
   }
 

@@ -40,7 +40,8 @@ const draw = (music, width = 900) => {
     diamonds: [...div.querySelectorAll('[href="#rs-noteheadDiamondWhite"]')].length, harmonics: glyphs('.harmonic'), heads: glyphs('.note-head'), marks: glyphs('.articulation'), ornaments: glyphs('.ornament'), dynamics: glyphs('.dynamic use'), arcs, text,
   };
 };
-const meets = (arc, m) => arc.system === m.system && arc.points.some((p) => p.x > m.x0 && p.x < m.x1 && p.y > m.y0 && p.y < m.y1);
+/** Does an arc run through a diamond? Its corners point up, down and to the sides. */
+const meets = (arc, m) => arc.system === m.system && arc.points.some((p) => Math.abs(p.x - middle(m)) / (m.x1 - m.x0) + Math.abs(p.y - (m.y0 + m.y1) / 2) / (m.y1 - m.y0) < 0.5);
 
 /** A diamond is centred on its head, 0.4 to 0.6 spaces above it. */
 const sitsOn = (diamond, head) => {
@@ -77,7 +78,7 @@ describe('the diamond of a harmonic', () => {
     expect(harmonics[0].y0 - accent.y1).toBeLessThan(12);
   });
 
-  test.each(WIDTHS)('is not touched by ties and slurs, which start beside it, at %i px', (width) => {
+  test.each(WIDTHS)('is not touched by ties and slurs at %i px', (width) => {
     const tied = { tie: 'start' };
     for (const pitch of ['F5', 'A5', 'D6']) {
       const { harmonics, heads, arcs } = draw(song(voice([
@@ -153,8 +154,8 @@ describe('string letters', () => {
   });
 
   test('other words keep their place outside the dynamics', () => {
-    const { text, dynamics } = draw(song(voice([{ dynamic: 'p' }, { text: 'sub', placement: 'below' }, q('B4'), q('B4'), q('B4'), q('B4')])));
-    expect(text('sub')[0].y0).toBeGreaterThan(dynamics[0].y1);
+    const { text, dynamics } = draw(song(voice([{ dynamic: 'p' }, { text: 'sempre', placement: 'below' }, q('B4'), q('B4'), q('B4'), q('B4')])));
+    expect(text('sempre')[0].y0).toBeGreaterThan(dynamics[0].y1);
   });
 });
 

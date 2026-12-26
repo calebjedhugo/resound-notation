@@ -89,11 +89,11 @@ describe('stems that split no voices', () => {
     expect(marks(draw(song), 'tenuto')).toEqual(['tenutoAbove']);
   });
 
-  test('a tie into the divided part keeps the side of its first stem', () => {
+  test('a tie into the divided part goes to the side of the voice it reaches', () => {
     const song = staffOf([4, 4],
       [n('A4', '1/2', 'down', { tie: 'start' }), n('A4', '1/2', 'up', { tie: 'stop' })],
       [{ rest: true, length: '1/2', hidden: true }, n('F4', '1/2', 'down')]);
-    expect(sides(draw(song))).toEqual(['below']);
+    expect(sides(draw(song))).toEqual(['above']);
   });
 });
 

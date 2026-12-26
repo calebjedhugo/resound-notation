@@ -24,6 +24,19 @@ export function groupSpans(groups, staves) {
 }
 
 /**
+ * The staves that share one row of pedalling with this one: those of its
+ * instrument, which may also be written as unnamed parts under one name. A brace
+ * that joins players, who then have a name each, shares nothing.
+ */
+export function pedalStaves({ groups, staves }, staff) {
+  const on = (g) => staves.filter((s) => s.voices.some((v) => g.voiceIds.includes(v.id)));
+  const named = (list) => list.filter((s) => s.name).length;
+  const shared = groups.filter((g) => g.instrument || g.name).map((g) => ({ g, list: on(g) }))
+    .find(({ g, list }) => list.includes(staff) && list.length > 1 && named(list) <= (g.instrument ? 1 : 0));
+  return shared ? shared.list : [staff];
+}
+
+/**
  * Give every sign its place. Heavy brackets, nested ones too, share one
  * vertical at the system line. Thin brackets and braces stand outside them,
  * the smaller ones nearer; their hooks begin at `near`.
