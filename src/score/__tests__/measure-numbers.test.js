@@ -127,3 +127,15 @@ describe('measure-numbering in MusicXML', () => {
     expect(read('', '')).toBeUndefined();
   });
 });
+
+describe('the row of the numbers and other marks', () => {
+  const low = (n) => quarters(n, 'F3');
+
+  test('stands under all dynamics of the line, also those beside a number', () => {
+    const bottom = [...quarters(4), { dynamic: 'ff', placement: 'below' }, ...low(1), ...quarters(11)];
+    const [{ numbers, svg }] = draw(song(quarters(16), bottom, { measureNumbers: 'below' }), 1200, { lineBreaks: [0] });
+    const dynamic = Number(svg.match(/class="dynamic"[^>]*><use[^>]* y="([\d.-]+)"/)[1]);
+    expect(dynamic).toBeGreaterThan(80 + 4 * SP);
+    for (const { y, size } of numbers) expect(y - size * SP * 0.66).toBeGreaterThan(dynamic);
+  });
+});

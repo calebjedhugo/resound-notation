@@ -151,7 +151,7 @@ const BRACKET_GAP = 0.35 * SP; // on both sides of the number
 const BRACKET_SLOPE = Math.tan(Math.PI / 18); // the steepest: 10 degrees
 const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
 const BAR_NUMBER = {
-  size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, apart: 2.5 * SP, // and where every bar has one; `apart` keeps the next system farther off than their own
+  size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, past: 2.8 * SP, apart: 2.5 * SP, // and where every bar has one; `past` is how far the row goes out for dynamics beside a number, `apart` keeps the next system farther off than their own
 };
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const TEXT_APART = 0.6 * SP; // between two texts on one line
@@ -4897,7 +4897,8 @@ export class SystemDrawer {
 
   /**
    * A number for every bar but the first, where the song asks for it: one row
-   * along the outside of the system. Bars too short for theirs leave some out.
+   * along the outside of the system, under it past the dynamics and hairpins
+   * of the whole line. Bars too short for theirs leave some out.
    */
   drawBarNumbers() {
     const place = this.model.song.measureNumbers;
@@ -4905,10 +4906,11 @@ export class SystemDrawer {
     const above = place === 'above';
     const s = above ? this.shown()[0] : this.shown().pop();
     this.useStaff(s);
-    const { size, rise, drop, clear, apart } = BAR_NUMBER;
+    const { size, rise, drop, clear, past, apart } = BAR_NUMBER;
     const height = size * CAPITAL;
     const numbers = [];
-    let y = above ? -rise : 80 + drop;
+    const labels = Math.max(...s.sky.boxes.filter((b) => b.label).map((b) => b.y1));
+    let y = above ? -rise : Math.max(80 + drop, Math.min(80 + drop + past, labels + clear + height));
     let free = -Infinity;
     for (const b of this.bars) {
       const n = numberOf(b);
