@@ -3553,8 +3553,11 @@ export class SystemDrawer {
     // Lines below the staff share one height: 26 is that of the figure, the line lies 4 above its foot.
     const under = (x0, x1) => Math.max(80, s.sky.bottomIn(x0, x1)) + ROW_GAP;
     const foot = above ? 0 : Math.max(...items.map(({ x0, from, x1, closes }) => Math.max(under(x0, from) + 28, under(x0, x1) + 4, closes ? under(x1 - 4, x1 + 4) + 4 + HOOK : 0)));
-    for (const { label, x0, from, x1, closes } of items) {
-      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, 14) : [foot - 28, foot];
+    // Right before a note that it does not cover, the end of a line above lies higher than that note and its marks.
+    const over = ({ x1, next }) => (next - x1 < 2 * SP ? 0.5 * SP - s.sky.topIn(next, next + 1.5 * HEAD_W) - 24 : 0);
+    for (const item of items) {
+      const { label, x0, from, x1, closes } = item;
+      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, Math.max(14, over(item))) : [foot - 28, foot];
       if (!above) { s.sky.add(x0, from, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (closes) s.sky.add(x1 - 2, x1 + 2, y1 - 4 - HOOK, y1); }
       const ly = above ? y0 + 6 : y1 - 4;
       // Whole dashes: one at the start, and one at a line break; before the hook a gap.
@@ -3596,20 +3599,21 @@ export class SystemDrawer {
     if (opens) x0 = covered.length ? Math.min(...covered.filter((e) => e.at < o.first + EPS).map(left)) : this.xAt(o.start) - 4;
     const least = w + OTTAVA_GAP + OTTAVA_STEP;
     let x1 = this.barlineOf(this.bars[this.bars.length - 1]) - 3;
+    let next = Infinity;
     if (closes) {
       const stop = Math.min(o.end, this.end);
       const bar = this.bars.find((b) => stop < b.bar.start + b.bar.beats + EPS);
       const barline = this.barlineOf(bar) - 0.3 * SP;
       const more = s.staff.bars[bar.bi].entries.some((e) => !e.hidden && e.at > o.last + EPS);
       const after = this.allEntries().filter((e) => e.at > stop - EPS && e.heads && e.heads.some((h) => h.note.staff === s.staff));
-      const next = Math.min(x1, ...after.map((e) => this.leftInk(e)));
+      next = Math.min(x1, ...after.map((e) => this.leftInk(e)));
       const head = Math.max(...covered.flatMap((e) => e.heads.map((h) => e.x + h.dx + h.w)));
       // With too little room between the two notes it ends midway.
       x1 = Math.min(Math.max(more ? this.xAt(stop, true) : barline, head + SP / 2), barline, Math.max(next - SP / 2, (head + next) / 2));
       x1 = Math.max(x1, Math.min(x0 + least, next, barline));
     }
     x0 = Math.min(x0, x1 - least);
-    return { x0, from: x0 + w + OTTAVA_GAP, x1, closes, label: (y) => draw(x0, y) };
+    return { x0, from: x0 + w + OTTAVA_GAP, x1, next, closes, label: (y) => draw(x0, y) };
   }
 
   // ---- marks between and around staves -----------------------------------

@@ -59,6 +59,14 @@ describe('an octave line runs', () => {
     expect(o.x1).toBeLessThan(o.heads[2].x0);
   });
 
+  test.each(WIDTHS)('higher than a note right after it that it does not cover, at %i px', (width) => {
+    const o = only(draw(score([`${shift('down')}${note('A6', 1)}${note('A6', 1)}${shift('stop')}${note('G6', 1)}${note('G6', 1)}${note('C5')}${note('C5')}`]), width));
+    const [, last, next] = o.heads;
+    expect(last.y).toBeGreaterThan(next.y); // printed an octave lower
+    expect(next.x0 - o.x1).toBeLessThan(2 * SP);
+    expect(o.y).toBeLessThan(next.y - 0.9 * SP);
+  });
+
   test.each(WIDTHS)('for a dash and a hook at least, over one short note, at %i px', (width) => {
     const eighths = ['C5', 'C5', 'C5', 'C5', 'C5', 'C5'].map((p) => note(p, 1)).join('');
     const o = only(draw(score([`${note('C5', 1)}${shift('down')}${note('C6', 1)}${shift('stop')}${eighths}`]), width));
