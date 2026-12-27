@@ -35,6 +35,7 @@ const LINE_MAX = 0.25; // but in a tiny score no thicker than this, in staff spa
 const DASH = 0.75 * SP; // of a dashed barline, and the gap after it
 const BEAM = 10;
 const BEAM_GAP = 5;
+const STUB = 23; // the stub of a lone short note in a beam
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
 const REST_LIFT = 3 * SP; // how far the rests of two voices stand from the usual height, one up and one down
 const REST_AIR = 0.1 * SP; // between a rest and the ink of another voice
@@ -1298,15 +1299,14 @@ export class SystemDrawer {
         if (list[i].value.flags <= level) { i += 1; continue; } // eslint-disable-line no-continue
         let j = i;
         while (j + 1 < n && list[j + 1].value.flags > level && !(level >= 1 && this.beamSplits(list[j], list[j + 1], level))) j += 1;
-        let [xa, xb] = [xs[i] - (i < first ? 0 : stem / 2), xs[j] + (j > last ? 0 : stem / 2)];
+        const run = {
+          from: Math.max(i, first) - first, to: Math.min(j, last) - first, xa: xs[i] - (i < first ? 0 : stem / 2), xb: xs[j] + (j > last ? 0 : stem / 2), level,
+        };
         if (j === i) {
-          const back = i === n - 1 || (i > 0 && this.hooksBack(list[i - 1], list[i]));
-          const room = back ? xs[i] - xs[i - 1] : xs[i + 1] - xs[i];
-          const len = Math.min(23 * small, room * 0.5); // the stem included, whatever its weight
-          if (back) xa = xb - len; else xb = xa + len;
+          run.hook = i === n - 1 || (i > 0 && this.hooksBack(list[i - 1], list[i])) ? -1 : 1;
+          this.setHook(run, Math.min(STUB * small, Math.abs(xs[i + run.hook] - xs[i]) / 2));
         }
-        const [from, to] = [Math.max(i, first) - first, Math.min(j, last) - first];
-        if (from <= to) runs.push({ from, to, xa, xb, level });
+        if (run.from <= run.to) runs.push(run);
         i = j + 1;
       }
     }
@@ -1317,6 +1317,11 @@ export class SystemDrawer {
       for (let k = 0; k < pair.strokes; k += 1) runs.push({ from: Math.max(i - 1, first) - first, to: Math.min(i, last) - first, xa, xb, level: value.flags + k, tremolo: true });
     }
     return runs;
+  }
+
+  /** Give a lone note's stub its length, the stem included, whatever its weight. */
+  setHook(run, long) {
+    if (run.hook < 0) run.xa = run.xb - long; else run.xb = run.xa + long;
   }
 
   /**
@@ -1412,12 +1417,22 @@ export class SystemDrawer {
    */
   crossStrokes(c) {
     c.strokes = [];
-    for (const { from, to, xa, xb, level, tremolo } of this.beamRuns(c.notes, c.notes.map((e) => e.stemX), { ends: c.ends })) {
+    const xs = c.notes.map((e) => e.stemX);
+    for (const { from, to, xa, xb, level, tremolo, hook } of this.beamRuns(c.notes, xs, { ends: c.ends })) {
       const hanging = c.notes.slice(from, to + 1).filter((e) => c.hang.includes(e)).length;
       const over = hanging && hanging <= to - from ? c.beam.stemDown : hanging > 0;
       const side = level && (over ? -1 : 1);
       const before = c.strokes.filter((k) => k.side === side && k.from <= to && k.to >= from).map((k) => k.row * side);
-      c.strokes.push({ from, to, xa, xb, tremolo, side, row: level && side * (1 + Math.max(0, ...before)) });
+      c.strokes.push({ from, to, xa, xb, tremolo, hook, side, row: level && side * (1 + Math.max(0, ...before)) });
+    }
+    // A stub is cut short only by a stem that crosses its row: one from the other staff may end at a beam before it.
+    const crosses = (i, { row, side }) => (c.hang.includes(c.notes[i]) ? side < 0 : side > 0)
+      || c.strokes.some((k) => k.side === side && k.from <= i && k.to >= i && k.row * side >= row * side);
+    for (const k of c.strokes.filter((o) => o.hook)) {
+      let i = k.from + k.hook;
+      while (c.notes[i] && !crosses(i, k)) i += k.hook;
+      const room = c.notes[i] ? Math.abs(xs[i] - xs[k.from]) / 2 : Math.abs(xs[k.hook < 0 ? 0 : xs.length - 1] - xs[k.from]);
+      if (i !== k.from + k.hook) this.setHook(k, Math.min(STUB, room));
     }
     const rows = c.strokes.map((k) => k.row);
     c.over = -Math.min(...rows);

@@ -59,6 +59,39 @@ describe('the hook of a lone short note', () => {
   });
 });
 
+describe('a hook in a beam between two staves', () => {
+  const lower = { staffShift: 1 };
+  const hidden = (length) => ({ length, hidden: true });
+  const between = (group) => ({
+    timeSignature: [2, 4],
+    staffGroups: [{ type: 'brace', voiceIds: ['r', 'l'] }],
+    voices: [
+      voice(Array.from({ length: 6 }, () => [...group, hidden('1/4')]).flat(), { id: 'r', staff: 'r' }),
+      voice(Array.from({ length: 6 }, () => hidden('1/2')), { id: 'l', staff: 'l', clef: 'bass' }),
+    ],
+  });
+  /** The length of the first hook of every beam, and the way to the stem after it. */
+  const lengths = (group, width) => draw(between(group), width).flatMap(({ strokes, system }) => {
+    const xs = [...system.querySelectorAll('line')].filter((l) => l.getAttribute('x1') === l.getAttribute('x2') && !l.closest('.staff')).map((l) => Number(l.getAttribute('x1')));
+    return strokes.filter((s) => s.length < 1.3 * SP && xs.some((x) => Math.abs(x - HALF_STEM - s.x0) < 0.1))
+      .map((s) => [s.length, Math.min(...xs.filter((x) => x > s.x0 + 2 * HALF_STEM)) - s.x0 - HALF_STEM]);
+  });
+
+  test.each(WIDTHS)('has its full length where the next stem comes from the other staff at %i px', (width) => {
+    const all = lengths([{ pitch: 'C3', length: '1/16', beam: 'start', ...lower }, { pitch: 'E4', length: '1/8', beam: 'continue' }, { pitch: 'C3', length: '1/16', beam: 'end', ...lower }], width);
+    expect(all).toHaveLength(6);
+    all.forEach(([long]) => expect(long).toBeCloseTo(23, 0));
+    expect(Math.min(...all.map(([, way]) => way))).toBeLessThan(2 * 23); // too near for half the way
+  });
+
+  test('ends halfway to a stem that crosses its row', () => {
+    const all = lengths([{ pitch: 'C3', length: '1/16', beam: 'start', ...lower }, { pitch: 'E3', length: '1/8', beam: 'continue', ...lower }, { pitch: 'E4', length: '1/16', beam: 'end' }], 320);
+    expect(all).toHaveLength(6);
+    all.forEach(([long, way]) => expect(long).toBeCloseTo(Math.min(23, way / 2), 0));
+    expect(Math.min(...all.map(([long]) => long))).toBeLessThan(22);
+  });
+});
+
 describe('grace notes', () => {
   const grace = (type, beams) => note(type, 0, beams, '<grace/>', 'C');
   const strokesOf = (...graces) => draw(importMusicXml(file([...graces, quarter, quarter])).song)[0].strokes;
