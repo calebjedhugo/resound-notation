@@ -134,3 +134,49 @@ test('a tempo word over a later note is not lifted by a wide stack before it', (
   expect(y('a tempo')).toBeCloseTo(baselines(song([end]), 375)('a tempo'), 1);
   expectStack(y, ['long', 'vibrato', 'a tempo']);
 });
+
+describe('the words of a heading beside their metronome mark', () => {
+  const NOTES = ['C5', 'D5', 'E5', 'F5'].map((pitch) => ({ pitch, length: '1/4' }));
+  const heading = (text) => ({ text: [{ text, bold: true }], directive: true, placement: 'above' });
+  const mark = { tempo: { beat: '1/4', bpm: 60 } };
+  const part = (...notes) => ({ timeSignature: [4, 4], voices: [{ id: 'a', clef: 'treble', notes }] });
+  const end = ({ text, x }) => x + textWidth(text, 35, { bold: true });
+  const [first, ...others] = NOTES;
+
+  test.each([375, 700, 1400])('follow it closely, though the song has them a beat later, at %i px', (width) => {
+    const at = places(part(mark, first, heading('Aggressively'), ...others, ...NOTES), width);
+    expect(at('Aggressively').y).toBeCloseTo(at('60').y, 1);
+    expect(at('Aggressively').x - at('60').x).toBeLessThan(180);
+  });
+
+  test('but a change of tempo keeps its beat', () => {
+    const music = part(mark, first, others[0], others[1], { ...heading('rit.'), text: [{ text: 'rit.' }] }, others[2]);
+    const at = places(music, 1400);
+    expect(at('rit.').x - at('60').x).toBeGreaterThan(300);
+  });
+
+  test('both move left where the line of music ends', () => {
+    const music = part(...NOTES, ...NOTES, ...NOTES, mark, first, heading('Without hesitation'), ...others);
+    const at = places(music, 500);
+    expect(at('hesitation').y).toBeCloseTo(at('60').y, 1);
+    expect(at('hesitation').x).toBeGreaterThan(at('60').x + 100);
+    const { body, viewBox } = new ScoreRenderer({ lineBreaks: [0] }).setSong(music).layout(500);
+    expect(body).toContain('hesitation');
+    expect(end(at('hesitation'))).toBeLessThan(Number(viewBox.split(' ')[2]));
+  });
+});
+
+describe('texts that would stand nearly level do so', () => {
+  test('marks of the tempo in two bars that follow each other, up to 2 spaces', () => {
+    const y = baselines(song([`${metronome(60)}${note('C6')}${note('C6')}${note('A4')}${note('A4')}`, `${note('A4')}${tempo('accel.')}${note('A4')}${note('A4')}${note('A4')}`]), 1400);
+    expect(y('60')).toBeLessThan(-40);
+    expect(y('accel.')).toBeCloseTo(y('60'), 1);
+  });
+
+  test('two texts of a bar below the staff', () => {
+    const below = { place: 'below' };
+    const y = baselines(song([`${words('one way', below)}${note('C4')}${note('C4')}${words('other way', below)}${note('D4')}${note('D4')}`]), 1400);
+    expect(y('one')).toBeGreaterThan(100);
+    expect(y('other')).toBeCloseTo(y('one'), 1);
+  });
+});

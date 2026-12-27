@@ -159,6 +159,7 @@ const GIVE_WAY = 2 * SP; // how far a text moves to the right of its place in th
 const NEXT_TO = 2 * SP; // marks of the tempo in two bars, no farther apart, stand on one line
 const BARS_APART = 1.5 * SP; // but no nearer, or they read as one
 const LEVEL = SP; // other texts of a bar that would stand so nearly level do so too
+const LEVEL_TEMPO = 2 * SP; // and marks of the tempo in two bars that follow each other
 const ON_MARK = 0.05; // beats after a metronome mark: so near a text belongs to the same place
 const BESIDE_MARK = 1.5; // and before this it was moved to stand beside the mark
 const COPY_APART = 1.1; // between the copies of a mark on several staves, at most
@@ -4506,24 +4507,26 @@ export class SystemDrawer {
   }
 
   /**
-   * Texts above the staff that belong on one line: the marks of the tempo in one
-   * bar, or that follow each other closely, and those that would stand nearly
-   * level, as far as they are marks of the tempo or in one bar.
+   * Texts on one side of the staff that belong on one line: above it the marks of
+   * the tempo in one bar, or that follow each other closely, and those that would
+   * stand nearly level, as far as they are marks of the tempo or in one bar.
    */
   lineUp(s, rows) {
+    const above = rows.length > 0 && rows[0][0].above;
     const barsOf = (row) => row.flatMap((t) => (t.item ? [t.x] : [t.x, t.x1])).map((x) => this.bars.findIndex((b) => x < b.x1));
     const oneBar = (p, q) => barsOf(p).some((b) => barsOf(q).includes(b));
     // Dashes lead to the mark of the tempo on the beat where they end, wherever its bar begins.
     const leads = (p, q) => p.some(({ l }) => l && q.some((t) => t.item && t.layer === LAYER.tempo && t.m.at >= l.to - 0.5 && t.m.at <= l.to + 1));
+    const nextBars = (p, q) => Math.min(...barsOf(q)) - Math.max(...barsOf(p)) === 1;
     const near = (p, q) => oneBar(p, q) || leads(p, q) || Math.min(...q.map((t) => t.x)) - Math.max(...p.map((t) => t.x1)) < NEXT_TO;
     const named = (row) => row.some((t) => t.item && isTitle(t.m.el)); // the name of a movement has a line of its own
     const marked = (row) => row.some((t) => t.item && overTime(t.m.el));
     // "In time" is a word of the tempo beside a metronome mark, otherwise one of how to play.
     const returns = (row) => row.length === 1 && Boolean(row[0].item) && isReturn(row[0].m.el) && rows.some((q) => marked(q) && q.some((t) => t.item && Math.abs(t.m.at - row[0].m.at) < ON_MARK));
-    const ofTempo = (row) => ([LAYER.tempo, LAYER.heading].includes(this.layer(row)) || returns(row)) && !named(row);
+    const ofTempo = (row) => above && ([LAYER.tempo, LAYER.heading].includes(this.layer(row)) || returns(row)) && !named(row);
     const free = (row) => ![LAYER.sign, LAYER.boxed, LAYER.letter].includes(this.layer(row)) && !rows.some((q) => q !== row && this.layer(q) <= this.layer(row) && meet(q, row));
     const alone = new Map(rows.filter(free).map((row) => [row, this.placeRow(s, row)]));
-    const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= LEVEL;
+    const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= (ofTempo(p) && ofTempo(q) && nextBars(p, q) ? LEVEL_TEMPO : LEVEL);
     const lines = [];
     const start = (row) => Math.min(...row.map((t) => t.x));
     const late = (row) => Math.min(...row.map((t) => t.late || 0));
@@ -4537,25 +4540,42 @@ export class SystemDrawer {
     return lines;
   }
 
-  /** Whether a row can stand behind another one, on its line. Dashes before it, or else its first word, give way a little for that. */
+  /**
+   * Whether a row can stand behind another one, on its line. Dashes before it, or
+   * else its first word, give way a little for that. The words of a heading come
+   * close to their metronome mark, and at the end of the line both move left.
+   */
   follows(row, before, apart) {
     const [word, next] = [...row].sort((p, q) => p.x - q.x);
     const last = [...before].sort((p, q) => q.x1 - p.x1)[0];
+    const beside = this.besideMark(word, before);
     const stop = word.x - RULE_GAP;
     if (word.item && !last.item && !last.l.end && last.x1 > stop && last.x1 < stop + GIVE_WAY && stop - last.x >= SP) last.x1 = stop;
     const from = Math.max(...before.map((t) => t.x1 + (t.item ? t.item.side : 0)));
     // A text gives way as far again as the one before it had to.
-    const most = this.besideMark(word, before) ? Infinity : GIVE_WAY + Math.max(0, word.by || 0) + (last.moved || 0);
+    const most = beside ? Infinity : GIVE_WAY + Math.max(0, word.by || 0) + (last.moved || 0);
     // As far apart as marks of two bars if that is within reach, else as near as `apart`.
     const least = last.item ? apart : TEXT_APART;
+    const shift = (t, by) => Object.assign(t, { x: t.x + by, x1: t.x1 + by });
+    if (beside && !next && last.item) {
+      const by = from + BARS_APART - word.x;
+      const over = Math.max(0, word.x1 + by - this.wordEnd);
+      const pair = before.filter((t) => t.x >= beside.x - EPS);
+      const rest = before.filter((t) => !pair.includes(t));
+      const room = pair.every((t) => t.item) && beside.x - over >= Math.max(this.x0, ...rest.map((t) => t.x1 + BARS_APART));
+      if ((by < 0 && word.layer === LAYER.heading) || (over && room)) {
+        pair.forEach((t) => shift(t, -over));
+        shift(word, by - over);
+        return true;
+      }
+    }
     for (let gap = last.item ? BARS_APART : least; gap > least - EPS; gap -= 0.3 * SP) {
       if (!meet(before, row, gap)) return true;
       const by = from + gap - word.x;
       const x = word.x1 + by + (next && !next.item ? RULE_GAP : TEXT_APART);
       const fits = word.item && by <= most && word.x1 + by <= this.wordEnd + EPS && !(next && (next.item ? next.x : next.x1 - SP) < x);
       if (fits) {
-        word.x += by;
-        word.x1 += by;
+        shift(word, by);
         word.moved = by;
         if (next && !next.item) next.x = Math.max(next.x, x);
         return true;
@@ -4565,12 +4585,12 @@ export class SystemDrawer {
   }
 
   /**
-   * Whether a text belongs to the right of the metronome mark over the first note,
+   * The metronome mark over the first note that a text belongs to the right of,
    * however wide that is: the song has it a little later than the mark, or it says
    * that this is the tempo to go back to.
    */
   besideMark(word, before) {
-    return Boolean(word.item) && before.some((t) => t.item && overTime(t.m.el) && this.columnFor(t.m.at).col === 0
+    return word.item && before.find((t) => t.item && overTime(t.m.el) && this.columnFor(t.m.at).col === 0
       && word.late > t.m.at + (isReturn(word.m.el) ? -ON_MARK : ON_MARK) && word.late < t.m.at + BESIDE_MARK);
   }
 
@@ -4669,7 +4689,7 @@ export class SystemDrawer {
     };
     s.pedalWords = [];
     const rows = this.textRows(marks, rules);
-    for (const row of this.stacked(rows.filter((r) => !r[0].above))) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row);
+    for (const row of this.stacked(this.lineUp(s, rows.filter((r) => !r[0].above)))) if (row.some(pedalled)) s.pedalWords.push(row); else this.drawRow(s, row);
     const over = this.stacked(this.lineUp(s, rows.filter((r) => r[0].above)));
     const outer = over.findIndex((row) => this.layer(row) >= LAYER.tempo && !this.early(row, over));
     s.outerTexts = outer < 0 ? [] : over.splice(outer);
