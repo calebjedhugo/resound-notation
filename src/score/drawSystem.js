@@ -118,6 +118,7 @@ const [NEST_NEAR, NEST_FAR] = [0.25 * SP, 0.6 * SP]; // from a tie to a slur tha
 const OVER_MARK = 0.35 * SP; // from a dot or tenuto on a beam to the tip of a slur
 const ARC_THICK = 4; // between the control points of the two edges of a slur or tie; the middle has 3/4 of it and the outline
 const ARC_EDGE = 0.8; // weight of that outline, all that is left at the tips
+const PAST_FLAG = 23; // from the stem of a note with a flag to the start of its slur
 const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the stem of a grace with a flag: before it, past the flag, short of its tip
 const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
@@ -2419,18 +2420,18 @@ export class SystemDrawer {
     if (outside && !under) return outside;
     if (stemThere) {
       const beam = e.beam ? e.beam.entries.filter((o) => o.stemTip !== undefined && !o.hidden) : [];
-      const over = beam.length > 1 ? e !== beam[isStart ? beam.length - 1 : 0] : isStart && e.value.flags;
-      // Over a beam or a flag; else beside the stem, on the side the slur goes.
+      const over = beam.length > 1 && e !== beam[isStart ? beam.length - 1 : 0];
+      // Over a beam; else beside the stem and its flag, on the side the slur goes.
       if (over && outside) return outside;
       if (e.beam && e.beam.cross) return { x: e.stemX + (isStart ? 2 : -2), y: stemTip + d * 7 };
       const head = diamond ? d * Math.max(...e.heads.map((h) => d * h.y + h.r)) : e.split ? this.noteEdge(e, up) : up ? e.top : e.bottom;
-      if (over) {
-        const marked = d * head > d * stemTip;
-        return { x: marked ? e.x + e.axis : e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * stemTip + SLUR_GAP, d * head + OVER_MARK) };
-      }
+      const marked = d * head > d * stemTip;
+      const overTip = { x: marked ? e.x + e.axis : e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * stemTip + SLUR_GAP, d * head + OVER_MARK) };
       const y = d * Math.max(d * head + SLUR_GAP, d * stemTip - 18);
+      const flagged = isStart && !e.beam && e.value.flags;
+      if (over || (flagged && d * y > d * stemTip)) return overTip;
       const strokes = e.tremoloInk ? e.tremoloInk[1] - e.stemX + 4 : 0;
-      return { x: e.stemX + (isStart ? Math.max(12, strokes) : -Math.max(up ? 9 : 13, strokes)), y, beside: true, under: diamond };
+      return { x: e.stemX + (isStart ? Math.max(12, strokes, flagged ? PAST_FLAG * e.scale : 0) : -Math.max(up ? 9 : 13, strokes)), y, beside: true, under: diamond, ...(flagged && { overTip, tip: stemTip }) };
     }
     return { x: e.x + e.axis, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
   }
@@ -2950,7 +2951,16 @@ export class SystemDrawer {
         // Over the stem tip of a grace to its own note, and at a line break, a slur may be steep.
         // Between two staves an end at a head stays there: it would come among the notes of the other staff.
         const free = [q.from, q.to].map((end) => home(q.from) === home(q.to) || tip(end));
-        const ease = (one, other) => ((small && up && !Z.beside) || half ? [one, other] : this.ease(one, other, up, free, wait));
+        const ease = (one, other) => {
+          if ((small && up && !Z.beside) || half) return [one, other];
+          const eased = this.ease(one, other, up, free, wait);
+          // Beside a flag it starts only as long as it need not go beyond the stem's tip.
+          const { overTip, tip: end } = A || {};
+          const d = up ? -1 : 1;
+          const y0 = off(q.from);
+          if (!overTip || one[0] === overTip.x || d * eased[0][1] <= d * (end + y0)) return eased;
+          return this.ease([overTip.x, d * Math.max(d * one[1], d * (overTip.y + y0))], other, up, free, wait);
+        };
         let [from, to] = ease([xa, ya], [xz, yz]);
         // It starts or ends outside the diamond of another voice that is in its way, and goes round it.
         const round = A && Z && !cross && !small ? [this.diamondOver(q.from, s, up, from, to), this.diamondOver(q.to, s, up, to, from)] : [];

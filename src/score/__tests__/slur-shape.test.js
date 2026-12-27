@@ -71,6 +71,28 @@ describe('slur shape', () => {
     expect(slur.ya).toBeLessThan(stems[0].y1 - 20);
   });
 
+  describe('from a note with a flag on its side', () => {
+    const e8 = (pitch, extra = {}) => ({ pitch, length: '1/8', ...extra });
+    const tail = [q('B4'), q('B4'), q('B4')];
+
+    test.each([['up', 'above', 'A4', 'B4'], ['down', 'below', 'C5', 'B4']])('stem %s: it starts right of the flag, short of the tip, and is a small arc', (stem, side, from, to) => {
+      const { heads, stems, slurs: [slur] } = draw(one([e8(from, { stem, ...start(side) }), { ...q(to, stop), stem: stem === 'up' ? 'down' : 'up' }, { length: '1/8' }, q('B4'), q('B4')]));
+      const tip = side === 'above' ? slur.ya - stems[0].y0 : stems[0].y1 - slur.ya;
+      expect(slur.xa).toBeGreaterThan(stems[0].x + 20);
+      expect(slur.xa).toBeLessThan(stems[0].x + 28);
+      expect(tip).toBeGreaterThan(10);
+      expect(Math.abs(slur.xz - heads[1].x)).toBeLessThan(6);
+      expect(Math.abs(slur.y1 - slur.ya)).toBeLessThan(26);
+      expect(Math.abs(slur.y2 - slur.yz)).toBeLessThan(26);
+    });
+
+    test('it starts over the stem where a note close by and far beyond asks it to begin higher than the tip', () => {
+      const { stems, slurs: [slur] } = draw(one([e8('A4', { stem: 'up', ...start('above') }), e8('E6', { stem: 'down', ...stop }), ...tail]), 300);
+      expect(slur.ya).toBeLessThan(stems[0].y0);
+      expect(slur.xa).toBeLessThan(stems[0].x + 6);
+    });
+  });
+
   test('it passes over the beam of grace notes it starts from', () => {
     const grace = (pitch) => ({ pitch, length: '1/16' });
     const { beams: [beam], slurs: [slur] } = draw(one([q('G4', { grace: [{ ...grace('B4'), ...start('above') }, grace('C5')] }), q('D5', stop), q('B4'), q('B4')]));
