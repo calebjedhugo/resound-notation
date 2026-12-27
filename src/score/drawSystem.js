@@ -75,6 +75,7 @@ const HAIRPIN = 0.75 * SP; // half of a hairpin's full opening
 const HAIRPIN_WIDEST = 2.4 * SP; // and of one with a word or a dynamic in its opening
 const INSIDE = { clear: 0.5 * SP, least: 0.3 * SP, end: 0.1 * SP }; // from these to its lines at the open end, and anywhere; how far it runs past a dynamic
 const HAIRPIN_STEPS = 6; // the pieces in which the ink of such a one is counted
+const HAIRPIN_SOON = 0.1; // in beats: a dynamic so soon after the start is where a crescendo starts
 const HAIRPIN_CRUMB = 0.8 * SP; // what is drawn of one that has no room at all
 export { HAIRPIN_LEAST };
 const HARMONIC = 'noteheadDiamondWhite';
@@ -295,7 +296,7 @@ const signInk = (glyph, x, y, scale = 1) => {
 };
 
 /**
- * How far a hairpin is open (half) at its two ends. Broken over lines or by a dynamic, each
+ * How far a hairpin is open (half) at its two ends. Broken over lines, each
  * piece shows its direction, however little of the time it covers: the narrow
  * end at the break is a third open and the wide one full, but a diminuendo
  * goes on two thirds open, so that it does not read as a new one. `open` is
@@ -448,13 +449,14 @@ export class SystemDrawer {
     Object.assign(this, this.views.get(k));
   }
 
-  /** x of a beat in the piece, between columns when nothing sounds there. */
-  xAt(at, atEnd = false) {
+  /** x of a beat in the piece, between columns when nothing sounds there. The bar ends at its barline, or before the clef that stands there. */
+  xAt(at, atEnd = false, underClef = false) {
     let b = this.bars[this.bars.length - 1];
     for (const c of this.bars) if (at < c.bar.start + c.bar.beats - (atEnd ? -EPS : EPS)) { b = c; break; }
     const beat = at - b.bar.start;
     const { cols } = b.size;
-    if (cols[0].virtual) return b.colX[0] + (beat / b.bar.beats) * (b.contentEnd - b.colX[0]);
+    const end = underClef ? b.x1 - b.size.barlineW / this.k : b.contentEnd;
+    if (cols[0].virtual) return b.colX[0] + (beat / b.bar.beats) * (end - b.colX[0]);
     let px = b.colX[0];
     let pb = 0;
     for (let i = 0; i < cols.length; i += 1) {
@@ -463,7 +465,7 @@ export class SystemDrawer {
       px = b.colX[i];
       pb = cols[i].beat;
     }
-    return px + Math.min(1, (beat - pb) / (b.size.beats - pb || 1)) * (b.contentEnd - px);
+    return px + Math.min(1, (beat - pb) / (b.size.beats - pb || 1)) * (end - px);
   }
 
   entryX(e) { return this.xAt(e.at) + (e.dx || 0); }
@@ -3999,7 +4001,7 @@ export class SystemDrawer {
   hairpinSpan(h) {
     const opens = h.from >= this.start - EPS;
     const closes = h.underGraces ? h.to < this.end - EPS : h.to <= this.end + EPS;
-    return { x0: opens ? this.xAt(h.from) + 2 : this.x0 + this.preludeW - 10, x1: closes ? this.xAt(h.to, !h.underGraces) : this.x1 };
+    return { x0: opens ? this.xAt(h.from, false, true) + 2 : this.x0 + this.preludeW - 10, x1: closes ? this.xAt(h.to, !h.over, true) : this.x1 };
   }
 
   /** What the marks beside a hairpin leave of it: the one it starts from, and the one it leads to. */
@@ -4007,25 +4009,41 @@ export class SystemDrawer {
     const inkEnd = (p) => p.x1 + (p.size ? p.size.lean : 0);
     const span = { x0, x1 };
     const near = nearEnd(hairpin);
+    // A dynamic that comes only a moment after the start is where a crescendo starts, too.
+    const soon = hairpin.type === 'diminuendo' ? near : HAIRPIN_SOON;
     for (const p of marks) {
       const early = p.at <= hairpin.from + near;
       const late = !early && p.at > hairpin.to - near;
-      if (!late && inkEnd(p) > span.x0 - HAIRPIN_AFTER.gap && ((early && hairpin.type === 'diminuendo') || p.x0 < span.x0 + 14)) { span.x0 = Math.max(span.x0, inkEnd(p) + HAIRPIN_AFTER.gap); span.head = p; }
+      if (!late && inkEnd(p) > span.x0 - HAIRPIN_AFTER.gap && (p.at <= hairpin.from + soon || p.x0 < span.x0 + 14)) { span.x0 = Math.max(span.x0, inkEnd(p) + HAIRPIN_AFTER.gap); span.head = p; }
       if (!early && p.x0 < span.x1 + HAIRPIN_BEFORE.gap && (late || (p.word && p.x1 > span.x1 - 24 && p.x0 > span.x0 + 10))) { span.x1 = Math.min(span.x1, p.x0 - HAIRPIN_BEFORE.gap); span.tail = p; }
     }
     return span;
   }
 
-  /** How long the piece of a hairpin on this line would be beside the given dynamics. */
-  hairpinRoom(hairpin, marks) {
+  /**
+   * How long the piece of a hairpin on this line can be beside the given dynamics.
+   * One that starts here may do so early (see fitHairpins): from the hairpin
+   * `before`, the barline or the dynamic there, which may step aside.
+   */
+  hairpinRoom(hairpin, marks, before) {
     this.useStaff(this.staves[hairpin.staff.index]);
     const row = marks.filter((m) => m.at > this.start - EPS && m.at < this.end - EPS).sort((a, b) => a.at - b.at).map((m) => {
       const size = dynamicSize([].concat(m.el.dynamic ?? m.el.dynamics).join(''), m.el, m.scale);
       const cx = this.xAt(m.at) + (HEAD_W * (m.scale || 1)) / 2;
-      return { at: m.at, size, x0: cx - size.w / 2, x1: cx + size.w / 2 };
+      return { at: m.at, bar: this.barOf(m.at), size, home: cx + size.w / 2, x0: cx - size.w / 2, x1: cx + size.w / 2 };
     });
     const { x0, x1, head, tail } = this.betweenMarks({ hairpin, ...this.hairpinSpan(hairpin) }, row);
-    return this.offBarline(x1) - x0 + (head ? HAIRPIN_AFTER.gap - HAIRPIN_AFTER.least : 0) + (tail ? HAIRPIN_BEFORE.gap - HAIRPIN_BEFORE.least : 0);
+    const end = this.offBarline(x1) + (tail ? HAIRPIN_BEFORE.gap - HAIRPIN_BEFORE.least : 0);
+    if (hairpin.from < this.start - EPS) return end - x0;
+    const after = (p) => p.x1 + p.size.lean + HAIRPIN_AFTER.least;
+    const left = head || row.findLast((p) => p !== tail && after(p) <= x0);
+    const bi = this.barOf(hairpin.from);
+    const earliest = Math.max(
+      bi ? this.bars[bi].x0 + HAIRPIN_EDGE : this.x0 + this.preludeW - 10,
+      left ? after(left) - this.asideRoom(left, -1, row) : -Infinity,
+      before && before.to > this.start + EPS ? this.hairpinSpan(before).x1 + HAIRPIN_APART : -Infinity,
+    );
+    return end - Math.min(x0, earliest);
   }
 
   /** An end of a hairpin that would lie on a barline, or right beside it, moves off it. */
@@ -4115,28 +4133,27 @@ export class SystemDrawer {
   }
 
   /**
-   * A hairpin with a dynamic inside. In the last third towards the open end the
-   * dynamic stands in the opening. Farther in, or if that would open it too far, it
-   * interrupts the hairpin. Where that would leave crumbs, a diminuendo starts
-   * from the dynamic near its start, and any other dynamic stands between the
-   * notes and the hairpin (`inner`): a crescendo that went no farther than to a
-   * dynamic would say something else.
+   * A hairpin with dynamics inside, which never cut it in two. One in the last third
+   * towards the open end stands in the opening. A diminuendo starts from one near its
+   * start. Any other, or one that would open it too far, stands between the notes and
+   * the hairpin (`inner`): a crescendo that went no farther than to a dynamic would
+   * say something else.
    */
-  aroundDynamic(it, items) {
+  aroundDynamics(hairpin, items) {
     const inkEnd = (p) => p.x1 + p.size.lean;
-    const p = it.held ? null : items.find((o) => o.size && !o.held && o.above === it.above && o.x0 < it.x1 && inkEnd(o) > it.x0);
-    if (!p) return [it];
-    const past = { ...it, x0: Math.max(it.low, Math.min(it.x0, p.x0 - INSIDE.end)), x1: Math.min(it.high, Math.max(it.x1, inkEnd(p) + INSIDE.end)) };
-    const roomy = [past, it].find((q) => this.mouthFor(q, p) <= HAIRPIN_WIDEST);
-    if (roomy) { p.within = true; return [{ ...roomy, open: this.mouthFor(roomy, p) }]; }
-    const [end, start] = [p.x0 - HAIRPIN_BEFORE.gap, inkEnd(p) + HAIRPIN_AFTER.gap];
-    const fits = (q) => q.x1 - q.x0 >= HAIRPIN_LEAST;
-    const pieces = [{ ...it, x1: end, closes: false }, { ...it, x0: start, opens: false }];
-    if (pieces.every(fits)) return [pieces[0], ...this.aroundDynamic(pieces[1], items)];
-    const later = { ...pieces[1], opens: it.opens };
-    if (it.hairpin.type === 'diminuendo' && this.mouthFor(it, p) && fits(later)) return this.aroundDynamic(later, items);
-    p.inner = true;
-    return [it];
+    const inside = (o) => o.size && !o.held && o.above === hairpin.above && o.x0 < hairpin.x1 && inkEnd(o) > hairpin.x0;
+    let it = hairpin;
+    for (const p of hairpin.held ? [] : items.filter(inside)) {
+      const past = { ...it, x0: Math.max(it.low, Math.min(it.x0, p.x0 - INSIDE.end)), x1: Math.min(it.high, Math.max(it.x1, inkEnd(p) + INSIDE.end)) };
+      const roomy = [past, it].find((q) => this.mouthFor(q, p) <= HAIRPIN_WIDEST);
+      const later = { ...it, x0: inkEnd(p) + HAIRPIN_AFTER.gap };
+      if (roomy) {
+        p.within = true;
+        it = { ...roomy, open: Math.max(it.open || 0, this.mouthFor(roomy, p)) };
+      } else if (it.hairpin.type === 'diminuendo' && this.mouthFor(it, p) && later.x1 - later.x0 >= HAIRPIN_LEAST) it = later;
+      else p.inner = true;
+    }
+    return it;
   }
 
   /** Whether this piece of a hairpin is the one with its word, and shows its open end. */
@@ -4219,9 +4236,9 @@ export class SystemDrawer {
       const room = it.above ? it : this.roomBetween(s, it, []);
       if (!room) { lower().hairpins.push({ ...it, ...this.hairpinSpan(it.hairpin) }); continue; } // eslint-disable-line no-continue
       this.takeRoom(it, room);
-      const pieces = this.aroundDynamic(it, items);
-      if (pieces.length === 1) this.holdWord(s, pieces[0]);
-      items.push(...pieces);
+      const whole = this.aroundDynamics(it, items);
+      this.holdWord(s, whole);
+      items.push(whole);
     }
     // A word inside a hairpin goes outside it, and its dashes with it.
     for (const it of items) if (it.word) it.apart = it.apart || items.some((h) => h.hairpin && h.above === it.above && h.x0 < it.x0 && h.x1 - 14 >= it.x0);

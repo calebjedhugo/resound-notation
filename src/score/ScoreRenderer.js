@@ -425,7 +425,8 @@ export class ScoreRenderer {
 
   /**
    * The hairpins, one at a time on each side of a staff. Runs before the bars are
-   * measured, because they need room.
+   * measured, because they need room. One whose stop stands at the first note of a
+   * bar, not at the end of the bar before, runs on to that note, `over` the barline.
    */
   pairHairpins() {
     const { model } = this;
@@ -447,7 +448,7 @@ export class ScoreRenderer {
         const key = `${m.voice.id}|${el.id || ''}`;
         if (el.hairpin) {
           const last = open.get(key);
-          if ((el.stop || el.start) && last) { found.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at }); open.delete(key); }
+          if ((el.stop || el.start) && last) { found.push(el.start ? unstopped(last, m.at) : { ...last, to: m.at, over: !el.atEnd }); open.delete(key); }
           if (el.stop && !last) strayStops.set(key, m.at);
           if (el.start) { open.set(key, { staff, type: el.hairpin, from: m.at, above: el.placement === 'above', loose: !el.placement, stray: strayStops.get(key) }); strayStops.delete(key); }
         }
@@ -458,11 +459,13 @@ export class ScoreRenderer {
     this.hairpins = withoutOverlaps(found);
     for (const h of this.hairpins) reachNiente(h, this.hairpins);
     for (const h of this.hairpins) h.staff.bars.find(({ bar }) => h.from < bar.start + bar.beats - EPS).hairpins.push(h);
-    // One that leads to a dynamic behind grace notes runs on under these.
+    // One that leads to a dynamic behind grace notes runs on under these, but not over a barline after its stop.
+    const together = (a, b) => Math.abs(a - b) < EPS;
     for (const h of this.hairpins) {
       const at = nextDynamic(h, h.to - EPS);
-      h.underGraces = at < h.to + 0.25 && h.staff.bars.some((b) => b.entries.some((e) => Math.abs(e.at - at) < EPS && e.graces.some((g) => !g.after && !g.hidden)));
-      if (h.underGraces) h.to = at;
+      const inBar = (h.over && together(at, h.to)) || !model.bars.some((b) => together(b.start, at));
+      h.underGraces = inBar && at < h.to + 0.25 && h.staff.bars.some((b) => b.entries.some((e) => together(e.at, at) && e.graces.some((g) => !g.after && !g.hidden)));
+      if (h.underGraces) Object.assign(h, { to: at, over: true });
     }
   }
 
@@ -558,7 +561,8 @@ export class ScoreRenderer {
       const crossing = this.hairpins.filter((h) => h.from < at - EPS && (h.to > at + EPS || (h.underGraces && h.to > at - EPS)));
       for (const h of crossing) {
         const marks = dynamicsBeside(h);
-        const [head, tail] = [lines[i].hairpinRoom(h, marks), line.hairpinRoom(h, marks)];
+        const before = this.hairpins.findLast((o) => o.staff === h.staff && o.above === h.above && o.from < h.from - EPS);
+        const [head, tail] = [lines[i].hairpinRoom(h, marks, before), line.hairpinRoom(h, marks)];
         if (tail < HAIRPIN_LEAST && tail <= head) h.shownTo = at;
         else if (head < HAIRPIN_LEAST) h.shownFrom = at;
       }

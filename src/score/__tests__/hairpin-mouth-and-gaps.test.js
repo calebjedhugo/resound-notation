@@ -45,12 +45,43 @@ test('two dynamics side by side read as two, and the first one makes way', () =>
 
 test('a hairpin that ends with its bar stops short of the barline', () => {
   for (const width of widths) {
-    const svg = draw([n(), n(), start('crescendo'), n(), n(), stop, ...Array.from({ length: 4 }, () => n())], width, { lineBreaks: [0] });
+    const svg = draw([n(), n(), start('crescendo'), n(), n(), { ...stop, atEnd: true }, ...Array.from({ length: 4 }, () => n())], width, { lineBreaks: [0] });
     const [pin] = pins(svg);
     const line = barlines(svg).find((x) => x > pin.x0);
     expect(line - pin.x1).toBeGreaterThan(0.45 * SP);
     expect(line - pin.x1).toBeLessThan(0.8 * SP);
   }
+});
+
+test('one that stops at the first note of the next bar runs on to it, or to the dynamic there', () => {
+  const pin = (mark, change = []) => {
+    const svg = draw([n(), n(), start('crescendo'), n(), n(), ...change, stop, ...mark, n('1/1')], 600);
+    const [{ x0, x1 }] = pins(svg);
+    return { end: x1, past: x1 - barlines(svg).find((x) => x > x0), dynamic: (letters(svg)[0] || {}).x0 };
+  };
+  expect(pin([]).past).toBeGreaterThan(0.45 * SP);
+  const meter = pin([{ dynamic: 'f' }], [{ timeSignature: [6, 4] }]);
+  expect(meter.past).toBeGreaterThan(0.45 * SP);
+  expect(meter.dynamic - meter.end).toBeGreaterThan(0.99 * SP);
+  // At a line break it ends with its line.
+  const broken = draw([n(), n(), start('crescendo'), n(), n(), stop, { dynamic: 'f' }, n('1/1')], 600, { lineBreaks: [1] });
+  expect(pins(broken)).toHaveLength(1);
+});
+
+test('a clef before the barline does not shorten the hairpin of another staff', () => {
+  const song = (clef) => ({
+    timeSignature: [4, 4],
+    voices: [
+      { id: 'a', clef: 'treble', keySignature: 'C', notes: [start('crescendo'), n('1/1'), { ...stop, atEnd: true }, n('1/1')] },
+      { id: 'b', clef: 'bass', keySignature: 'C', notes: [n('1/1'), ...clef, n('1/1')] },
+    ],
+  });
+  const short = (clef) => {
+    const svg = new ScoreRenderer({ measureNumbers: false }).toSvg(song(clef), 600);
+    const [pin] = pins(svg);
+    return barlines(svg).find((x) => x > pin.x0 + SP) - pin.x1;
+  };
+  expect(short([{ clef: 'treble' }])).toBeCloseTo(short([]), 0);
 });
 
 describe('a hairpin to a dynamic behind grace notes', () => {
@@ -62,6 +93,17 @@ describe('a hairpin to a dynamic behind grace notes', () => {
     const gap = letters(svg)[1].x0 - pins(svg)[0].x1;
     expect(gap).toBeGreaterThan(0.99 * SP);
     expect(gap).toBeLessThan(1.1 * SP);
+  });
+
+  test('ends before the barline if its stop is there, and leaves no tail on a new line', () => {
+    for (const early of [{ atEnd: true }, { offset: -0.1 }]) {
+      const bar = [{ dynamic: 'p' }, n('1/2'), start('crescendo'), n('1/2')];
+      const before = early.atEnd ? [...bar, { ...stop, ...early }] : [...bar.slice(0, 3), { ...stop, offset: 1.9 }, bar[3]];
+      const svg = draw([...before, { dynamic: 'f' }, graced]);
+      const [pin] = pins(svg);
+      expect(barlines(svg).find((x) => x > pin.x0) - pin.x1).toBeGreaterThan(0.45 * SP);
+      expect(pins(draw([...before, { dynamic: 'f' }, graced], 900, { lineBreaks: [1] }))).toHaveLength(1);
+    }
   });
 
   test('also on a new line', () => {

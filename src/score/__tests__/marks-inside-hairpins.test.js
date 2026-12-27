@@ -104,21 +104,27 @@ describe('a dynamic inside a hairpin', () => {
     }
   });
 
-  test('nearer the middle it interrupts the hairpin, and all of it is on one line', () => {
+  test.each(WIDTHS)('that comes a moment after the start of a crescendo is where that starts too, at %i px', (width) => {
+    const [{ pins, dynamics: [f] }] = draw([start('crescendo', { offset: 0.92 }), n('1/4', { rest: true }), { dynamic: 'f' }, n('1/2'), stop(), n(), n('1/1')], width, { lineBreaks: [1] });
+    expect(pins).toHaveLength(1);
+    expect(pins[0].x0 - f.x1).toBeGreaterThan(0.45 * SP);
+    expect(pins[0].mid).toBeLessThan(f.y1);
+  });
+
+  test('nearer the middle they stand next to their notes, and the hairpin outside them is whole', () => {
     for (const type of ['crescendo', 'diminuendo']) {
-      const [{ pins, dynamics: [p] }] = draw([start(type), n('1/2'), { dynamic: 'p' }, n('1/2'), stop(), n('1/1')]);
-      expect(pins).toHaveLength(2);
-      expect(pins[1].mid).toBeCloseTo(pins[0].mid, 1);
-      expect(p.x0 - pins[0].x1).toBeGreaterThan(0.9 * SP);
-      expect(pins[1].x0 - p.x1).toBeGreaterThan(0.7 * SP);
-      for (const pin of pins) {
-        expect(pin.x1 - pin.x0).toBeGreaterThan(2.4 * SP);
-        expect(Math.sign(pin.right - pin.left)).toBe(type === 'crescendo' ? 1 : -1);
+      const [{ pins, dynamics }] = draw([start(type), n(), n('1/8'), { dynamic: 'p' }, n('1/8'), { dynamic: 'mp' }, n(), n(), stop(), n('1/1')]);
+      expect(pins).toHaveLength(1);
+      for (const p of dynamics) {
+        expect(p.x0).toBeGreaterThan(pins[0].x0);
+        expect(p.x1).toBeLessThan(pins[0].x1);
+        expect(p.y0).toBeGreaterThan(80);
+        expect(p.y1).toBeLessThan(pins[0].mid - 0.75 * SP);
       }
     }
   });
 
-  test.each(WIDTHS)('without room for two pieces it stands between the notes and the hairpin, at %i px', (width) => {
+  test.each(WIDTHS)('near the narrow end it stands between the notes and the hairpin, at %i px', (width) => {
     const [{ pins, dynamics: [sfz] }] = draw([start('crescendo'), n('1/16'), { dynamic: 'sfz' }, n('1/16'), n('1/8'), n(), n('1/2'), stop(), n('1/1')], width);
     expect(pins).toHaveLength(1);
     expect(pins[0].x0).toBeLessThan(sfz.x1);

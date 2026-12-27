@@ -51,7 +51,7 @@ Tuplets nest: `{ tuplet: [3, 2], notes, bracket?, number?, show?, side? }`. `sid
 
 ## Markers
 
-Take no time; sit in `notes[]` before the note they belong to. `offset` moves one by quarter notes.
+Take no time; sit in `notes[]` before the note they belong to. `offset` moves one by quarter notes. `atEnd: true` puts one after the last note of its bar at the barline, not at the first note of the next bar: a hairpin whose stop has it ends before the barline, one whose stop has not runs on to that note.
 
 `{ clef }`, `{ keySignature, keyMode? }`, `{ staffLines }`, `{ dynamic, parens? }`, `{ hairpin, start | stop, id }`, `{ text: [{ text, italic?, bold?, size? }] }` (size in staff spaces), `{ tempo: { beat, dotted?, bpm, size?, noteSize? } | { beat, equals, size?, noteSize? } }` (`size` of the number, 2 without it; `noteSize` where the note is a sign of the music font in its own type), `{ rehearsal, size?, bold? }`, `{ ottava: '8va' | '8vb' | 'stop', id }`, `{ line: 'start' | 'stop', id, dash }`, `{ pedal: 'start' | 'stop' }`, `{ navigation }`.
 

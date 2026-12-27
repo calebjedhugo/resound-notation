@@ -50,6 +50,19 @@ test('one that would begin with a crumb begins on the next line, with its point'
   expect(second[0].z).toBeCloseTo(15, 1);
 });
 
+test('one that could begin here if it or its dynamic made way shows its start', () => {
+  for (const offset of [0, 0.6]) {
+    const notes = [...quarters(3), { dynamic: 'mp' }, { ...start('crescendo'), offset }, n(), ...quarters(3), stop(), n()];
+    for (const width of [205, 230, 260]) {
+      const [first, second] = lines(layout(notes, width, { lineBreaks: [1] }));
+      expect(first).toHaveLength(1);
+      expect(first[0].a).toBeCloseTo(0, 1);
+      expect(first[0].length).toBeGreaterThan(LEAST - 0.1);
+      expect(second).toHaveLength(1);
+    }
+  }
+});
+
 test('no piece is shorter wherever the lines break, and none passes the end of its line', () => {
   const bar = (k) => [n('1/8'), start('crescendo', `c${k}`), n('1/8'), n(), stop(`c${k}`), { dynamic: 'f' }, n(), n('1/8'), n('1/16'), start('diminuendo', `d${k}`), n('1/16')];
   const notes = Array.from({ length: 10 }, (_, k) => [...bar(k), stop(`d${k}`, { offset: 0.3 })]).flat();
