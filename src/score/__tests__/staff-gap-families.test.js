@@ -63,19 +63,22 @@ describe('the space beside a family of players', () => {
 });
 
 describe('the spaces inside a family', () => {
-  // The f under low notes opens the first gap by less than 1.5 spaces, the third by far more.
-  const music = (groups) => song([marked('D4'), plain, marked('C3'), plain], groups);
+  // The dynamic under low notes opens the first gap a little, the third by far more.
+  const opened = {
+    'a little': [marked('D4'), plain, marked('C3'), plain],
+    'by more than 1.5 spaces': [[q('C4', { dynamic: 'p' }), ...low('C4').slice(1)], low('B5'), marked('C3'), plain],
+  };
 
-  test.each(WIDTHS)('that are nearly equal become equal, at %i px', (width) => {
-    const loose = gaps(music([]), width);
-    const even = gaps(music([['bracket', 0, 3]]), width);
+  test.each(Object.keys(opened).flatMap((name) => WIDTHS.map((width) => [name, width])))('that are nearly equal become equal, one opened %s, at %i px', (name, width) => {
+    const loose = gaps(song(opened[name], []), width);
+    const even = gaps(song(opened[name], [['bracket', 0, 3]]), width);
     expect(even.length).toBe(loose.length);
     even.forEach(([a, b, c], i) => {
       const [wide, least, far] = loose[i];
       expect(least).toBeCloseTo(6);
-      expect(wide - least).toBeGreaterThan(0.2);
-      expect(wide - least).toBeLessThan(1.5);
-      expect(far - wide).toBeGreaterThan(1.5);
+      expect(wide - least).toBeGreaterThan(name === 'a little' ? 0.2 : 1.5);
+      expect(wide - least).toBeLessThan(1.9);
+      expect(far - wide).toBeGreaterThan(1.9);
       expect([a, b, c]).toEqual([wide, wide, far].map((v) => expect.closeTo(v)));
     });
   });
