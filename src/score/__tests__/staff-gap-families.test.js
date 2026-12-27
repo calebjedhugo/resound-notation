@@ -64,7 +64,7 @@ describe('the space beside a family of players', () => {
 
 describe('the spaces inside a family', () => {
   // The f under low notes opens the first gap by less than 1.5 spaces, the third by far more.
-  const music = (groups) => song([marked('A3'), plain, marked('C3'), plain], groups);
+  const music = (groups) => song([marked('D4'), plain, marked('C3'), plain], groups);
 
   test.each(WIDTHS)('that are nearly equal become equal, at %i px', (width) => {
     const loose = gaps(music([]), width);
@@ -95,12 +95,67 @@ describe('marks of neighbouring staves', () => {
     for (const white of between(music, width)) expect(white).toBeGreaterThanOrEqual(2.4);
   });
 
-  test('notes still come within one space', () => {
-    // The same dynamic over a high note without words: only the settled space is kept.
-    const [[up, down]] = systems(song([[q('E3', { dynamic: 'p' }), ...low('E3').slice(1)], low('E6')], []));
+  /** The foot of the p under the first staff, and what lies next under it: the top line and the highest head of the second, all from the last line of the first. */
+  const under = (music, width) => systems(music, width).map(([up, down]) => {
     const p = Number(/class="dynamic"[^>]*><use href="#rs-dyn-p"[^>]* y="(-?[\d.]+)"/.exec(up.svg)[1]);
-    const head = Math.min(...[...down.svg.matchAll(/class="note-head"[^>]*/g), ...down.svg.matchAll(/<use[^>]*class="note-head"[^>]*/g)].map((m) => Number(/ y="(-?[\d.]+)"/.exec(m[0])?.[1] ?? Infinity)));
-    expect((down.y + head - 10 - up.y - p) / SP).toBeLessThan(1.9);
+    const head = Math.min(...[...down.svg.matchAll(/<use[^>]*class="note-head"[^>]*/g)].map((m) => Number(/ y="(-?[\d.]+)"/.exec(m[0])[1])));
+    const top = down.y - up.y - 4 * SP;
+    return { own: (p - 4 * SP) / SP - 1, foot: (p - 4 * SP) / SP + 0.45, lines: top / SP, head: (top + head) / SP - 0.5 };
+  });
+  const p = (pitch) => [q(pitch, { dynamic: 'p' }), ...low(pitch).slice(1)];
+
+  test.each(WIDTHS)('a dynamic under low notes is no nearer to the lines of the next player than to its own, up to four spaces, at %i px', (width) => {
+    for (const pitch of ['C4', 'A3', 'F3', 'D3', 'B2']) {
+      for (const { own, foot, lines } of under(song([p(pitch), low('A4')], []), width)) {
+        expect(lines - foot).toBeGreaterThan(Math.min(own, 4) - 0.2);
+        expect(lines - foot).toBeLessThan(5);
+      }
+    }
+  });
+
+  test.each(WIDTHS)('and keeps one and a half to the notes there, at %i px', (width) => {
+    for (const { foot, head } of under(song([p('E3'), low('E6')], []), width)) {
+      expect(head - foot).toBeGreaterThan(1.4);
+      expect(head - foot).toBeLessThan(2.3);
+    }
+  });
+
+  test('but between two hands it takes no more than one, for it may be for both', () => {
+    const hands = under(song([p('D3'), plain], [['brace', 0, 1]], false));
+    for (const { foot, lines } of hands) expect(lines - foot).toBeLessThan(1.5);
+  });
+
+  /** The white around the dashes of an octave line, up to the first staff and down to the second. */
+  const dashed = (music, width, i) => systems(music, width).flatMap((staves) => {
+    const y = Number(/class="ottava".*?<path d="M-?[\d.]+ (-?[\d.]+)H/.exec(staves[i].svg)[1]) + staves[i].y;
+    return [{ up: (y - staves[0].y) / SP - 4, down: (staves[1].y - y) / SP }];
+  });
+  const lined = (parts, i, type) => {
+    const music = song(parts, []);
+    music.voices[i].notes = [{ ottava: type }, ...music.voices[i].notes, { ottava: 'stop' }];
+    return music;
+  };
+
+  test.each(WIDTHS)('an octave line keeps as far from the next player, below and above, at %i px', (width) => {
+    for (const { up, down } of dashed(lined([low('F3'), plain], 0, '8vb'), width, 0)) expect(down).toBeGreaterThan(Math.min(up, 4) - 0.2);
+    for (const { up, down } of dashed(lined([plain, low('D6')], 1, '8va'), width, 1)) expect(up).toBeGreaterThan(Math.min(down - 1, 4) - 0.2);
+  });
+
+  test.each(WIDTHS)('the articulations of two hands stay two spaces apart, at %i px', (width) => {
+    const held = (pitch, stem) => [1, 2, 3, 4].map(() => q(pitch, { stem, articulation: 'tenuto' }));
+    const music = song([held('B3', 'up'), held('G5', 'down')], [['brace', 0, 1]], false);
+    for (const [up, down] of systems(music, width)) {
+      const ys = (svg) => [...svg.matchAll(/href="#rs-tenuto\w*"[^>]*? y="(-?[\d.]+)"/g)].map((m) => Number(m[1]));
+      const white = (down.y + Math.min(...ys(down.svg)) - up.y - Math.max(...ys(up.svg))) / SP;
+      expect(white).toBeGreaterThan(1.9);
+      expect(white).toBeLessThan(2.6);
+    }
+  });
+
+  test('notes still come within one space', () => {
+    const [[up, down]] = systems(song([low('E3'), low('E6')], []));
+    const heads = (svg) => [...svg.matchAll(/<use[^>]*class="note-head"[^>]*/g)].map((m) => Number(/ y="(-?[\d.]+)"/.exec(m[0])[1]));
+    expect((down.y + Math.min(...heads(down.svg)) - up.y - Math.max(...heads(up.svg))) / SP - 1).toBeLessThan(1.4);
   });
 });
 

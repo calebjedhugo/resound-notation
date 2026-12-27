@@ -52,12 +52,14 @@ const GRACE_BEAM = 0.6; // size of the beams of grace notes
 const SLASH = { left: 0.26 * SP, right: 0.9 * SP, rise: 0.75 * SP, flag: 0.45 * SP, past: 0.15 * SP, thick: 1.4 };
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
-const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two staves (LABEL), so that each is nearer to its own
-const HEAD_CLEAR = 4 * SP; // from the lines of a staff to the marks of the tempo over the next player's, and MARK_CLEAR from its ink
+const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two staves (LABEL, OCTAVE), or between their slurs, ties, articulations and numbers, so that each is nearer to its own
+const NEXT_LINES = 4 * SP; // from the marks of a player to the lines of the next one's staff, or as far as from their own if that is less; from marks of the tempo always
+const NEXT_INK = 1.5 * SP; // and to its ink, from marks of the tempo MARK_CLEAR
 const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
 const GAP_ALIKE = 1.5 * SP; // gaps in one family that differ by less become equal
 const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
 const ROW = { label: true, row: true }; // and that of the rows of texts
+const OCTAVE = { octave: true }; // that of octave lines, which stand between notes and marks
 const HEADING = { ...ROW, heading: true }; // among them the marks of the tempo and what heads the music
 // Dynamics and hairpins of one staff.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
@@ -3288,16 +3290,16 @@ export class SystemDrawer {
       }
     }
     const number = { x0: g.x - g.w / 2, x1: g.x + g.w / 2, y0: mid - g.tall / 2, y1: mid + g.tall / 2 };
-    s.sky.add(number.x0, number.x1, number.y0, number.y1, { voice: g.voice, at: g.from });
+    s.sky.add(number.x0, number.x1, number.y0, number.y1, { voice: g.voice, at: g.from, number: true });
     s.numbers.push(number);
   }
 
   /** Put a mark just outside everything drawn so far, or with `air` only what is nearer than that to it sideways. */
-  outside(s, x0, x1, above, h, pad = 7, floor = 6, air = null) {
+  outside(s, x0, x1, above, h, pad = 7, floor = 6, air = null, tag = undefined) {
     const ink = air !== null ? (above ? Math.min : Math.max)(above ? 0 : 80, s.sky.edge(x0 - air, x1 + air, above)) : above ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1);
     const y = above ? Math.min(-floor, ink - pad) : Math.max(80 + floor, ink + pad);
     const box_ = above ? [y - h, y] : [y, y + h];
-    s.sky.add(x0, x1, box_[0], box_[1]);
+    s.sky.add(x0, x1, box_[0], box_[1], tag);
     return box_;
   }
 
@@ -3577,8 +3579,8 @@ export class SystemDrawer {
     const over = ({ x1, next }) => (next - x1 < 2 * SP ? 0.5 * SP - s.sky.topIn(next, next + 1.5 * HEAD_W) - 24 : 0);
     for (const item of items) {
       const { label, x0, from, x1, closes } = item;
-      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, Math.max(14, over(item))) : [foot - 28, foot];
-      if (!above) { s.sky.add(x0, from, y0, y1); s.sky.add(x0, x1, y1 - 7, y1 - 1); if (closes) s.sky.add(x1 - 2, x1 + 2, y1 - 4 - HOOK, y1); }
+      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, Math.max(14, over(item)), null, OCTAVE) : [foot - 28, foot];
+      if (!above) { s.sky.add(x0, from, y0, y1, OCTAVE); s.sky.add(x0, x1, y1 - 7, y1 - 1, OCTAVE); if (closes) s.sky.add(x1 - 2, x1 + 2, y1 - 4 - HOOK, y1, OCTAVE); }
       const ly = above ? y0 + 6 : y1 - 4;
       // Whole dashes: one at the start, and one at a line break; before the hook a gap.
       const parts = closes ? 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP)) : 2 * Math.max(1, Math.round((x1 - from) / OTTAVA_STEP + 0.5)) - 1;
@@ -5031,9 +5033,9 @@ export class SystemDrawer {
     return 80 * up.k + (this.instrument(up).includes(s) ? this.options.braceGap : this.options.staffGap);
   }
 
-  /** The distance that the ink of two neighbours asks for. */
+  /** The distance that two neighbours and their ink ask for. */
   inkBetween(up, s) {
-    let need = 0;
+    let need = this.floorBetween(up, s);
     const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
     const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
     const n = Math.max(up.sky.bottom.length, s.sky.top.length);
@@ -5046,15 +5048,25 @@ export class SystemDrawer {
     }
     for (const c of crossed) need = Math.max(need, c.apart);
     if (crossed.length) return need;
-    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k, heading: b.heading }));
-    const over = labels(up).filter((b) => b.y1 > 80 * up.k);
-    const under = labels(s).filter((b) => b.y0 < 0);
+    const facing = (pick) => {
+      const ink = (t, faces) => t.sky.boxes.filter((b) => faces(b) && pick(b)).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k, heading: b.heading }));
+      return [ink(up, (b) => b.y1 > 80), ink(s, (b) => b.y0 < 0)];
+    };
+    const keepApart = (over, under, aside) => {
+      for (const a of over) for (const b of under) if (a.y1 - b.y0 + MARK_CLEAR > need && a.x0 - b.x1 < aside && b.x0 - a.x1 < aside) need = a.y1 - b.y0 + MARK_CLEAR;
+    };
+    keepApart(...facing((b) => b.markOf || b.slur || b.tie || b.number), STAFF_CLEAR);
+    const [over, under] = facing((b) => b.label || b.octave);
+    keepApart(over, under, MARK_CLEAR);
     // A mark that stands far from its own ink must not come nearer to that of the next staff.
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
-    for (const a of over) for (const b of under) if (a.x0 - b.x1 < MARK_CLEAR && b.x0 - a.x1 < MARK_CLEAR) need = Math.max(need, a.y1 - b.y0 + MARK_CLEAR);
-    // What heads the music of a player must not seem to belong to the one above. Between two hands it is for both.
-    const headings = this.instrument(up).includes(s) ? [] : under.filter((b) => b.heading);
-    for (const b of headings) need = Math.max(need, Math.max(up.sky.bottomIn(b.x0 / up.k, b.x1 / up.k) * up.k + MARK_CLEAR, 80 * up.k + HEAD_CLEAR) - b.y0);
+    // Between two hands a mark may be for both, but it must not seem to belong to another player.
+    if (this.instrument(up).includes(s)) return need;
+    for (const a of over) need = Math.max(need, a.y1 + Math.min(a.y0 - 80 * up.k, NEXT_LINES), a.y1 + NEXT_INK - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
+    for (const b of under) {
+      const [lines, ink] = b.heading ? [NEXT_LINES, MARK_CLEAR] : [Math.min(-b.y1, NEXT_LINES), NEXT_INK];
+      need = Math.max(need, 80 * up.k + lines - b.y0, up.sky.bottomIn(b.x0 / up.k, b.x1 / up.k) * up.k + ink - b.y0);
+    }
     return need;
   }
 
@@ -5086,7 +5098,7 @@ export class SystemDrawer {
     const shown = this.shown();
     const gaps = shown.slice(1).map((s, i) => {
       const up = shown[i];
-      return { kin: this.kinship(up, s), white: Math.max(this.floorBetween(up, s), this.inkBetween(up, s)) - 80 * up.k };
+      return { kin: this.kinship(up, s), white: this.inkBetween(up, s) - 80 * up.k };
     });
     this.evenGaps(gaps);
     shown.forEach((s, i) => { s.y = i ? shown[i - 1].y + 80 * shown[i - 1].k + gaps[i - 1].white : 0; });
