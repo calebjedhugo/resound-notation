@@ -88,3 +88,14 @@ describe('where an accidental stands', () => {
     expect(pick(HEAD)[0].x0 - sharp.x1).toBeGreaterThan(0.25 * SP);
   });
 });
+
+test('a double flat is two whole flats side by side, 0.3 off its head', () => {
+  const music = song([n('Bbb4', '1/2'), n('Ab4', '1/2')]);
+  const svg = new ScoreRenderer().toSvg(music, 700);
+  const curves = (name) => new RegExp(`id="rs-${name}"[^>]* d="([^"]*)"`).exec(svg)[1].split('C').length - 1;
+  expect(curves('doubleFlat')).toBe(2 * curves('flat'));
+  const pick = draw(music);
+  const [[double], [flat], [head]] = [/^doubleFlat$/, /^flat$/, HEAD].map(pick);
+  expect((double.x1 - double.x0) / (flat.x1 - flat.x0)).toBeCloseTo(2, 1);
+  expect((head.x0 - double.x1) / SP).toBeCloseTo(0.3, 1);
+});

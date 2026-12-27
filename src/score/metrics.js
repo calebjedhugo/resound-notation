@@ -19,18 +19,23 @@ const SHAPES = {
   arrowheadBlackDown: { d: 'M0 242H312L156 86Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
 };
 const tenth = (v) => Math.round(v * 10) / 10;
-/** A glyph in another width and height: its outline is made of pairs, an x and a y, but for an x after H. */
-const resized = ({ d, bbox }, kx, ky) => ({
-  d: d.replace(/H(-?[\d.]+)|(-?[\d.]+) (-?[\d.]+)/g, (_, h, x, y) => (h ? `H${tenth(h * kx)}` : `${tenth(x * kx)} ${tenth(y * ky)}`)),
+/** A glyph in another width and height, or farther right: its outline is made of pairs, an x and a y, but for an x after H. */
+const resized = ({ d, bbox }, kx, ky, dx = 0) => ({
+  d: d.replace(/H(-?[\d.]+)|(-?[\d.]+) (-?[\d.]+)/g, (_, h, x, y) => (h ? `H${tenth(h * kx + dx)}` : `${tenth(x * kx + dx)} ${tenth(y * ky)}`)),
   bbox: {
-    xMin: bbox.xMin * kx, yMin: bbox.yMin * ky, xMax: bbox.xMax * kx, yMax: bbox.yMax * ky,
+    xMin: bbox.xMin * kx + dx, yMin: bbox.yMin * ky, xMax: bbox.xMax * kx + dx, yMax: bbox.yMax * ky,
   },
 });
+/** Two of a sign side by side, the second one `dx` farther right. */
+const twice = (g, dx) => {
+  const second = resized(g, 1, 1, dx);
+  return { ...g, d: g.d + second.d, bbox: { ...g.bbox, xMax: second.bbox.xMax } };
+};
 /** Parentheses as Finale prints them round an accidental: 0.35 by 1.7 spaces. */
 const signParen = (g) => resized(g, 0.62, 0.86);
 
-/** Marks in the sizes of the composer's engraving, in staff spaces: Bravura's are smaller, but its tenuto is longer and thicker. */
-const MARK_SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42] };
+/** Marks in the sizes of the composer's engraving, in staff spaces: Bravura's are smaller, but its tenuto is longer and thicker, its staccatissimo higher and narrower. */
+const MARK_SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42], staccatissimo: [0.5, 0.92] };
 const COMMA = [0.73, 1.31]; // the breath mark, as they have it
 /** The digit of a tuplet, 1.1 spaces tall there and lighter than Bravura's. */
 const tupletDigit = (g) => resized(g, 0.62, 0.733);
@@ -38,7 +43,7 @@ const sized = (glyph, [w, h]) => {
   const b = glyph.bbox;
   return resized(glyph, (w * SP) / FU / (b.xMax - b.xMin), (h * SP) / FU / (b.yMax - b.yMin));
 };
-const marks = Object.fromEntries(Object.entries(MARK_SIZES).flatMap(([mark, size]) => ['Above', 'Below'].map((side) => [mark + side, sized(ARTICULATION_GLYPHS[mark + side], size)])));
+const marks = Object.fromEntries(Object.entries(MARK_SIZES).flatMap(([mark, size]) => ['Above', 'Below'].map((side) => [mark + side, sized(ARTICULATION_GLYPHS[mark + side] || SCORE_GLYPHS[mark + side], size)])));
 
 export const GLYPHS = {
   noteheadBlack: NOTEHEAD_BLACK_GLYPH,
@@ -48,8 +53,8 @@ export const GLYPHS = {
   dot: AUGMENTATION_DOT_GLYPH,
   brace: BRACE_GLYPH,
   ...ARTICULATION_GLYPHS,
-  ...marks,
   ...ACCIDENTAL_GLYPHS,
+  doubleFlat: twice(ACCIDENTAL_GLYPHS.flat, 224), // the outline in the assets is cut off; at 0.9 of a space the two just touch
   ...CLEF_GLYPHS,
   ...FLAG_GLYPHS,
   ...prefixed('rest-', REST_GLYPHS),
@@ -58,6 +63,7 @@ export const GLYPHS = {
   ...prefixed('time-', TIME_SIG_DIGITS),
   ...prefixed('', OTTAVA_GLYPHS),
   ...SCORE_GLYPHS,
+  ...marks,
   ...DRAWN_GLYPHS,
   ...SHAPES,
   accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),

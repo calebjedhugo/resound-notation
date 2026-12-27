@@ -24,7 +24,7 @@ const draw = (music, width = 900) => {
 const wide = (m) => (m.x1 - m.x0) / SP;
 const high = (m) => (m.y1 - m.y0) / SP;
 const middle = (m) => (m.x0 + m.x1) / 2;
-const SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42] };
+const SIZES = { accent: [1.58, 1.2], tenuto: [1.15, 0.14], staccato: [0.42, 0.42], staccatissimo: [0.5, 0.92] };
 
 test.each(Object.entries(SIZES))('%s has the size of the ink in the printed scores, above and below', (articulation, [w, h]) => {
   for (const pitch of ['A5', 'D4']) {
