@@ -120,7 +120,7 @@ describe('ties', () => {
   });
 
   test('a let-ring tie reaches toward what comes next, or the barline', () => {
-    const song = one([q('C5', { letRing: true, length: '1/2' }), { rest: true, length: '1/2' }, { pitch: 'C5', length: '1/1', letRing: true }, { pitch: 'C5', length: '1/1' }]);
+    const song = one([q('C5', { letRing: true, length: '1/2' }), { rest: true, length: '1/2' }, { pitch: 'C5', length: '1/1', letRing: true }, { pitch: 'E5', length: '1/1' }]);
     const { ties: [a, b], rests: [rest], heads } = draw(song, 1400);
     expect(a.x1).toBeLessThan(rest.x - 4);
     expect(a.x1).toBeGreaterThan(rest.x - 24);
@@ -261,9 +261,9 @@ describe('the side of a tie', () => {
     for (const t of ties) for (const { x } of stems) expect(x < t.x - 8 || x > t.x1 + 8).toBe(true);
   });
 
-  test('a let-ring tie does not seem to reach a note of its own pitch', () => {
+  test('a let-ring tie does not seem to reach the next stroke on the same line', () => {
     const gap = (next) => {
-      const { ties: [tie], heads } = draw(one([half('C5', { letRing: true }), half(next)]), 400);
+      const { ties: [tie], heads } = draw(one([{ unpitched: 'C5', length: '1/2', letRing: true }, { unpitched: next, length: '1/2' }], { clef: 'percussion' }), 400);
       return heads[1].x - tie.x1;
     };
     expect(gap('C5')).toBeGreaterThan(28);

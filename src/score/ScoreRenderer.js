@@ -383,8 +383,19 @@ export class ScoreRenderer {
           }
           return null;
         };
+        // Left to ring into the same written note, at once and with no other sign, it reads as tied to it, and is drawn so.
+        // Of two voices on a staff each keeps to its own notes.
+        const again = (n) => {
+          const next = following().filter((o) => Math.abs(o.at - e.at - e.dur) < EPS);
+          const own = !e.alone && next.some((o) => o.voice === e.voice);
+          for (const o of next) {
+            const toNote = (!own || o.voice === e.voice) && o.notes.find((q) => n.pitch && q.staff === n.staff && q.pos === n.pos && q.step === n.step && (q.pitch === n.pitch || !q.accidental));
+            if (toNote) return { to: o, toNote };
+          }
+          return { to: null };
+        };
         for (const n of e.notes) {
-          if (n.src.letRing) this.ties.push({ from: e, note: n, to: null });
+          if (n.src.letRing) this.ties.push({ from: e, note: n, ...again(n) });
           const end = (n.tie === 'start' || n.tie === 'continue') && partner(n, following());
           if (end) this.ties.push({ from: e, note: n, ...end });
         }
@@ -693,7 +704,6 @@ export class ScoreRenderer {
   /**
    * The last note under a trill's line and the time where the line ends. That note is
    * the last one that begins before the stop, or the stop's own note if it is tied on.
-   * Left to ring into the stop's note at the same pitch counts as tied: the trill goes on.
    * Without a stop only ties carry the trill on. No line passes a rest. A
    * hidden rest that holds the stop, after the last note's time, takes the line on.
    */
@@ -703,8 +713,6 @@ export class ScoreRenderer {
     for (const { entry: e } of from.voice.events) {
       if (e.hidden || e.at <= from.at + EPS) continue; // eslint-disable-line no-continue
       const before = stop && e.at < stop.at - EPS;
-      const ring = e === stop && !e.rest && Math.abs(last.at + last.dur - e.at) < EPS && this.ties.find((t) => !t.to && !t.g && t.from === last && e.notes.some((n) => n.pitch === t.note.pitch));
-      if (ring) Object.assign(ring, { to: e, toNote: e.notes.find((n) => n.pitch === ring.note.pitch) });
       const tied = (!stop || e === stop) && this.ties.some((t) => t.to === e && !t.g);
       if (e.rest || !(before || tied)) { next = e; break; }
       last = e;

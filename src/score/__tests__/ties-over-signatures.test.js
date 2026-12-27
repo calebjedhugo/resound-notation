@@ -56,6 +56,11 @@ describe('ties over signatures', () => {
     expect(tie[1].x0).toBeGreaterThan(keys[keys.length - 1] + 20);
   });
 
+  test('a tie that only grazes the foot of the meter is cut too', () => {
+    // Its top lies just outside the staff.
+    for (const width of [300, 340, 400, 500]) expect(read(held(['A4'], { timeSignature: [3, 2] }), width).ties[0]).toHaveLength(2);
+  });
+
   test('one gap spans key and meter, also where the tie would touch only one of them', () => {
     // Well below the one sharp on the top line, the tie meets the digits alone.
     const { ties: [tie], keys, digits } = read(held(['A4'], { keySignature: 'G', timeSignature: [3, 2] }));
