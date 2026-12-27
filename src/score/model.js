@@ -383,6 +383,7 @@ export function buildModel(input) {
   for (const voice of voices) { beamVoice(voice, bars); pairTremolos(voice); }
   for (const staff of staves) resolveAccidentals(staff, staves);
   voices.forEach(placeVisitors);
+  followStemsOnOneLine(staves);
   assignStems(voices);
   followCrossedNotes(staves);
 
@@ -745,6 +746,19 @@ function placeVisitors(voice) {
     notes.forEach((e) => { e.handSide = side; });
     host.bars[notes[0].bar].entries.filter((o) => o.alone && !o.rest && !o.hidden && meets(o)).forEach((o) => { o.handSide = opposite(side); });
   }
+}
+
+/**
+ * No pitch decides a stem on a staff of one line. If all the stems the song
+ * states for notes on such lines point one way, the others follow them, in
+ * every part; if they differ, each of them is an exception.
+ */
+function followStemsOnOneLine(staves) {
+  const single = staves.filter((s) => s.lines === 1 || (s.lineChanges || []).some((c) => c.lines === 1));
+  const onLine = single.flatMap((s) => s.bars.flatMap((sb) => sb.entries))
+    .filter((e) => e.alone && !e.rest && !e.hidden && e.notes.every((n) => n.staff === e.staff && n.pos === 0) && linesOf(e.staff, e.at) === 1);
+  const [side, other] = new Set(onLine.map(stated).filter(Boolean));
+  if (side && !other) onLine.forEach((e) => { e.handSide = e.handSide || side; });
 }
 
 /** The side a note's stem takes for its voice, or null where its pitch decides. */

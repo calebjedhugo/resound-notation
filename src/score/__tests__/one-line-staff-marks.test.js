@@ -38,7 +38,7 @@ describe('on a staff of one line', () => {
   });
 
   test('so does one under a note with its stem up, and a marcato', () => {
-    const [accent, marcato] = marksIn(songOf(open + hit(['accent'], { stem: 'up' }) + hit(['strong-accent']) + hit().repeat(2)));
+    const [accent, marcato] = marksIn(songOf(open + hit(['accent'], { stem: 'up' }) + hit(['strong-accent'], { stem: 'down' }) + hit().repeat(2)));
     expect(accent.side).toBe('Below');
     expect(accent.y0 - LINE - HEAD).toBeCloseTo(8, 0);
     expect(LINE - HEAD - marcato.y1).toBeCloseTo(8, 0);
