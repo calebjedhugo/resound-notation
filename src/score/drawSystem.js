@@ -53,7 +53,7 @@ const SLASH = { left: 0.26 * SP, right: 0.9 * SP, rise: 0.75 * SP, flag: 0.45 * 
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
 const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two staves (LABEL), so that each is nearer to its own
-const HEAD_CLEAR = 4 * SP; // from the lines of a staff to the marks of the tempo over the next one, and MARK_CLEAR from its ink
+const HEAD_CLEAR = 4 * SP; // from the lines of a staff to the marks of the tempo over the next player's, and MARK_CLEAR from its ink
 const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
 const GAP_ALIKE = 1.5 * SP; // gaps in one family that differ by less become equal
 const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
@@ -3914,17 +3914,27 @@ export class SystemDrawer {
   /**
    * A dynamic that only grazes deep ink beside its note, above all the
    * accidental of a low note after it, steps aside by the little it takes to
-   * stand next to it, if that saves it and its gesture a drop of DYN_DROP.
+   * stand next to it, if that saves it and its gesture a drop of DYN_DROP. So does
+   * the end of a hairpin that runs on over a barline to a note, on its way there.
    */
   stepAside(s, row) {
     const { above } = row[0];
     const d = above ? -1 : 1;
     const tries = Array.from({ length: DYN_ASIDE }, (_, i) => i + 1).flatMap((n) => [-n, n]);
     const waves = this.waves.map((w) => w.x / s.k);
-    const move = (it, by) => { it.x0 += by; it.x1 += by; };
+    const move = (it, by) => { if (!it.hairpin) it.x0 += by; it.x1 += by; };
     const steps = [];
     for (const it of row) {
-      if (!it.size || it.held) continue; // eslint-disable-line no-continue
+      if (it.held) continue; // eslint-disable-line no-continue
+      const crossed = it.hairpin && it.hairpin.over && it.closes && !it.led && !it.open && this.bars.find((b, i) => i && Math.abs(b.bar.start - it.hairpin.to) < EPS);
+      if (crossed) {
+        const level = (by) => d * this.dynamicLevel(s, { ...it, x0: it.x0 - SP, x1: it.x1 + by + SP }, DYN_CLEAR);
+        const here = level(0);
+        const most = Math.max(0, Math.floor(it.x1 - Math.max(crossed.x0 + HAIRPIN_EDGE, it.x0 + HAIRPIN_LEAST)));
+        const by = Array.from({ length: most }, (_, i) => -1 - i).find((n) => here - level(n) > DYN_DROP);
+        if (by) steps.push({ it, by, here });
+      }
+      if (!it.size) continue; // eslint-disable-line no-continue
       const bar = this.bars[it.bar];
       const reach = (by) => [it.x0 + Math.min(0, by), it.x1 + F_LEAN + Math.max(0, by)];
       const fits = (by) => {
@@ -4063,7 +4073,7 @@ export class SystemDrawer {
     const inkEnd = (p) => p.x1 + (p.size ? p.size.lean : 0);
     const row = hairpins.map((h) => {
       const { x0, x1, head, tail } = this.betweenMarks(h, marks);
-      const it = { ...h, x0, x1: this.offBarline(x1), least: (this.holdsWord(h) && h.hairpin.least) || HAIRPIN_LEAST };
+      const it = { ...h, x0, x1: this.offBarline(x1), least: (this.holdsWord(h) && h.hairpin.least) || HAIRPIN_LEAST, led: Boolean(tail) };
       if (this.offBarline(x0, 1) < it.x1 - HAIRPIN_LEAST) it.x0 = this.offBarline(x0, 1);
       const first = this.bars.findLast((b, i) => i && b.x0 < x0);
       const last = this.bars.find((b) => b.x1 > it.x1);
@@ -4559,7 +4569,8 @@ export class SystemDrawer {
   /**
    * Whether a row can stand behind another one, on its line. Dashes before it, or
    * else its first word, give way a little for that. The words of a heading come
-   * close to their metronome mark, and at the end of the line both move left.
+   * close to their metronome mark. At the end of the line both move left, also
+   * where the words would have stood clear of the mark but for that end.
    */
   follows(row, before, apart) {
     const [word, next] = [...row].sort((p, q) => p.x - q.x);
@@ -4573,13 +4584,14 @@ export class SystemDrawer {
     // As far apart as marks of two bars if that is within reach, else as near as `apart`.
     const least = last.item ? apart : TEXT_APART;
     const shift = (t, by) => Object.assign(t, { x: t.x + by, x1: t.x1 + by });
-    if (beside && !next && last.item) {
+    const mark = beside || (word.pushed > 0 && before.find((t) => t.item && overTime(t.m.el) && t.m.at < word.m.at && this.columnFor(t.m.at).b === this.columnFor(word.m.at).b));
+    if (mark && !next && last.item) {
       const by = from + BARS_APART - word.x;
       const over = Math.max(0, word.x1 + by - this.wordEnd);
-      const pair = before.filter((t) => t.x >= beside.x - EPS);
+      const pair = before.filter((t) => t.x >= mark.x - EPS);
       const rest = before.filter((t) => !pair.includes(t));
-      const room = pair.every((t) => t.item) && beside.x - over >= Math.max(this.x0, ...rest.map((t) => t.x1 + BARS_APART));
-      if ((by < 0 && word.layer === LAYER.heading) || (over && room)) {
+      const room = pair.every((t) => t.item) && mark.x - over >= Math.max(this.x0, ...rest.map((t) => t.x1 + BARS_APART));
+      if ((beside && by < 0 && word.layer === LAYER.heading) || (over && room)) {
         pair.forEach((t) => shift(t, -over));
         shift(word, by - over);
         return true;
@@ -4679,7 +4691,7 @@ export class SystemDrawer {
     const marks = items.map(({ m, item, above }) => {
       const { x: start, by, late } = s.centred.has(m) ? { x: s.centred.get(m) - item.w / 2 } : this.textStart(m);
       const x = Math.min(start, Math.max(this.x0, this.wordEnd - item.w - item.side));
-      return { x, x1: x + item.w, by, late, item, above, m, name: 'text' };
+      return { x, x1: x + item.w, pushed: start - x, by, late, item, above, m, name: 'text' };
     });
     // A text that would run into a beam between two staves goes below the lower one.
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
@@ -4969,7 +4981,7 @@ export class SystemDrawer {
       item = this.fitted(item);
       const { x: start, by, late } = this.textStart(m);
       const x = Math.min(start, Math.max(this.x0, this.wordEnd - item.w - item.side));
-      items.push({ x, x1: x + item.w, by, late, item, above: true, m, name: 'system-text' });
+      items.push({ x, x1: x + item.w, pushed: start - x, by, late, item, above: true, m, name: 'system-text' });
     }
     return items;
   }
@@ -5012,8 +5024,9 @@ export class SystemDrawer {
     // A mark that stands far from its own ink must not come nearer to that of the next staff.
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     for (const a of over) for (const b of under) if (a.x0 - b.x1 < MARK_CLEAR && b.x0 - a.x1 < MARK_CLEAR) need = Math.max(need, a.y1 - b.y0 + MARK_CLEAR);
-    // What heads the music of a staff must not seem to belong to the one above it.
-    for (const b of under) if (b.heading) need = Math.max(need, Math.max(up.sky.bottomIn(b.x0 / up.k, b.x1 / up.k) * up.k + MARK_CLEAR, 80 * up.k + HEAD_CLEAR) - b.y0);
+    // What heads the music of a player must not seem to belong to the one above. Between two hands it is for both.
+    const headings = this.instrument(up).includes(s) ? [] : under.filter((b) => b.heading);
+    for (const b of headings) need = Math.max(need, Math.max(up.sky.bottomIn(b.x0 / up.k, b.x1 / up.k) * up.k + MARK_CLEAR, 80 * up.k + HEAD_CLEAR) - b.y0);
     return need;
   }
 

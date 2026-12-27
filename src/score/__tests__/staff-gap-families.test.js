@@ -118,6 +118,11 @@ describe.each(WIDTHS)('a mark of the tempo over a lower staff, at %i px', (width
     expect(over(plain)).toBeLessThan(4.6);
   });
 
+  test('but opens nothing between the two hands of one instrument', () => {
+    const music = (notes) => song([plain, [title('In time'), ...notes]], [['brace', 0, 1]], false);
+    for (const [gap] of gaps(music(plain), width)) expect(gap).toBeLessThan(7.5);
+  });
+
   test('and two to the notes there', () => {
     const under = 4; // the foot of a low E
     expect(over(low('E3'), under)).toBeGreaterThan(1.9);

@@ -164,6 +164,13 @@ describe('the words of a heading beside their metronome mark', () => {
     expect(body).toContain('hesitation');
     expect(end(at('hesitation'))).toBeLessThan(Number(viewBox.split(' ')[2]));
   });
+
+  test.each([420, 500, 700])('also words over a later beat, which only the end of the line pushes into the mark, at %i px', (width) => {
+    const music = part(...NOTES, ...NOTES, ...NOTES, mark, first, others[0], heading('With determination'), others[1], others[2]);
+    const at = places(music, width);
+    expect(at('determination').y).toBeCloseTo(at('60').y, 1);
+    expect(at('determination').x).toBeGreaterThan(at('60').x + 100);
+  });
 });
 
 describe('texts that would stand nearly level do so', () => {

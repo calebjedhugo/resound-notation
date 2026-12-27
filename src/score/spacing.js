@@ -15,7 +15,7 @@ import { keySigns } from '../lib/keySignatures.js';
 import { barlinesJoin } from './brackets.js';
 import { runsWidth, textSize } from './tempoText.js';
 import {
-  LAYER, layerOf, overTime, standsBeside, isTitle, runsOf, wordsAbove, levelWord,
+  LAYER, layerOf, overTime, ON_MARK, standsBeside, isTitle, runsOf, wordsAbove, levelWord,
 } from './texts.js';
 
 const EPS = 1e-4;
@@ -854,7 +854,7 @@ function textsInside(model, bi, cols, empty) {
 
 /**
  * The marks of the tempo and headings of a bar, each with its column and width, together
- * with the words that stand beside it. Where the bar ends a line they have to end with it.
+ * with the words that stand beside it or come later. Where the bar ends a line they have to end with it.
  */
 function headsOf(model, bi, cols) {
   const { start } = model.bars[bi];
@@ -862,7 +862,7 @@ function headsOf(model, bi, cols) {
   return model.staves.flatMap((staff) => {
     const marks = staff.bars[bi].markers.filter(({ el, placed }) => !placed && [LAYER.tempo, LAYER.heading].includes(layerOf(el)) && wordsAbove(el));
     return marks.map((m) => {
-      const beside = overTime(m.el) ? marks.filter((q) => q !== m && !isTitle(q.el) && standsBeside(q.el, q.at, m.at)) : [];
+      const beside = overTime(m.el) ? marks.filter((q) => q !== m && !isTitle(q.el) && (standsBeside(q.el, q.at, m.at) || q.at > m.at + ON_MARK)) : [];
       return { col: columnAt(cols, m.at - start), overTime: overTime(m.el), w: wide(staff, m) + WORDS_AIR + beside.reduce((w, q) => w + BARS_APART + wide(staff, q), 0) };
     });
   }).filter((t) => t.col !== undefined);

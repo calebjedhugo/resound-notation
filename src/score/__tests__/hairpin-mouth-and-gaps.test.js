@@ -68,6 +68,17 @@ test('one that stops at the first note of the next bar runs on to it, or to the 
   expect(pins(broken)).toHaveLength(1);
 });
 
+test('one that runs on to a low note ends beside it where there is room, so that the row stays near the staff', () => {
+  const middle = (svg) => Number(/class="hairpin" d="M[-\d.]+ ([-\d.]+)L/.exec(svg)[1]);
+  for (const width of [500, 900]) {
+    const [high, low] = ['B4', 'C3'].map((pitch) => draw([n(), n(), start('diminuendo'), n(), n(), { timeSignature: [2, 2] }, stop, n('1/1', { pitch }), n('1/1')], width, { lineBreaks: [0] }));
+    expect(middle(low)).toBeCloseTo(middle(high), 1);
+    const [pin] = pins(low);
+    expect(pin.x1 - barlines(low).find((x) => x > pin.x0)).toBeGreaterThan(0.45 * SP);
+    expect(pin.x1).toBeLessThan(pins(high)[0].x1);
+  }
+});
+
 test('a clef before the barline does not shorten the hairpin of another staff', () => {
   const song = (clef) => ({
     timeSignature: [4, 4],
