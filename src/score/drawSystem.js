@@ -5,14 +5,14 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isTitle, isReturn, ON_MARK, standsBeside, plainWords, PEDALLING,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, GLISS_START, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, atLineEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE, BARS_APART,
+  columnAt, GLISS_GAP, GLISS_START, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, atLineEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE, BARS_APART, headGap,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -4612,7 +4612,8 @@ export class SystemDrawer {
     const lines = [];
     const start = (row) => Math.min(...row.map((t) => t.x));
     const late = (row) => Math.min(...row.map((t) => t.late || 0));
-    for (const row of [...rows].sort((p, q) => start(p) - start(q) || returns(p) - returns(q) || this.layer(p) - this.layer(q) || late(p) - late(q))) {
+    const modulates = (row) => row.some((t) => t.item && isModulation(t.m.el));
+    for (const row of [...rows].sort((p, q) => start(p) - start(q) || returns(p) - returns(q) || this.layer(p) - this.layer(q) || modulates(q) - modulates(p) || late(p) - late(q))) {
       if (named(row)) { lines.push(row); continue; } // eslint-disable-line no-continue
       const tempo = ofTempo(row) ? lines.filter(ofTempo) : [];
       const host = tempo.find((q) => near(q, row) && this.follows(row, q, oneBar(q, row) ? TEXT_APART : BARS_APART))
@@ -4639,10 +4640,11 @@ export class SystemDrawer {
     const most = beside ? Infinity : GIVE_WAY + Math.max(0, word.by || 0) + (last.moved || 0);
     // As far apart as marks of two bars if that is within reach, else as near as `apart`.
     const least = last.item ? apart : TEXT_APART;
+    const wide = last.item && word.item ? headGap(last.m.el, word.m.el) : BARS_APART;
     const shift = (t, by) => Object.assign(t, { x: t.x + by, x1: t.x1 + by });
     const mark = beside || (word.pushed > 0 && before.find((t) => t.item && overTime(t.m.el) && t.m.at < word.m.at && this.columnFor(t.m.at).b === this.columnFor(word.m.at).b));
     if (mark && !next && last.item) {
-      const by = from + BARS_APART - word.x;
+      const by = from + wide - word.x;
       const over = Math.max(0, word.x1 + by - this.wordEnd);
       const pair = before.filter((t) => t.x >= mark.x - EPS);
       const rest = before.filter((t) => !pair.includes(t));
@@ -4653,7 +4655,7 @@ export class SystemDrawer {
         return true;
       }
     }
-    for (let gap = last.item ? BARS_APART : least; gap > least - EPS; gap -= 0.3 * SP) {
+    for (let gap = last.item ? wide : least; gap > least - EPS; gap -= 0.3 * SP) {
       if (!meet(before, row, gap)) return true;
       const by = from + gap - word.x;
       const x = word.x1 + by + (next && !next.item ? RULE_GAP : TEXT_APART);
@@ -4669,12 +4671,12 @@ export class SystemDrawer {
   }
 
   /**
-   * The metronome mark over the first note that a text belongs to the right of,
-   * however wide that is.
+   * The metronome mark over the first note of its bar that a text belongs to the
+   * right of, however wide that is.
    */
   besideMark(word, before) {
-    return word.item && before.find((t) => t.item && overTime(t.m.el) && this.columnFor(t.m.at).col === 0
-      && standsBeside(word.m.el, word.late, t.m.at));
+    return word.item && before.find((t) => t.item && t.opens && overTime(t.m.el)
+      && standsBeside(word.m.el, word.late, t.m) && this.columnFor(word.late).b === t.opens);
   }
 
   /** The hooks of a rule, as [x, down]. */
@@ -4745,9 +4747,9 @@ export class SystemDrawer {
       items.push({ m, item: this.fitted(this.textItem(runsOf(m.el))), above: wordsAbove(m.el) });
     }
     const marks = items.map(({ m, item, above }) => {
-      const { x: start, by, late } = s.centred.has(m) ? { x: s.centred.get(m) - item.w / 2 } : this.textStart(m);
+      const { x: start, by, late, opens } = s.centred.has(m) ? { x: s.centred.get(m) - item.w / 2 } : this.textStart(m);
       const x = Math.min(start, Math.max(this.x0, this.wordEnd - item.w - item.side));
-      return { x, x1: x + item.w, pushed: start - x, by, late, item, above, m, name: 'text' };
+      return { x, x1: x + item.w, pushed: start - x, by, late, opens, item, above, m, name: 'text' };
     });
     // A text that would run into a beam between two staves goes below the lower one.
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
@@ -4785,7 +4787,7 @@ export class SystemDrawer {
    * that of the earliest. The marks of the tempo in a bar that prints a time
    * signature stand over that if a metronome mark or a rehearsal letter is among
    * them. `by` is how much farther right the file has it, maybe behind another one, and
-   * `late` its beat there.
+   * `late` its beat there; `opens` is the bar whose first note it stands over.
    */
   textStart(m) {
     if (!this.headingMarks) this.headingMarks = this.staves.flatMap((s) => this.markers(s, (el) => layerOf(el) >= LAYER.tempo)).sort((p, q) => p.at - q.at);
@@ -4797,7 +4799,7 @@ export class SystemDrawer {
     if (col === undefined) return { x: this.xAt(at), by: 0, late: last.at };
     const opens = (q) => { const c = this.columnFor(q.at); return c.b === b && c.col === 0 && overTime(q.el); };
     const overMeter = !col && b.size.timeW && layerOf(m.el) >= LAYER.tempo && this.headingMarks.some(opens);
-    return { x: overMeter ? this.timeX(b) : b.colX[col], by: this.xAt(last.at) - b.colX[col], late: last.at };
+    return { x: overMeter ? this.timeX(b) : b.colX[col], by: this.xAt(last.at) - b.colX[col], late: last.at, opens: col ? undefined : b };
   }
 
   /** The bar and the column of notes that a text written at some beat belongs to. */
@@ -5035,9 +5037,9 @@ export class SystemDrawer {
       else if (el.navigation !== undefined) item = this.textItem([['segno', 'coda'].includes(el.navigation) ? { glyph: el.navigation, size: 2.4 } : { text: NAVIGATION[el.navigation] || el.navigation, bold: true, size: 1.8 }]);
       else item = this.textItem(runsOf(el));
       item = this.fitted(item);
-      const { x: start, by, late } = this.textStart(m);
+      const { x: start, by, late, opens } = this.textStart(m);
       const x = Math.min(start, Math.max(this.x0, this.wordEnd - item.w - item.side));
-      items.push({ x, x1: x + item.w, pushed: start - x, by, late, item, above: true, m, name: 'system-text' });
+      items.push({ x, x1: x + item.w, pushed: start - x, by, late, opens, item, above: true, m, name: 'system-text' });
     }
     return items;
   }

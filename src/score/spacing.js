@@ -15,7 +15,7 @@ import { keySigns } from '../lib/keySignatures.js';
 import { barlinesJoin } from './brackets.js';
 import { runsWidth, textSize } from './tempoText.js';
 import {
-  LAYER, layerOf, overTime, ON_MARK, standsBeside, isTitle, runsOf, wordsAbove, levelWord,
+  LAYER, layerOf, overTime, isModulation, ON_MARK, standsBeside, isTitle, runsOf, wordsAbove, levelWord,
 } from './texts.js';
 
 const EPS = 1e-4;
@@ -107,6 +107,9 @@ const STEM_CLEAR = 0.4 * SP; // from a dynamic to the stem of a beam between two
 /** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
 export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
 export const BARS_APART = 1.5 * SP; // between marks of the tempo in one line, or they read as one
+const EQUATIONS_APART = 2.5 * SP; // from a metric modulation to the metronome mark after it
+/** How far a mark of the tempo stands behind another one, where there is room. */
+export const headGap = (before, el) => (isModulation(before) && overTime(el) ? EQUATIONS_APART : BARS_APART);
 export const PEDAL_GIVE = 1.5 * SP; // a pedal sign gives way so far to what stands beside it
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
@@ -877,8 +880,8 @@ function headsOf(model, bi, cols) {
   return model.staves.flatMap((staff) => {
     const marks = staff.bars[bi].markers.filter(({ el, placed }) => !placed && [LAYER.tempo, LAYER.heading].includes(layerOf(el)) && wordsAbove(el));
     return marks.map((m) => {
-      const beside = overTime(m.el) ? marks.filter((q) => q !== m && !isTitle(q.el) && (standsBeside(q.el, q.at, m.at) || q.at > m.at + ON_MARK)) : [];
-      return { col: columnAt(cols, m.at - start), overTime: overTime(m.el), w: wide(staff, m) + WORDS_AIR + beside.reduce((w, q) => w + BARS_APART + wide(staff, q), 0) };
+      const beside = overTime(m.el) ? marks.filter((q) => q !== m && !isTitle(q.el) && (standsBeside(q.el, q.at, m) || q.at > m.at + ON_MARK)) : [];
+      return { col: columnAt(cols, m.at - start), overTime: overTime(m.el), w: wide(staff, m) + WORDS_AIR + beside.reduce((w, q) => w + headGap(m.el, q.el) + wide(staff, q), 0) };
     });
   }).filter((t) => t.col !== undefined);
 }

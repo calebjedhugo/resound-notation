@@ -143,10 +143,18 @@ describe('the words of a heading beside their metronome mark', () => {
   const end = ({ text, x }) => x + textWidth(text, 35, { bold: true });
   const [first, ...others] = NOTES;
 
-  test.each([375, 700, 1400])('follow it closely, though the song has them a beat later, at %i px', (width) => {
-    const at = places(part(mark, first, heading('Aggressively'), ...others, ...NOTES), width);
+  test.each([375, 700, 1400])('follow it closely, wherever in the bar the song has them, at %i px', (width) => {
+    const at = places(part(mark, first, others[0], heading('Aggressively'), others[1], heading('with anxiety'), others[2], ...NOTES), width);
     expect(at('Aggressively').y).toBeCloseTo(at('60').y, 1);
+    expect(at('anxiety').y).toBeCloseTo(at('60').y, 1);
     expect(at('Aggressively').x - at('60').x).toBeLessThan(180);
+    expect(at('anxiety').x - at('Aggressively').x).toBeLessThan(230);
+  });
+
+  test('but not those of the next bar', () => {
+    const short = NOTES.slice(0, 2);
+    const at = places({ timeSignature: [2, 4], voices: [{ id: 'a', clef: 'treble', notes: [mark, ...short, heading('Aggressively'), ...short] }] }, 1400);
+    expect(at('Aggressively').x - at('60').x).toBeGreaterThan(300);
   });
 
   test('but a change of tempo keeps its beat', () => {
@@ -170,6 +178,24 @@ describe('the words of a heading beside their metronome mark', () => {
     const at = places(music, width);
     expect(at('determination').y).toBeCloseTo(at('60').y, 1);
     expect(at('determination').x).toBeGreaterThan(at('60').x + 100);
+  });
+});
+
+describe('a metronome mark on the beat of a metric modulation', () => {
+  const mark = { tempo: { beat: '1/4', bpm: 60 } };
+  const modulation = { tempo: { beat: '1/4', equals: '1/2' } };
+  const notes = ['A4', 'A4', 'A4', 'A4'].map((pitch) => ({ pitch, length: '1/4' }));
+
+  test.each([[375, [modulation, mark]], [375, [mark, modulation]], [1000, [modulation, mark]], [1000, [mark, modulation]]])('stands behind it, 2.5 spaces apart, at %i px (%#)', (width, marks) => {
+    const music = (list) => ({ timeSignature: [4, 4], voices: [{ id: 'a', clef: 'treble', notes: [...list, ...notes] }] });
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [0] }).toSvg(music(marks), width);
+    const other = [...div.querySelectorAll('.system-text')].find((el) => !el.textContent.includes('60')).getAttribute('transform').match(/-?[\d.]+/g).map(Number);
+    const at = places(music(marks), width)('60');
+    expect(at.y).toBeCloseTo(other[1], 1);
+    // As far as a word of the tempo that the song has right after the modulation, and one space more.
+    const word = places(music([modulation, { text: [{ text: 'in time' }], directive: true, placement: 'above' }]), width)('in time');
+    expect(at.x - word.x).toBeCloseTo(20, 0);
   });
 });
 

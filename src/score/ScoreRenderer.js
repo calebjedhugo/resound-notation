@@ -12,7 +12,7 @@ import {
   SystemDrawer, SAME_BEAT, COPY_APART, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
-  LAYER, layerOf, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
+  LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
 } from './texts.js';
 import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
@@ -728,14 +728,19 @@ export class ScoreRenderer {
     return { to: last, end: Math.max(last.at + last.dur, reach) };
   }
 
-  /** What heads the music on one staff does so on every staff that has the words there, also where the song does not say so. */
+  /**
+   * What heads the music on one staff does so on every staff that has the words there, also where the
+   * song does not say so: at about that beat, or with a metronome mark of their own anywhere in that bar.
+   */
   pairHeadings() {
     const all = this.model.staves.flatMap((s) => s.bars.flatMap((b) => b.markers));
     const heads = all.filter((m) => isHeading(m.el) && layerOf(m.el) === LAYER.heading);
+    const marked = (m) => m.staff.bars[m.bar].markers.some((o) => layerOf(o.el) === LAYER.tempo && overTime(o.el));
+    const near = (m, q) => Math.abs(q.at - m.at) < COPY_APART || (q.bar === m.bar && marked(m) && marked(q));
     for (const m of all) {
       const words = !isHeading(m.el) && wordsOf(m.el);
       if (!words || !wordsAbove(m.el) || PLAYING.test(words) || layerOf(m.el) === LAYER.boxed) continue; // eslint-disable-line no-continue
-      if (heads.some((q) => q.staff !== m.staff && Math.abs(q.at - m.at) < COPY_APART && wordsOf(q.el) === words)) m.el = { ...m.el, directive: true };
+      if (heads.some((q) => q.staff !== m.staff && wordsOf(q.el) === words && near(m, q))) m.el = { ...m.el, directive: true };
     }
   }
 

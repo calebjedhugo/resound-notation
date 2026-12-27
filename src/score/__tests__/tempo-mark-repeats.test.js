@@ -88,3 +88,23 @@ describe('the dashes of a tempo mark', () => {
     level(staves[1], 'sul A');
   });
 });
+
+describe('a copy of a heading that lies elsewhere in the bar', () => {
+  const [a, b, c, d] = NOTES;
+  const bold = { text: [{ text: 'With new courage' }] };
+  const mark = () => ({ tempo: { beat: '1/4', bpm: 60 }, placement: 'above' });
+
+  test.each(WIDTHS)('stands beside the metronome mark of its own staff too, at %i px', (width) => {
+    const staves = draw(song([mark(), a, system('With new courage', bold), b, c, d], [mark(), a, b, c, words('With new courage', bold), d]), width);
+    for (const { texts } of staves) {
+      expect(texts).toHaveLength(2);
+      expect(texts[1].y).toBeCloseTo(texts[0].y, 1);
+    }
+    expect(staves[1].texts.map((t) => t.x)).toEqual(staves[0].texts.map((t) => t.x));
+  });
+
+  test('stays at its note without such a mark', () => {
+    const [, { texts }] = draw(song([mark(), a, system('With new courage', bold), b, c, d], [a, b, c, words('With new courage', bold), d]), 1000);
+    expect(texts[0].x).toBeGreaterThan(300);
+  });
+});

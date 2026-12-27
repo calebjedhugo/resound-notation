@@ -49,14 +49,6 @@ export const isTitle = (el) => /^(movement|mvmt|mvt)\b/i.test(wordsOf(el));
 /** Words that go back to a tempo. */
 export const isReturn = (el) => /^(a tempo|in tempo|in time|tempo primo|tempo i)\b/i.test(wordsOf(el));
 
-export const ON_MARK = 0.05; // beats after a metronome mark: so near a text belongs to the same place
-const BESIDE_MARK = 1.5; // and before this it was moved to stand beside the mark
-/**
- * Whether a text at some beat goes to the right of the metronome mark at another: the
- * song has it a little later than that, or it says that this is the tempo to go back to.
- */
-export const standsBeside = (el, at, mark) => at > mark + (isReturn(el) ? -ON_MARK : ON_MARK) && at < mark + BESIDE_MARK;
-
 /** Texts over one place, from the staff outward: signs that belong to a note, how to play it, then the tempo and what heads the section. */
 export const LAYER = {
   sign: 0, words: 1, aside: 2, boxed: 3, line: 4, tempo: 5, heading: 6, letter: 7,
@@ -76,9 +68,26 @@ export function layerOf(el) {
   return isHeading(el) || el.style === 'bold' || runs.some((r) => r.bold) ? LAYER.heading : LAYER.words;
 }
 
+/** A metric modulation: one note value equals another. */
+export const isModulation = (el) => (el.tempo !== undefined ? el.tempo.equals !== undefined
+  : Array.isArray(el.text) && measureRuns(el.text).filter((r) => r.kind === 'note').length > 1);
+
 /** Marks that stand over a time signature: a rehearsal letter, and whatever has a metronome mark or notes in it. */
 export function overTime(el) {
   if (el.rehearsal !== undefined || el.navigation !== undefined) return true;
   if (el.tempo !== undefined) return el.tempo.bpm !== undefined || el.tempo.equals !== undefined;
   return Array.isArray(el.text) && measureRuns(el.text).some((r) => r.kind === 'note');
+}
+
+export const ON_MARK = 0.05; // beats after a metronome mark: so near a text belongs to the same place
+const BESIDE_MARK = 1.5; // and before this it was moved to stand beside the mark
+const WITH_MARK = 4; // the same for the words of a heading
+/**
+ * Whether a text at some beat goes to the right of a metronome mark in its bar: the song has
+ * it a little later than that, or it says that this is the tempo to go back to, or it is
+ * the metronome mark that comes with a metric modulation.
+ */
+export function standsBeside(el, at, mark) {
+  const since = isReturn(el) || (overTime(el) && isModulation(mark.el) && !isModulation(el)) ? -ON_MARK : ON_MARK;
+  return at > mark.at + since && at < mark.at + (layerOf(el) === LAYER.heading ? WITH_MARK : BESIDE_MARK);
 }
