@@ -73,16 +73,45 @@ describe('further beams between the staves', () => {
     expect(under(draw(piano(full, [...beam(['D4', '1/16', toUpper], ['C3', '1/16', { stem: 'up' }], ['E4', '1/16', toUpper], ['E3']), ...fill])))).toEqual([0.75]);
   });
 
-  test.each(WIDTHS)('no stem passes the main beam, and none is shorter than 2 spaces at %i px', (width) => {
-    const { strokes: [main], stems } = draw(piano([...beam(['D4'], ['C3', '1/16', toLower], ['E4'], ['G3', '1/16', toLower]), rest('1/4'), rest('1/2')]), width);
-    expect(stems).toHaveLength(4);
-    const lowest = Math.max(...main.low);
-    const highest = Math.min(...main.high);
-    for (const { head, tip } of stems) {
-      expect(Math.abs(tip - head)).toBeGreaterThanOrEqual(2 * SP);
-      expect(tip).toBeLessThanOrEqual(lowest + 0.2);
-      expect(tip).toBeGreaterThanOrEqual(highest - 0.2);
+  /** Each stem's tip, left to right: how far it is from the lower and from the upper edge of a stroke, in spaces. */
+  const reach = (stems, stroke) => stems.map(({ x, tip }) => {
+    const along = (x - stroke.x0) / (stroke.x1 - stroke.x0);
+    return [stroke.low, stroke.high].map(([a, b]) => (tip - a - (b - a) * along) / SP);
+  });
+
+  test.each(WIDTHS)('stems from either staff run through all of them to the outermost at %i px', (width) => {
+    for (const length of ['1/16', '1/32']) {
+      const { strokes, stems } = draw(piano([...beam(['D4', length], ['C3', length, toLower], ['E4', length], ['G3', length, toLower]), rest('1/4'), rest('1/2')]), width);
+      expect(strokes).toHaveLength(length === '1/16' ? 2 : 3);
+      expect(stems).toHaveLength(4);
+      const lowest = reach(stems, strokes[strokes.length - 1]);
+      const highest = reach(stems, strokes[0]);
+      stems.forEach(({ head, tip }, i) => {
+        expect(Math.abs(tip - head)).toBeGreaterThanOrEqual(2 * SP);
+        expect(tip > head).toBe(i % 2 === 0);
+        expect(i % 2 ? highest[i][1] : lowest[i][0]).toBeCloseTo(0, 1);
+      });
     }
+  });
+
+  test.each(WIDTHS)('a stem ends at the main beam where the further ones are not its own at %i px', (width) => {
+    // A hook under the beam on the first note, a pair of sixteenths over it, then an eighth from below.
+    const { strokes: [main], stems } = draw(piano([...beam(['C3', '1/16', toLower], ['D4', '1/8'], ['E4', '1/16'], ['F4', '1/16'], ['C3', '1/8', toLower]), rest('1/2')]), width);
+    const tips = reach(stems, main);
+    expect(stems).toHaveLength(5);
+    [1, 2, 3].forEach((i) => expect(tips[i][0]).toBeCloseTo(0, 1));
+    [0, 4].forEach((i) => expect(tips[i][1]).toBeCloseTo(0, 1));
+  });
+
+  test.each(WIDTHS)('nor does a stem run on to the strokes of a tremolo at %i px', (width) => {
+    const pair = [['E3', 'start'], ['C5', 'stop']].map(([pitch, type]) => ({ pitch, length: '1/2', tremolo: { strokes: 3, type } }));
+    const { div } = draw(piano(full, [pair[0], { ...pair[1], ...toUpper }]), width);
+    const bars = [...div.querySelectorAll('path.tremolo')].map((b) => b.getAttribute('d').match(/-?[\d.]+/g).map(Number));
+    expect(bars).toHaveLength(3);
+    const [[x0, left, x1, right, thick]] = bars; // the main one, first; its lower edge
+    const stem = (x) => [...div.querySelectorAll('line')].find((l) => num(l, 'x1') === num(l, 'x2') && Math.abs(num(l, 'x1') - x) < 3 && !l.closest('.staff'));
+    expect(Math.abs(num(stem(x0), 'y2') - left - thick)).toBeLessThan(1);
+    expect(Math.abs(num(stem(x1), 'y2') - right)).toBeLessThan(1);
   });
 });
 

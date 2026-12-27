@@ -1439,14 +1439,15 @@ export class SystemDrawer {
     const { xs, yAt, stems } = this.crossBeamShape(c, this.staves[c.upper].y, this.staves[c.lower].y);
     stems.forEach(([x, y0, y1], i) => {
       const e = c.notes[i];
-      if (!c.beam.floats && e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1, this.pen.stem));
-      // For the marks there, the tip is the far side of all strokes that pass the stem.
-      const rows = c.strokes.filter((k) => k.from <= i && k.to >= i).map((k) => k.row);
+      const passing = c.strokes.filter((k) => k.from <= i && k.to >= i);
+      const rows = passing.map((k) => k.row);
       const hangs = c.hang.includes(e);
-      const beyond = hangs ? Math.max(...rows) : Math.min(...rows);
+      const beyond = (list) => (hangs ? Math.max : Math.min)(0, ...list.map((k) => k.row)) * (BEAM + BEAM_GAP);
+      // The stem runs through all beams of its note, but not on to the strokes of a tremolo.
+      if (!c.beam.floats && e.el.stem !== 'none') this.overlay.push(line(x, y0, x, y1 + beyond(passing.filter((k) => !k.tremolo)), this.pen.stem));
       const sign = tremoloSign(e);
       if (sign) this.overlay.push(this.drawTremolo(e, sign, x, y1 + (hangs ? -1 : 1) * tremoloBack(e, sign, beamDepth(1 + Math.max(0, ...rows.map((n) => (hangs ? -n : n)))))));
-      e.stemTip = y1 + beyond * (BEAM + BEAM_GAP) - this.staves[e.notes[0].staff.index].y;
+      e.stemTip = y1 + beyond(passing) - this.staves[e.notes[0].staff.index].y; // for the marks there: past all strokes
     });
     for (const { xa, xb, row, tremolo } of c.strokes) this.overlay.push(this.beamStroke(xa, xb, (x) => yAt(x) + row * (BEAM + BEAM_GAP), -BEAM, tremolo));
     for (const g of c.numbers) {
