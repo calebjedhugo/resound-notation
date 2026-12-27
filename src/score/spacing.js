@@ -10,7 +10,7 @@ import {
   SP, GLYPHS, box, width, textWidth,
 } from './metrics.js';
 import { clefParts, stemDownFor } from './model.js';
-import { tremoloSign, PAIR_ROOM } from './tremolo.js';
+import { tremoloSign, pairRoom } from './tremolo.js';
 import { keySigns } from '../lib/keySignatures.js';
 import { barlinesJoin } from './brackets.js';
 import { runsWidth, textSize } from './tempoText.js';
@@ -178,8 +178,9 @@ function byStaff(list, noteOf) {
  */
 function placeHeads(entry, notes, scale = 1) {
   const parts = byStaff(notes, (n) => n);
-  // Without a stem the parts on two staves are two chords, unless a second voice fixes the side.
-  const apart = parts.length > 1 && !entry.value.stem && !(entry.forced && !entry.alone);
+  // Without a stem the parts on two staves are two chords, unless a second voice fixes the side;
+  // and pitch decides the side where the stems against the chord do not tell it from them.
+  const apart = !entry.value.stem && (entry.likeOthers || (parts.length > 1 && !(entry.forced && !entry.alone)));
   const place = (part) => {
     const down = apart ? stemDownFor(part.map((n) => n.pos)) : entry.stemDown;
     let prev = null;
@@ -345,7 +346,8 @@ export function headInk(entry, scale, flagged, dx = 0) {
   return ink;
 }
 
-export const hasFlag = (e) => e.value.flags > 0 && !e.beam && e.value.stem && e.el.stem !== 'none';
+const stemmed = (e) => e.value.stem && e.el.stem !== 'none';
+export const hasFlag = (e) => e.value.flags > 0 && !e.beam && stemmed(e);
 
 /** The inner beams break over a rest: a lone note at either end of the beam has a stub toward it, 1 to the right, -1 to the left. */
 function stubSide(e) {
@@ -455,10 +457,10 @@ function layoutStack(entries) {
     const e = sounding[i];
     for (let k = 0; k < i; k += 1) {
       const o = sounding[k];
-      // Only heads on the same staff can meet; a voice may visit the next one.
+      // Only heads on the same staff can meet; a voice may visit the next one. Crossed voices meet by their stems.
       const pairs = e.heads.flatMap((a) => o.heads.filter((b) => a.note.staff === b.note.staff).map((b) => [a, b]));
       const clash = pairs.some(([a, b]) => Math.abs(a.note.pos - b.note.pos) <= 1);
-      const crossing = e.stemDown !== o.stemDown && pairs.some(([a, b]) => (e.stemDown ? b.note.pos < a.note.pos : a.note.pos < b.note.pos));
+      const crossing = e.stemDown !== o.stemDown && (stemmed(e) || stemmed(o)) && pairs.some(([a, b]) => (e.stemDown ? b.note.pos < a.note.pos : a.note.pos < b.note.pos));
       if (!clash && !crossing) continue; // eslint-disable-line no-continue
       const unisons = pairs.filter(([a, b]) => a.note.pos === b.note.pos);
       const alike = unisons.every(([a, b]) => (a.shape === 'black') === (b.shape === 'black'));
@@ -572,7 +574,7 @@ function layoutStack(entries) {
     }
   }
   for (const e of sounding) {
-    const sign = e.value.stem && e.el.stem !== 'none' && tremoloSign(e);
+    const sign = stemmed(e) && tremoloSign(e);
     if (sign && e.stemDown) left = Math.min(left, e.dx - sign.wide);
     else if (sign) right = Math.max(right, e.dx + e.headW + sign.wide);
   }
@@ -1072,7 +1074,7 @@ export function measureBar(model, bi) {
       const stem = (o) => o.dx + (o.stemDown ? 0 : o.headW);
       const [i, j] = [e, to].map((o) => (o.bar === bi ? index.get(Math.round(o.beat * 4096)) : n));
       const next = to.bar !== bi ? 0 : floats ? to.room[0] : stem(to);
-      needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + PAIR_ROOM) * staff.size, 0]);
+      needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + pairRoom(e.pair)) * staff.size, 0]);
     }
   }
   const linesStop = new Map();

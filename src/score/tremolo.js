@@ -48,13 +48,14 @@ export const tremoloStem = (e, sign, ink) => tremoloBack(e, sign, ink) + sign.ha
 export const tremoloAlone = (e, sign) => Math.max(STEM * e.scale, tremoloStem(e, sign, 0)) - tremoloBack(e, sign, 0);
 
 const PAIR_CLEAR = [0.5 * SP, SP]; // from the strokes between two notes to a stem, or to the ink of a chord without one
-const PAIR_STROKE = 1.5 * SP; // the shortest of those strokes
+/** The shortest of those strokes: longer between half and whole notes, or they look like the strokes of one note. */
+const pairStroke = ({ from }) => (from.value.head === 'black' ? 1.5 : 2.5) * SP;
 
-/** The room between such stems or chords. */
-export const PAIR_ROOM = PAIR_STROKE + 2 * PAIR_CLEAR[0];
+/** The room that a pair needs between its stems or chords. */
+export const pairRoom = (pair) => (pair.joined ? 2.5 * SP : pairStroke(pair) + 2 * PAIR_CLEAR[0]);
 
-/** How far the strokes stay from either side of `room`. */
-export const pairClear = (room) => Math.max(PAIR_CLEAR[0], Math.min(PAIR_CLEAR[1], (room - PAIR_STROKE) / 2));
+/** How far the strokes of a pair stay from either side of `room`. */
+export const pairClear = (pair, room) => Math.max(PAIR_CLEAR[0], Math.min(PAIR_CLEAR[1], (room - pairStroke(pair)) / 2));
 
 /** How many strokes meet at a note's stem: its beams, and those of a tremolo with its neighbour. */
 export const strokeCount = (e) => e.value.flags + (e.pair ? e.pair.strokes : 0);

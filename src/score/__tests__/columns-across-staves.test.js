@@ -47,6 +47,17 @@ describe('notes of one beat stand in one column on all staves', () => {
     expect(high.x - low.x).toBeGreaterThan(HEAD);
   });
 
+  test('without stems nothing meets: a note between the notes of the other voice stays in their column', () => {
+    const bare = (...pitches) => pitches.map((p) => n(p, '1/8', { stem: 'none' }));
+    const [, lower] = heads(bare('G3', 'F3', 'G3', 'F3'), [[n('B2', '1/2', { stem: 'none' }), n('C4', '1/2', { stem: 'none' })]]);
+    const [first, ...rest] = columns([lower]);
+    expect(lower.filter((h) => Math.round(h.x) === first)).toHaveLength(3);
+    expect(rest).toHaveLength(3);
+    // Next to a head there is no room for it.
+    const [, beside] = heads(bare('B3', 'F3', 'G3', 'F3'), [[n('B2', '1/2', { stem: 'none' }), n('C4', '1/2', { stem: 'none' })]]);
+    expect(columns([beside])).toHaveLength(5);
+  });
+
   test('a chord on both staves is measured against the notes on the shared staff only', () => {
     // Its E4 is low on the upper staff, but its B3 is well above the E3.
     const [upper, lower] = heads([[up('B3', '1/2'), above(up('E4', '1/2'))]], [down('E3', '1/2')]);

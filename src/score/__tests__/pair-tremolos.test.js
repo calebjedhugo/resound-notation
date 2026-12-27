@@ -107,6 +107,14 @@ describe('two notes without stems in tremolo', () => {
     }
   });
 
+  test('in a crowded line they keep the length that tells them from the strokes of one note', () => {
+    const bar = pair('E4', 'G4', '1/1', { beats: 2 });
+    const [{ bars }] = draw(treble([bar, bar, bar, bar].flat()), 320, { lineBreaks: [0] });
+    expect(bars).toHaveLength(12);
+    bars.forEach((k) => expect(k.x1 - k.x0).toBeGreaterThanOrEqual(2.5 * SP - 0.1));
+    expect(Math.min(...bars.map((k) => k.x1 - k.x0))).toBeLessThan(3 * SP); // crowded indeed
+  });
+
   test('level with the outermost head on the side the stems would take', () => {
     const edges = (a, b) => { const [{ bars, heads }] = draw({ ...treble([...pair(a, b, '1/1')]), timeSignature: [8, 4] }); return { top: Math.min(...bars.map((k) => k.top)), bottom: Math.max(...bars.map((k) => k.bottom)), heads }; };
     const low = edges('C4', 'E4');

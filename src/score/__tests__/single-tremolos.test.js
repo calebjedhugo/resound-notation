@@ -122,6 +122,15 @@ describe('on a note without a stem', () => {
     expect(Math.min(...heads.map((h) => between(s, h)))).toBeGreaterThan(AIR - 0.02);
   });
 
+  test.each([[['D5', 'E5', 'A5'], 1], [['C4', 'F4', 'G4'], -1]])('in the chord %s with a second they stand on the column of the other heads', (pitches, side) => {
+    const [first, ...others] = pitches;
+    const { signs: [s], heads } = draw(treble([[roll(first, '1/1'), ...others.map((p) => note(p, '1/1'))]]));
+    const outer = heads.reduce((a, h) => (side * (h.y0 - a.y0) > 0 ? h : a));
+    const main = heads.filter((h) => h !== outer);
+    expect(Math.abs(centre(outer) - centre(main[0]))).toBeGreaterThan(SP);
+    main.forEach((h) => expect(centre(s)).toBeCloseTo(centre(h), 0));
+  });
+
   test('a tie on their side starts and ends beside them', () => {
     const chord = (tie) => [roll('E4', '1/1', { tie }), note('A4', '1/1', { tie })];
     const { div, signs } = draw(treble([chord('start'), chord('stop')]));

@@ -553,6 +553,8 @@ function followStatedStems(sb) {
   notes.forEach((e, i) => {
     e.forced = split[i] ? roles[i] : byPitch(e) || e.forced;
     e.stemSide = !split[i];
+    const beside = stated(e) ? [] : against(e).map(stated).filter(Boolean);
+    e.likeOthers = beside.length > 0 && beside.every((side) => side === e.forced); // no stem tells it from the notes it sounds with
     // A third voice has no side of its own: its marks go as in a single voice.
     if (e.rank > 1 && stated(e)) { e.alone = true; e.stemSide = true; }
   });

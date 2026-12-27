@@ -1021,14 +1021,14 @@ export class SystemDrawer {
     return this.glyph(glyph, x - ((b.x0 + b.x1) / 2) * scale, y - ((b.y0 + b.y1) / 2) * scale, scale, ` class="${buzz ? 'buzz-roll' : 'tremolo'}"`);
   }
 
-  /** The same without a stem: where it would stand on one, centred on the head. */
+  /** The same without a stem: where it would stand on one, centred on the head, in a chord with seconds on the column of its marks. */
   drawTremoloAlone(s, parts, e) {
     const sign = tremoloSign(e);
     if (!sign) return;
     const dir = e.stemDown ? 1 : -1;
     const index = this.stavesOf([e])[e.stemDown ? 1 : 0];
-    const outer = e.heads.filter((h) => h.note.staff.index === index).reduce((a, h) => (dir * (h.y - a.y) > 0 ? h : a));
-    const svg = this.drawTremolo(e, sign, e.x + outer.dx + outer.w / 2, outer.y + dir * tremoloAlone(e, sign));
+    const outer = dir * Math.max(...e.heads.filter((h) => h.note.staff.index === index).map((h) => dir * h.y));
+    const svg = this.drawTremolo(e, sign, e.x + e.axis, outer + dir * tremoloAlone(e, sign));
     if (index === s.staff.index) { parts.push(svg); s.sky.add(...e.tremoloInk); } else this.onStaff(index, svg, ...e.tremoloInk);
   }
 
@@ -1329,13 +1329,14 @@ export class SystemDrawer {
    * of half notes, else clear of both notes. `start` and `end` are given where
    * the line breaks between them.
    */
-  pairSpan({ from, to, joined, floats }, start, end, stem) {
+  pairSpan(pair, start, end, stem) {
+    const { from, to, joined, floats } = pair;
     if (joined) return [start ?? from.stemX - stem / 2, end ?? to.stemX + stem / 2];
     const edge = (e, side) => (floats ? e.x - e.dx + e.room[side] : e.stemX);
-    if (start !== null) { const x = edge(to, 0) - pairClear(0); return [Math.min(start, x - SP), x]; }
-    if (end !== null) { const x = edge(from, 1) + pairClear(0); return [x, Math.max(end, x + SP)]; }
+    if (start !== null) { const x = edge(to, 0) - pairClear(pair, 0); return [Math.min(start, x - SP), x]; }
+    if (end !== null) { const x = edge(from, 1) + pairClear(pair, 0); return [x, Math.max(end, x + SP)]; }
     const [a, b] = [edge(from, 1), edge(to, 0)];
-    const clear = pairClear(b - a);
+    const clear = pairClear(pair, b - a);
     return [a + clear, b - clear];
   }
 
