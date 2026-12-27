@@ -52,6 +52,22 @@ describe.each([375, 1000])('at %i px', (width) => {
     expect(drawn.flatMap((l) => l.staves[0].signs)).toHaveLength(3);
   });
 
+  test('a sign on a tied note comes after the last note of the tie in its bar', () => {
+    const drawn = lines(song(voice(times(4, [breath('A4', '1/2', { tie: 'start' }), n('A4', '1/2', { tie: 'stop' })]))), width);
+    expect(drawn.flatMap((l) => l.staves[0].signs)).toHaveLength(4);
+    drawn.forEach((l) => l.staves[0].signs.forEach((s) => expect(barlineAfter(l, s)).toBeLessThan(1.3)));
+    const [first] = lines(song(voice([breath('A4', '1/4', { tie: 'start' }), n('A4', '1/4', { tie: 'stop' }), n('A4', '1/2')])), width)[0].staves;
+    expect(first.signs[0].x0).toBeGreaterThan(first.heads[1].x1);
+    expect(first.signs[0].x1).toBeLessThan(first.heads[2].x0);
+  });
+
+  test.each(['breath', 'caesura'])('a %s after which the staff shows nothing more stands at the barline, however short its note', (articulation) => {
+    const [line] = lines(song(voice([n('A4', '1/4', { articulation }), n('A4', '1/2', { hidden: true, dotted: true })]), voice(eighths)), width);
+    const [s] = line.staves[0].signs;
+    expect(barlineAfter(line, s)).toBeGreaterThan(0.5);
+    expect(barlineAfter(line, s)).toBeLessThan(1.3);
+  });
+
   test('inside a bar a caesura stands just before the next ink', () => {
     const drawn = lines(song(voice(times(4, [caesura('A4', '1/4'), n('F#4', '1/4'), caesura('A4', '1/4'), n('A4', '1/4', { grace: [{ pitch: 'B4', length: '1/8', type: 'acciaccatura' }] })]))), width);
     const all = drawn.flatMap((l) => l.staves[0].signs.map((s) => {

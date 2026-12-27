@@ -59,6 +59,21 @@ describe('the stop of a trill line', () => {
     expect(end).toBeLessThan(heads[2].x0);
   });
 
+  test('on a note of the same pitch that the one before rings into: the line and the tie go on over it', () => {
+    const held = (next) => {
+      const music = song(voice(n('A4', '1/1', { ...START, letRing: true }), n(next, '1/1', STOP), n('C5', '1/1')));
+      const [, tie] = new ScoreRenderer({ lineBreaks: [0] }).setSong(music).layout(1600).body.match(/<path class="tie" d="([^"]*)"/) || [];
+      const xs = tie.match(/-?[\d.]+/g).map(Number).filter((_, i) => i % 2 === 0);
+      return { ...read(music), tie: Math.max(...xs) };
+    };
+    const same = held('A4');
+    expect(same.end).toBeGreaterThan(same.heads[1].x1 + 40);
+    expect(same.heads[1].x0 - same.tie).toBeLessThan(10);
+    const other = held('B4');
+    expect(other.end).toBeLessThan(other.heads[1].x0);
+    expect(other.heads[1].x0 - other.tie).toBeGreaterThan(10);
+  });
+
   test('that is far off does not take the line past a rest', () => {
     const { end, rests } = read(song(voice(n('A4', '1/2', START), rest('1/2'), ...filler(2), n('A4', '1/1', STOP))));
     expect(end).toBeLessThan(rests[0].x0);
@@ -117,4 +132,26 @@ test('a MusicXML file with both ends on hidden rests of a helper voice', () => {
   expect(centre(signs[0])).toBeCloseTo(centre(heads[0]), 0);
   expect(waves.length).toBeGreaterThan(0);
   expect(end).toBeLessThan(heads[1].x0);
+});
+
+describe('the other note of a trill, a grace in parentheses', () => {
+  const other = (more, at = 'grace') => ({ [at]: [{ pitch: 'B4', length: '1/8', headParens: true, ...more }] });
+  const beats = { clef: 'treble', keySignature: 'C', notes: Array.from({ length: 8 }, () => n('B4', '1/8')) };
+  const grace = (heads) => heads.find((h) => h.name === 'noteheadBlack' && h.x1 - h.x0 < 20);
+  const main = (heads) => heads.find((h) => /Whole|Half/.test(h.name));
+  test.each([
+    ['after the note', [n('A4', '1/1', { ...START, ...other({}, 'graceAfter') })]],
+    ['before a later note tied on', [n('A4', '1/2', { ...START, tie: 'start' }), n('A4', '1/2', { ...STOP, tie: 'stop', ...other() })]],
+  ])('%s: stands beside the trilled note, under the whole line', (_, notes) => {
+    const { heads, end } = read(song(voice(...notes), beats));
+    const [small, first] = [grace(heads), main(heads)];
+    expect(small.x0 - first.x1).toBeGreaterThan(8);
+    expect(small.x0 - first.x1).toBeLessThan(50);
+    expect(end).toBeGreaterThan(small.x1 + 100);
+  });
+
+  test('without a trill it still closes the note', () => {
+    const { heads } = read(song(voice(n('A4', '1/1', other({}, 'graceAfter'))), beats));
+    expect(grace(heads).x0 - main(heads).x1).toBeGreaterThan(100);
+  });
 });

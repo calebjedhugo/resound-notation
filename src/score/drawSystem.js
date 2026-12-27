@@ -3330,7 +3330,7 @@ export class SystemDrawer {
   }
 
   leftOfGraces(e, after) {
-    return Math.min(...e.graces.filter((g) => g.sys === this && Boolean(g.after) === after).map((g) => leftOf(g.absX, g.heads)));
+    return Math.min(...e.graces.filter((g) => g.sys === this && !g.beside && Boolean(g.after) === after).map((g) => leftOf(g.absX, g.heads)));
   }
 
   /**

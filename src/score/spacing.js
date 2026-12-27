@@ -417,6 +417,18 @@ function besideFermata(e, list) {
   return top < Math.min(0, ...e.heads.map((h) => h.y - 10)) ? e.dx + e.axis - width('fermataAbove', e.scale) / 2 - FERMATA_AIR : Infinity;
 }
 
+/** The last note of the bar that a note is held to by ties, or the note itself. */
+function heldTo(e) {
+  const tied = (o, ...kinds) => o.notes.some((n) => kinds.includes(n.tie));
+  let last = e;
+  for (const { entry: o } of e.voice.events) {
+    if (o.at <= e.at + EPS || o.hidden) continue; // eslint-disable-line no-continue
+    if (o.bar !== e.bar || o.rest || !tied(last, 'start', 'continue') || !tied(o, 'stop', 'continue')) break;
+    last = o;
+  }
+  return last;
+}
+
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
 function layoutStack(entries) {
   let left = 0;
@@ -506,7 +518,6 @@ function layoutStack(entries) {
     e.dotsAt = e.dotPlaces.map(({ staff, pos }) => ({ staff, y: yOf(pos) }));
   }
   right = Math.max(right, ...sounding.filter((e) => e.dots).map((e) => e.dx + dotsEnd(e)));
-  right = Math.max(right, ...sounding.filter((e) => e.trillLine).map((e) => e.dx + TRILL_W));
   if (sounding.some((e) => e.heads.some((h) => h.note.src.headParens))) {
     const ink = sounding.flatMap((e) => headInk(e, e.scale, hasFlag(e), e.dx));
     for (const e of sounding) {
@@ -522,6 +533,16 @@ function layoutStack(entries) {
     if (stub > 0) right = Math.max(right, stem + FLAG_W * e.scale);
     if (stub < 0) left = Math.min(left, stem - FLAG_W * e.scale);
   }
+  // The other note of a trill stands close behind the trilled one, a little further under a tie, whose curve is low there.
+  for (const e of sounding) {
+    const other = e.graces.filter((g) => g.beside && !g.hidden);
+    if (!other.length) continue; // eslint-disable-line no-continue
+    const arched = startsTie(e) && other.some((g) => g.notes.some((n) => n.pos !== e.notes[0].pos && n.pos > e.notes[0].pos === e.stemDown));
+    const from = right + GRACE_GAP + (arched ? TIE_ROOM : 0);
+    right = from + graceRun(other, graceStemDown(e)) - GRACE_GAP;
+    other.forEach((g) => { g.x += from - e.dx; });
+  }
+  right = Math.max(right, ...sounding.filter((e) => e.trillLine).map((e) => e.dx + TRILL_W));
   // A wave across staves stands clear of the chord on each; see measureBar.
   for (const roll of new Set(entries.flatMap((e) => e.rolls || []))) {
     const { size } = entries[0].staff;
@@ -878,19 +899,21 @@ export function measureBar(model, bi) {
     staffStacks.push(list);
     // Graces that lead to the end of a note's time, or to an invisible one, and
     // the breath marks and caesuras that end it.
+    sb.entries.forEach((e) => { e.signs = []; });
     for (const e of sb.entries) {
-      const [before, after] = [false, true].map((side) => e.graces.filter((g) => !g.hidden && Boolean(g.after) === side));
+      const [before, after] = [false, true].map((side) => e.graces.filter((g) => !g.hidden && !g.beside && Boolean(g.after) === side));
       if (before.length && e.hidden) closing.push({ e, list, graces: before, beat: e.beat });
-      e.signs = [];
-      // Two notes in tremolo are one sound: its breath comes after both.
-      const { beat: start, dur } = e.pair && e.pair.to.bar === bi ? e.pair.to : e;
       for (const kind of Object.keys(SIGNS)) {
-        const beat = start + dur;
         if (e.hidden || !e.articulations.includes(kind)) continue; // eslint-disable-line no-continue
+        // Two notes in tremolo are one sound, and so are tied ones: the breath comes after all of it.
+        const host = heldTo(e);
+        const { beat: start, dur } = e.pair && e.pair.to.bar === bi ? e.pair.to : host;
+        // It ends the bar if the staff shows nothing more there.
+        const beat = sb.entries.some((o) => !o.hidden && o.beat > start + dur - LATE) ? start + dur : bar.beats;
         // Voices that breathe together share one sign.
         if (closing.some((c) => c.list === list && c.sign === SIGNS[kind] && Math.abs(c.beat - beat) < EPS)) continue; // eslint-disable-line no-continue
         const { y0, y1 } = box(SIGNS[kind].glyph);
-        closing.push({ e, list, sign: SIGNS[kind], graces: [], beat, parens: e.el.signParens && markParens(y1 - y0) });
+        closing.push({ e: host, list, sign: SIGNS[kind], graces: [], beat, parens: e.el.signParens && markParens(y1 - y0) });
       }
       if (after.length) closing.push({ e, list, graces: after, beat: e.beat + e.dur });
     }

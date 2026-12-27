@@ -686,12 +686,14 @@ export class ScoreRenderer {
         }
       }
       this.trills.push(...open);
+      for (const e of entries) if (e.ornaments.includes('trill')) placeOtherNote(e);
     }
   }
 
   /**
    * The last note under a trill's line and the time where the line ends. That note is
    * the last one that begins before the stop, or the stop's own note if it is tied on.
+   * Left to ring into the stop's note at the same pitch counts as tied: the trill goes on.
    * Without a stop only ties carry the trill on. No line passes a rest. A
    * hidden rest that holds the stop, after the last note's time, takes the line on.
    */
@@ -701,6 +703,8 @@ export class ScoreRenderer {
     for (const { entry: e } of from.voice.events) {
       if (e.hidden || e.at <= from.at + EPS) continue; // eslint-disable-line no-continue
       const before = stop && e.at < stop.at - EPS;
+      const ring = e === stop && !e.rest && Math.abs(last.at + last.dur - e.at) < EPS && this.ties.find((t) => !t.to && !t.g && t.from === last && e.notes.some((n) => n.pitch === t.note.pitch));
+      if (ring) Object.assign(ring, { to: e, toNote: e.notes.find((n) => n.pitch === ring.note.pitch) });
       const tied = (!stop || e === stop) && this.ties.some((t) => t.to === e && !t.g);
       if (e.rest || !(before || tied)) { next = e; break; }
       last = e;
@@ -1019,4 +1023,19 @@ function lineEnds(markers) {
     begun.add(key);
     return false;
   });
+}
+
+/**
+ * A grace note in parentheses at a trill names its other note. It stands beside the
+ * trilled note, also where the song has it at a later one that is tied on.
+ */
+function placeOtherNote(trilled) {
+  const tied = (e) => !e.rest && e.notes.some((n) => n.tie === 'stop' || n.tie === 'continue');
+  for (const { entry: e } of trilled.voice.events) {
+    if (e.hidden || e.at < trilled.at - EPS) continue; // eslint-disable-line no-continue
+    if (e !== trilled && !tied(e)) break;
+    const named = e.graces.filter((g) => (e !== trilled || g.after) && g.notes.length && g.notes.every((n) => n.src.headParens));
+    e.graces = e.graces.filter((g) => !named.includes(g));
+    trilled.graces.push(...named.map((g) => Object.assign(g, { after: true, beside: true })));
+  }
 }
