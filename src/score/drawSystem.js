@@ -3048,7 +3048,8 @@ export class SystemDrawer {
       const placed = ({ e, g }) => (g ? g.absX !== undefined : e.x !== undefined);
       if ((a && !placed(q.from)) || (z && !placed(q.to))) continue; // eslint-disable-line no-continue
       // `over`: what the way over a harmonic's diamond meets, when that under it is tried; -1 if that was no better.
-      const run = (over) => {
+      // `far`: how far from an open end ink still lifts it.
+      const run = (over, far = SP) => {
         const inner = over >= 0;
         const { up } = q;
         this.useStaff(wait ? null : s);
@@ -3087,8 +3088,8 @@ export class SystemDrawer {
           return up ? Math.min(y, -6, ink - 6) : Math.max(y, 86, ink + 6);
         };
         const level = A || Z ? null : open(up ? -6 : 86, xa, xz);
-        const ya = A ? A.y : level ?? open(Z.y, xa, Math.min(xz, xa + 2 * SP));
-        const yz = Z ? Z.y : level ?? open(A.y, Math.max(xa, xz - 2 * SP), xz);
+        const ya = A ? A.y : level ?? open(Z.y, xa, Math.min(xz, xa + far));
+        const yz = Z ? Z.y : level ?? open(A.y, Math.max(xa, xz - far), xz);
         const span = xz - xa;
         // Over the stem tip of a grace to its own note, and at a line break, a slur may be steep.
         // Between two staves an end at a head stays there: it would come among the notes of the other staff.
@@ -3147,6 +3148,8 @@ export class SystemDrawer {
           const steep = A && Z && Math.abs(A.y - Z.y) > xz - xa && (up === (A.y < Z.y) ? A : Z).diamond;
           if (inner ? met > over : steep || met === 2) { run(inner ? -1 : met); return; }
         }
+        // Ink a little farther from an open end lifts it too where the other end would else leave its note.
+        if (half && !cross && far === SP && Math.abs(shape[A ? 0 : 1][1] - (A || Z).y) > SP) { run(over, 2 * SP); return; }
         const svg = this.slurPath(...shape, q.dashed);
         if (wait) { this.overlay.push(svg); return; }
         s.late.push(svg);

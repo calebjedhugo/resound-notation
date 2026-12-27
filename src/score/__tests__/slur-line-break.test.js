@@ -15,9 +15,9 @@ const yAt = ([x0, y0, x1, y1, x2, y2, x3, y3], x) => {
 };
 
 /** Two lines of one bar each; a slur joins them. */
-const render = (voices, extra = {}) => {
+const render = (voices, extra = {}, width = 700) => {
   const div = document.createElement('div');
-  div.innerHTML = new ScoreRenderer({ lineBreaks: [0, 1] }).toSvg({ timeSignature: [4, 4], ...extra, voices }, 700);
+  div.innerHTML = new ScoreRenderer({ lineBreaks: [0, 1] }).toSvg({ timeSignature: [4, 4], ...extra, voices }, width);
   const num = (el, a) => Number(el.getAttribute(a));
   return [...div.querySelectorAll('.system')].map((sys) => [...sys.querySelectorAll('.staff')].map((st) => {
     const heads = [...st.querySelectorAll('.note-head')].map((h) => ({ x: num(h, 'x'), y: num(h, 'y') })).sort((a, b) => a.x - b.x);
@@ -111,6 +111,26 @@ describe('slurs across a line break', () => {
       expect(others).toHaveLength(4);
       for (const h of staff.heads) if (h.x + 12 > s.xa + 10 && h.x + 12 < s.xz - 10) expect(d * (s.at(h.x + 12) - h.y) * (others.includes(h) ? -1 : 1)).toBeGreaterThan(9);
     }
+  });
+
+  /** A line of sixteenths, `tail` the last of them, slurred to the next line; the first of these has an articulation. */
+  const sixteenths = (tail, width, articulation) => {
+    const first = 16 - tail.length;
+    const notes = [...Array(first).fill('G4'), ...tail].map((pitch, i) => ({ pitch, length: '1/16', stem: 'up', ...(i === first && { slurs: [start({ side: 'below' })], articulation }) }));
+    return render([voice('a', [...notes, q('G4', stop()), q('G4'), q('G4'), q('G4')])], {}, width)[0][0];
+  };
+
+  test.each([380, 420])('a low note more than a space from an open end does not pull it down, and the half goes round it, %i px', (width) => {
+    const { slurs: [s], heads } = sixteenths(['G4', 'G4', 'G4', 'G4', 'G4', 'C4'], width);
+    expect(s.yz).toBeCloseTo(sixteenths(Array(6).fill('G4'), width).slurs[0].yz, 0);
+    expect(s.at(heads[15].x + 12) - heads[15].y).toBeGreaterThan(10);
+  });
+
+  test.each([380, 420])('nor does the half then leave an accented note at its other end: rather the open end goes down, %i px', (width) => {
+    const { slurs: [s], heads } = sixteenths(['B4', 'E4', 'B3'], width, 'accent');
+    expect(s.ya - heads[13].y).toBeLessThan(30);
+    expect(s.yz).toBeGreaterThan(heads[15].y);
+    expect(s.at(heads[15].x + 12) - heads[15].y).toBeGreaterThan(10);
   });
 
   test('half of a slur between two hands lies on the staff of its own note', () => {
