@@ -155,6 +155,21 @@ describe('slur shape', () => {
     }
   });
 
+  test.each([
+    ['above', ['C5', 'F#5', 'E5', 'A5', 'D6', 'E6'], -25],
+    ['below', ['A4', 'E#4', 'F4', 'B3', 'G3', 'F3'], 25],
+  ])('%s a run with an accidental close to its start it passes near that, and does not bow deeply for it', (side, pitches, tip) => {
+    const run = pitches.map((pitch, i) => ({ pitch, length: '1/32', ...(i ? {} : start(side)), ...(i === pitches.length - 1 ? stop : {}) }));
+    const d = side === 'above' ? -1 : 1;
+    for (const width of [375, 430, 520]) {
+      const { signs: [sign], slurs: [slur] } = draw(one([...run, { length: '1/16' }, q('B4'), q('B4'), q('B4')]), width);
+      const by = slur.points.filter(([x]) => x > sign.x + 4 && x < sign.x + 13); // under or over an upright of the sharp
+      expect(by.length).toBeGreaterThan(0);
+      expect(Math.min(...by.map(([, y]) => d * (y - sign.y - tip)))).toBeGreaterThan(1);
+      expect(slur.bow).toBeLessThan(0.26 * (slur.xz - slur.xa));
+    }
+  });
+
   describe('between notes far apart', () => {
     const slope = (slur) => Math.abs(slur.yz - slur.ya) / (slur.xz - slur.xa);
     const eighths = (...pitches) => pitches.map((pitch) => ({ pitch, length: '1/8', beam: 'none' }));

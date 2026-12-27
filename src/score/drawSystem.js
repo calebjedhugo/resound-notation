@@ -110,6 +110,7 @@ const shrunk = (x, y, k) => ` transform="translate(${r1(x * (1 - k))} ${r1(y * (
 const SLUR_ROOM = 10 * SP; // ink so far beyond the ends of a slur cannot be in its way
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
+const END_NEAR = 1.75 * SP; // so near its end a slur may pass closer to ink, rather than bow deeply for it
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
 const STACK_SLOPE = 0.7; // the steepest way out from under them
 const STACK_LEFT = 1.5 * SP; // what must be left of a slur that makes way for such marks
@@ -2846,16 +2847,19 @@ export class SystemDrawer {
    * the side of the obstacle, up to `top`; only then an end moves, as `ends` says
    * by the obstacle's place and by how far the first end lies further in than the last.
    * Far from its ends it keeps a good distance (`pads`) if a modest bow gives it that.
+   * Ink close to an end would take a very deep bow, so once the ends are settled the
+   * bow is taken back until it is just clear of that, if `tight`.
    * Null: an end would have to go beyond `limit`. If no more than `spare` is wanting it stays there.
    * An end at the tip of a stem (`tips`) may go beyond it until it is level with the other end.
    */
-  fitSlur(start, stop, up, ink, { pads, top, ends, small, half, ease, limit = Infinity, spare = 0, tips = [] }) {
+  fitSlur(start, stop, up, ink, { pads, top, ends, small, half, ease, tight = false, limit = Infinity, spare = 0, tips = [] }) {
     const d = up ? -1 : 1;
     const [from, to] = ease(start, stop);
     const base = Math.min(top, this.plainBow(from, to, small, half));
+    const modest = Math.min(top, base * MODEST + 6) - base; // so much more leaves the bow at ease
     let [a, z, h1, h2] = [from, to, base, base];
     let p = 0;
-    const worst = (c1, c2) => {
+    const worst = (c1, c2, back) => {
       let [hit, at] = [0, 0];
       const [x1, y1, x2, y2] = this.bow(a, z, up, c1, c2);
       // As slurPoints, but this runs too often to make a list each time.
@@ -2864,11 +2868,13 @@ export class SystemDrawer {
         const y = q * a[1] + r * y1 + s * y2 + u * z[1];
         const near = Math.min(x - a[0], z[0] - x);
         if (near < 9) continue; // eslint-disable-line no-continue
-        const edge = up ? ink.topIn(x - 4, x + 4) : ink.bottomIn(x - 4, x + 4);
+        const close = back && tight && near < END_NEAR;
+        const wide = close ? 2 : 4;
+        const edge = up ? ink.topIn(x - wide, x + wide) : ink.bottomIn(x - wide, x + wide);
         const tied = ink.ties && edge === (up ? ink.ties.topIn(x - 4, x + 4) : ink.ties.bottomIn(x - 4, x + 4));
         const over = tied
           ? d * ((up ? ink.ties.topIn(x, x) : ink.ties.bottomIn(x, x)) - y) + Math.min(pads[p], NEST_FAR, NEST_NEAR + near * 0.1)
-          : d * (edge - y) + Math.min(pads[p], Math.max(4, near * 0.4));
+          : d * (edge - y) + (close ? SP / 4 : Math.min(pads[p], Math.max(4, near * 0.4)));
         if (over > hit) [hit, at] = [over, t];
       }
       return [hit, at];
@@ -2879,15 +2885,20 @@ export class SystemDrawer {
         // Something near an end lifts the bow in great steps: take back what is more than it needs.
         const bow = (part) => [h1, h2].map((h) => base + (h - base) * part);
         let [least, most] = [0, h1 > base || h2 > base ? 1 : 0];
+        if (tight && most) { // then a modest bow may do after all, and keep the good distance
+          const [last, part] = [p, Math.min(1, modest / (Math.max(h1, h2) - base))];
+          for (p = 0; p < last && worst(...bow(part), true)[0] >= 0.5;) p += 1;
+          if (p < last) most = part;
+        }
         for (let i = 0; i < 6 && most > least; i += 1) {
           const mid = (least + most) / 2;
-          if (worst(...bow(mid))[0] < 0.5) most = mid; else least = mid;
+          if (worst(...bow(mid), true)[0] < 0.5) most = mid; else least = mid;
         }
         [h1, h2] = bow(most);
         break;
       }
       const last = p === pads.length - 1;
-      const cap = last ? top : Math.min(top, base * MODEST + 6);
+      const cap = last ? top : base + modest;
       const fresh = h1 === base && h2 === base && cap > base + 0.5;
       if (fresh && worst(cap, cap)[0] >= 0.5) { // no lower bow will do either
         if (last) [h1, h2] = [cap, cap]; else p += 1;
@@ -3017,7 +3028,7 @@ export class SystemDrawer {
           for (const others of wait ? [undefined, 2] : cross ? [undefined] : [!(Z && Z.under), false]) {
             const ink = cross ? this.crossInk(q, wait ? null : s, others, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
             for (const m of round) if (m) ink.add(m.x - m.w, m.x + m.w, Math.min(m.foot, m.edge), Math.max(m.foot, m.edge));
-            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : others ? { limit: 2 * SP } : {});
+            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : { tight: !grace && !stacks.length, ...(others && { limit: 2 * SP }) });
             if (shape) return { shape, ink: cross || others || (Z && Z.under) ? ink : null };
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
