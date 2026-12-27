@@ -154,34 +154,30 @@ export class Skyline {
     this.boxes = [];
   }
 
-  range(a, b) {
-    const n = this.top.length;
-    const lo = Math.min(n - 1, Math.max(0, Math.floor((Math.min(a, b) - this.x0) / this.step)));
-    const hi = Math.min(n - 1, Math.max(0, Math.floor((Math.max(a, b) - this.x0) / this.step)));
-    return [lo, hi];
-  }
+  /** The sample that holds x. */
+  index(x) { return Math.min(this.top.length - 1, Math.max(0, Math.floor((x - this.x0) / this.step))); }
 
   /** `tag` says what some ink is: { voice, at } for what belongs to one voice, with { slur } or { tie } if it is one, { markOf: entry } for an articulation, { accidentalOf: entry }, { stemOf: entry }, { beamOf: beam }, { floatsFrom: beat } for the strokes between two chords. */
   add(x0, x1, y0, y1, tag) {
     if (this.partial) { if (x1 < this.x0 || x0 > this.x1) return; } else this.boxes.push({ x0, x1, y0, y1, ...tag });
-    const [lo, hi] = this.range(x0, x1);
-    for (let i = lo; i <= hi; i += 1) {
+    const hi = this.index(Math.max(x0, x1));
+    for (let i = this.index(Math.min(x0, x1)); i <= hi; i += 1) {
       if (y0 < this.top[i]) this.top[i] = y0;
       if (y1 > this.bottom[i]) this.bottom[i] = y1;
     }
   }
 
   topIn(x0, x1) {
-    const [lo, hi] = this.range(x0, x1);
+    const hi = this.index(Math.max(x0, x1));
     let v = Infinity;
-    for (let i = lo; i <= hi; i += 1) if (this.top[i] < v) v = this.top[i];
+    for (let i = this.index(Math.min(x0, x1)); i <= hi; i += 1) if (this.top[i] < v) v = this.top[i];
     return v;
   }
 
   bottomIn(x0, x1) {
-    const [lo, hi] = this.range(x0, x1);
+    const hi = this.index(Math.max(x0, x1));
     let v = -Infinity;
-    for (let i = lo; i <= hi; i += 1) if (this.bottom[i] > v) v = this.bottom[i];
+    for (let i = this.index(Math.min(x0, x1)); i <= hi; i += 1) if (this.bottom[i] > v) v = this.bottom[i];
     return v;
   }
 

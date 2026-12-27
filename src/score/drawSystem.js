@@ -332,8 +332,14 @@ const marksOf = (e) => e.el || e.src;
 /** How far along a tie, from 0 to 1, the point t of its curve lies: its arms are 0.2 of its length. */
 const tieRun = (t) => 0.6 * t + 1.2 * t * t - 0.8 * t ** 3;
 /** The control values of the part of a cubic curve between t0 and t1. */
-const curvePart = (values, t0, t1) => [[t0, t0, t0], [t0, t0, t1], [t0, t1, t1], [t1, t1, t1]]
-  .map((ts) => ts.reduce((v, t) => v.slice(1).map((next, i) => v[i] + (next - v[i]) * t), values)[0]);
+const curvePart = ([p, q, r, s], t0, t1) => {
+  const between = (a, b, t) => a + (b - a) * t;
+  const at = (t, u, v) => {
+    const middle = between(q, r, t);
+    return between(between(between(p, q, t), middle, u), between(middle, between(r, s, t), u), v);
+  };
+  return [at(t0, t0, t0), at(t0, t0, t1), at(t0, t1, t1), at(t1, t1, t1)];
+};
 
 /** Is the note printed with a stem? */
 const hasStem = (e) => e.value.stem && marksOf(e).stem !== 'none';
@@ -2461,7 +2467,7 @@ export class SystemDrawer {
         m.ink[3] += out;
       }
       if (tries && !afterSlurs) {
-        e.stack = { above, edge: above ? e.top : e.bottom, marks, cleared: new Set(), seen: new Set(t.sky.boxes) };
+        e.stack = { above, edge: above ? e.top : e.bottom, marks, cleared: new Set(), seen: t.sky.boxes.length };
         continue; // eslint-disable-line no-continue
       }
       this.showStack(t, e, marks);
@@ -2485,7 +2491,7 @@ export class SystemDrawer {
   /** Did these slurs all make way for the note's stack, and has nothing else come where it stands? */
   madeWay(t, { stack }, slurs) {
     const meets = (b) => stack.marks.some(({ ink: [x0, x1, y0, y1] }) => b.x0 < x1 && b.x1 > x0 && b.y0 < y1 && b.y1 > y0);
-    return slurs.every((q) => stack.cleared.has(q)) && !t.sky.boxes.some((b) => !stack.seen.has(b) && !slurs.includes(b.slur) && meets(b));
+    return slurs.every((q) => stack.cleared.has(q)) && !t.sky.boxes.slice(stack.seen).some((b) => !slurs.includes(b.slur) && meets(b));
   }
 
   /**
@@ -2979,7 +2985,7 @@ export class SystemDrawer {
     const [x1, y1, x2, y2] = this.bow(from, to, up, h1, h2);
     const [xa, ya] = from;
     const [xz, yz] = to;
-    return bezier(Math.max(12, Math.ceil((xz - xa) / 5))).map(([a, b, c, d, t]) => [a * xa + b * x1 + c * x2 + d * xz, a * ya + b * y1 + c * y2 + d * yz, t]);
+    return bezier(Math.max(12, Math.ceil((xz - xa) / 5))).map((k) => [k[0] * xa + k[1] * x1 + k[2] * x2 + k[3] * xz, k[0] * ya + k[1] * y1 + k[2] * y2 + k[3] * yz, k[4]]);
   }
 
   /** Height of the control points of a slur that has nothing in its way, or only ties (`tied`). */
@@ -3010,9 +3016,9 @@ export class SystemDrawer {
       let [hit, at] = [0, 0];
       const [x1, y1, x2, y2] = this.bow(a, z, up, c1, c2);
       // As slurPoints, but this runs too often to make a list each time.
-      for (const [q, r, s, u, t] of bezier(Math.max(12, Math.ceil((z[0] - a[0]) / 5)))) {
-        const x = q * a[0] + r * x1 + s * x2 + u * z[0];
-        const y = q * a[1] + r * y1 + s * y2 + u * z[1];
+      for (const k of bezier(Math.max(12, Math.ceil((z[0] - a[0]) / 5)))) {
+        const x = k[0] * a[0] + k[1] * x1 + k[2] * x2 + k[3] * z[0];
+        const y = k[0] * a[1] + k[1] * y1 + k[2] * y2 + k[3] * z[1];
         const near = Math.min(x - a[0], z[0] - x);
         if (near < 9) continue; // eslint-disable-line no-continue
         const close = back && tight && near < END_NEAR;
@@ -3022,7 +3028,7 @@ export class SystemDrawer {
         const over = tied
           ? d * ((up ? ink.ties.topIn(x, x) : ink.ties.bottomIn(x, x)) - y) + Math.min(NEST_FAR, NEST_NEAR + near * 0.1)
           : d * (edge - y) + (close ? SP / 4 : Math.min(pads[p], Math.max(4, near * 0.4)));
-        if (over > hit) [hit, at] = [over, t];
+        if (over > hit) { hit = over; at = k[4]; }
       }
       return [hit, at];
     };
@@ -5273,8 +5279,8 @@ export class SystemDrawer {
     let top = Infinity;
     let bottom = -Infinity;
     for (const s of shown) {
-      for (const v of s.sky.top) if (v < Infinity) top = Math.min(top, s.y + v * s.k);
-      for (const v of s.sky.bottom) if (v > -Infinity) bottom = Math.max(bottom, s.y + v * s.k);
+      top = Math.min(top, s.y + s.sky.topIn(-Infinity, Infinity) * s.k);
+      bottom = Math.max(bottom, s.y + s.sky.bottomIn(-Infinity, Infinity) * s.k);
     }
     this.top = top;
     this.bottom = bottom;
