@@ -320,3 +320,30 @@ test('a mark that others send lower keeps two spaces from high notes of the next
   const top = Math.min(...inks(low, '.note-head').map((o) => o.y0));
   expect(top - bottom).toBeGreaterThanOrEqual(2 * SP - 0.5);
 });
+
+describe('a dynamic written after the last note of a bar', () => {
+  const wide = note('A4').replace('<duration>64', '<duration>256').replace('quarter', 'whole');
+  const music = song(bar(dyn('p'), wedge('crescendo'), wide, wedge('stop'), dyn('f')), bar(dyn('mp'), ...high), bar(...high, dyn('f')), quietBar());
+
+  test.each(WIDTHS)('stands before the barline, after its hairpin, at %i px', (width) => {
+    const systems = draw(music, width);
+    const [first] = systems;
+    const [line] = first.barlines.filter((x) => x > first.dynamics[0].x1);
+    expect(first.dynamics.map((d) => d.text).slice(0, 2)).toEqual(['p', 'f']);
+    expect(first.dynamics[1].x1).toBeLessThan(line);
+    expect(line - first.dynamics[1].x1).toBeLessThan(1.5 * SP);
+    expect(first.hairpins[0].x1).toBeLessThan(first.dynamics[1].x0);
+    expect(systems.flatMap((s) => s.dynamics).map((d) => d.text)).toEqual(['p', 'f', 'mp', 'f']);
+  });
+
+  test('is no part of the dynamic on the next beat', () => {
+    const [{ dynamics: [, f, mp], barlines }] = draw(music, 1000);
+    expect(barlines.some((x) => x > f.x1 && x < mp.x0)).toBe(true);
+  });
+
+  test('ends its own line of music, not the next', () => {
+    const [first, second] = draw(music, 1000, { lineBreaks: [0, 1] });
+    expect(first.dynamics.map((d) => d.text)).toEqual(['p', 'f']);
+    expect(second.dynamics[0].text).toBe('mp');
+  });
+});

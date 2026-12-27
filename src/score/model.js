@@ -233,11 +233,13 @@ export function buildModel(input) {
       for (const m of voice.markers) {
         const { el } = m;
         // A mark at the very end of the piece, or of a bar, stays in it.
-        let bi = barAt(m.at);
+        // A dynamic there comes after the last note, just before the barline.
+        const at = el.atEnd && el.dynamic !== undefined ? m.at - 2 * EPS : m.at;
+        let bi = barAt(at);
         const closes = el.atEnd || el.stop || el.ottava === 'stop' || el.line === 'stop' || el.barline;
-        if (closes && bi > 0 && Math.abs(bars[bi].start - m.at) < EPS) bi -= 1;
+        if (closes && bi > 0 && Math.abs(bars[bi].start - at) < EPS) bi -= 1;
         const rec = {
-          el, beat: Math.min(m.at - bars[bi].start, bars[bi].beats), at: m.at, bar: bi, staff, voice,
+          el, beat: Math.min(at - bars[bi].start, bars[bi].beats), at, bar: bi, staff, voice,
         };
         if (el.clef) clefs.push({ at: m.at, clef: el.clef });
         else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature, shown: el.hidden ? 'C' : el.keySignature, hidden: Boolean(el.hidden), mode: el.keyMode });
