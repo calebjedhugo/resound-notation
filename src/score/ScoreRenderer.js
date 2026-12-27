@@ -17,20 +17,25 @@ import {
 import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
-import { GLYPHS, FU, textWidth } from './metrics.js';
+import { textWidth } from './metrics.js';
 import { footnoteBar, footnoteBlock, FOOTNOTE_AIR } from './footnotes.js';
 import { noteMarkOf } from '../lib/noteMarks.js';
+import { defsOf, lineSvg, openSvg } from './svgText.js';
+import { ScoreView } from './ScoreView.js';
+
+export { FONT_STACK } from './svgText.js';
 
 const EPS = 1e-4;
 const FACE_SLACK = 1.09; // the face that shows the names may run wider than Times
 const NAMES_SHARE = 0.25; // of a line's width, the most that full names may take
-export const FONT_STACK = "'Times New Roman', Times, 'Liberation Serif', serif";
 // 1.75 mm to a staff space at 96 dpi, as in NotationRenderer.
 const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
 
 // What it costs a slur, in quarter notes of length, to end in another voice or on another staff.
 const VOICE_FEE = 4;
 const STAFF_FEE = 8;
+
+const LARGE = 4000; // notes and rests; see `virtualize`
 
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
 const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
@@ -121,6 +126,10 @@ export class ScoreRenderer {
    * @param {boolean} [options.measureNumbers=true] - at every line start, or at every
    *   bar if the song's own `measureNumbers` says so
    * @param {boolean} [options.title=true] - print title and composer
+   * @param {boolean} [options.virtualize] - `render()` keeps only the lines near the window
+   *   in the page; by default for scores of more than 4000 notes and rests
+   * @param {(change: {added: SVGGElement[], removed: SVGGElement[]}) => void} [options.onLines] -
+   *   called when `render()`, scrolling or `showBar()` has put lines (`g.system`) in the page or taken them out
    */
   constructor(options = {}) {
     this.options = {
@@ -130,6 +139,7 @@ export class ScoreRenderer {
   }
 
   setSong(song) {
+    if (this.view) this.view.fill();
     this.song = song;
     this.model = buildModel(song);
     gatherRests(this.model, this.options.multiMeasureRests);
@@ -830,6 +840,12 @@ export class ScoreRenderer {
    * @returns {{ width:number, height:number, viewBox:string, body:string, systems:Array }}
    */
   layout(cssWidth) {
+    if (this.view) this.view.fill(); // its lines share their notes with the new ones
+    return this.layoutAt(...this.fit(cssWidth));
+  }
+
+  /** The width of the lines in the units of the drawing, and CSS px to a unit. */
+  fit(cssWidth) {
     const k = this.options.scale * BASE_SCALE;
     // A bar wider than the window, its columns as close as they can stand, makes
     // the whole score a little smaller; past that, only the line that holds it
@@ -839,52 +855,66 @@ export class ScoreRenderer {
     this.shortNames = false;
     this.shortNames = this.barNeeds(0) > cssWidth / k || this.nameWidth(true) > (cssWidth / k) * NAMES_SHARE;
     const fit = Math.min(k, Math.max(this.options.minScale * k, cssWidth / Math.max(this.needed, this.barNeeds(0))));
-    return this.layoutAt(cssWidth / fit, fit);
+    return [cssWidth / fit, fit];
   }
 
   layoutAt(units, k) {
+    const plan = this.plan(units, k);
+    plan.lines.forEach((line) => this.drawLine(plan, line));
+    const height = this.stack(plan);
+    const { lines, right, used } = plan;
+    return {
+      k,
+      width: right * k,
+      height: height * k,
+      viewBox: `0 0 ${Math.ceil(right)} ${height}`,
+      body: `<defs>${defsOf(used)}</defs>${plan.heading}${lines.map(lineSvg).join('')}`,
+      systems: lines.map(({ sys, y, scale, top, foot }) => ({ ...sys, svg: undefined, y, scale, top, bottom: foot - y })),
+    };
+  }
+
+  /** The breaks and the horizontal places of all lines; nothing is drawn yet but the title. */
+  plan(units, k) {
     const width = Math.max(300, units);
     this.used = new Set();
     this.pixels = k * (this.options.pixelRatio || globalThis.devicePixelRatio || 1);
     const usable = width - 4;
     const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i, last) => usable - this.preludeWidth(i, last) - this.nameWidth(i === 0));
-    let y = 0;
-    const right = width;
-    const parts = [];
-    if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
-    const lines = systems.map((range) => new SystemDrawer(this, range, this.options).prepare(usable));
-    this.shareSpanners(lines);
-    this.breakHairpins(lines);
-    const placed = systems.map((range, i) => {
-      const drawer = lines[i];
-      const sys = { ...drawer.draw(usable), ...this.songBars(range) };
-      const ratio = (width - 4) / sys.right;
-      const q = ratio > 0.999 ? 1 : ratio;
-      const top = y - sys.top * q + 6;
-      parts.push(`<g class="system" data-start-measure="${sys.firstBar}" data-end-measure="${sys.lastBar}" transform="translate(2 ${Math.round(top)})${q < 1 ? ` scale(${q.toFixed(4)})` : ''}">${sys.svg}</g>`);
-      const foot = this.drawFootnotes(parts, sys, top + sys.bottom * q, usable, drawer);
-      y = foot + this.options.systemGap;
-      return { ...sys, svg: undefined, y: top, scale: q, top: sys.top * q, bottom: foot - top };
-    });
-    const height = Math.ceil(y - this.options.systemGap + 12);
-    const defs = [...this.used].map((n) => `<path id="rs-${n}" transform="scale(${FU} ${-FU})" d="${GLYPHS[n].d}"${GLYPHS[n].fillRule ? ` fill-rule="${GLYPHS[n].fillRule}"` : ''}/>`).join('');
-    return {
-      k, width: right * k, height: height * k, viewBox: `0 0 ${Math.ceil(right)} ${height}`, body: `<defs>${defs}</defs>${parts.join('')}`, systems: placed,
-    };
+    const options = { ...this.options }; // lines may be drawn after a change in them
+    const heading = [];
+    const start = this.options.title && (this.song.title || this.song.composer) ? this.drawTitle(heading, width) : 0;
+    const drawers = systems.map((range) => new SystemDrawer(this, range, options).prepare(usable));
+    this.shareSpanners(drawers);
+    this.breakHairpins(drawers);
+    const lines = drawers.map((drawer, i) => ({ drawer, ...this.songBars(systems[i]) }));
+    return { k, right: width, usable, used: this.used, heading: heading.join(''), start, lines };
   }
 
-  /** The footnotes of a system from `y` down, on the left edge of the lines without names. Returns where they end. */
-  drawFootnotes(parts, { firstBar, lastBar }, y, usable, drawer) {
+  /** Draws one line of a plan. The lines may come in any order. */
+  drawLine({ usable, right }, line) {
+    const { drawer, firstBar, lastBar } = line;
+    const sys = { ...drawer.draw(usable), firstBar, lastBar };
+    const ratio = (right - 4) / sys.right;
+    const scale = ratio > 0.999 ? 1 : ratio;
     const x = this.nameWidth(false);
-    let foot = y;
-    for (const { note, bar } of this.footnotes) {
-      if (bar < firstBar || bar > lastBar) continue; // eslint-disable-line no-continue
-      const { svg, h } = footnoteBlock(note, usable - x, (runs) => drawer.textLine(runs));
-      foot += foot === y ? FOOTNOTE_AIR.music : FOOTNOTE_AIR.note;
-      parts.push(`<g class="footnote" transform="translate(${Math.round(x) + 2} ${Math.round(foot)})">${svg}</g>`);
-      foot += h;
+    const notes = this.footnotes.filter(({ bar }) => bar >= firstBar && bar <= lastBar)
+      .map(({ note }) => ({ x, ...footnoteBlock(note, usable - x, (runs) => drawer.textLine(runs)) }));
+    Object.assign(line, { sys, scale, top: sys.top * scale, low: sys.bottom * scale, notes });
+  }
+
+  /** Sets the lines of a plan, each with its footnotes, one under the other. Returns the height of the whole. */
+  stack({ lines, start }) {
+    let y = start;
+    for (const line of lines) {
+      line.y = y - line.top + 6;
+      line.foot = line.y + line.low;
+      line.notes.forEach((note, i) => {
+        note.y = line.foot + (i ? FOOTNOTE_AIR.note : FOOTNOTE_AIR.music);
+        line.foot = note.y + note.h;
+      });
+      y = line.foot + this.options.systemGap;
     }
-    return foot;
+    return Math.ceil(y - this.options.systemGap + 12);
   }
 
   /** Bars of the model, counted as the song counts them: several rests may print as one bar. */
@@ -922,22 +952,37 @@ export class ScoreRenderer {
   toSvg(song, cssWidth) {
     if (song) this.setSong(song);
     const l = this.layout(cssWidth || this.options.width || 900);
-    return `<svg xmlns="http://www.w3.org/2000/svg" class="notation score" width="${l.width.toFixed(2)}" height="${l.height.toFixed(2)}" viewBox="${l.viewBox}" fill="currentColor" font-weight="normal" font-style="normal" letter-spacing="0" font-family="${FONT_STACK}">${l.body}</svg>`;
+    return `${openSvg(l)}${l.body}</svg>`;
   }
 
+  /**
+   * Draws the score in its container and follows the container's width. A large score
+   * keeps only the lines near the window in the page (see `virtualize`).
+   * @param {Object} [song] - by default the one it has
+   * @returns {SVGSVGElement}
+   */
   render(song) {
+    const { container, view } = this;
+    if (view) view.stop();
+    this.view = null;
     if (song) this.setSong(song);
-    const { container } = this;
     if (!container) throw new Error('render() needs a container; use toSvg() without one.');
     const width = this.options.width || container.clientWidth || 900;
     this.shownWidth = width;
+    const removed = linesIn(this.svg);
     const began = performance.now();
-    container.innerHTML = this.toSvg(null, width);
-    const svg = container.firstElementChild;
-    svg.style.cssText = 'display:block;width:100%;height:auto';
+    if (this.options.virtualize ?? this.isLarge()) {
+      this.view = new ScoreView(this, this.plan(...this.fit(width)), song || !view ? undefined : view.place);
+    } else {
+      container.innerHTML = this.toSvg(null, width);
+      container.firstElementChild.style.cssText = 'display:block;width:100%;height:auto';
+    }
+    this.svg = container.firstElementChild;
     this.cost = performance.now() - began;
-    if (!this.options.width && !this.observer && typeof ResizeObserver !== 'undefined') {
+    if ((!this.options.width || this.view) && !this.observer && typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver(() => {
+        if (this.view) this.view.update();
+        if (this.options.width) return;
         const reflow = () => {
           this.frame = null;
           this.timer = null;
@@ -951,18 +996,48 @@ export class ScoreRenderer {
       });
       this.observer.observe(container);
     }
-    return container.firstElementChild;
+    this.tellLines(linesIn(this.svg), removed);
+    return this.svg;
+  }
+
+  isLarge() { return this.model.voices.reduce((sum, voice) => sum + voice.events.length, 0) > LARGE; }
+
+  tellLines(added, removed) {
+    const { onLines } = this.options;
+    if (onLines && (added.length || removed.length)) onLines({ added, removed });
+  }
+
+  /**
+   * Scrolls to the line that holds a bar, whether or not it is in the page yet.
+   * @param {number} bar - 0-based, as the song counts them
+   * @param {Object} [options] - as for `Element.scrollIntoView()`
+   * @param {'start'|'center'|'end'|'nearest'} [options.block='nearest'] - 'nearest' moves nothing if the line already shows
+   * @param {'auto'|'instant'|'smooth'} [options.behavior='auto'] - 'smooth' only where every line on the way has been drawn
+   * @returns {SVGGElement|null} the line, `g.system`, now in the page; null if there is no such bar
+   */
+  showBar(bar, { block = 'nearest', behavior = 'auto' } = {}) {
+    const exact = !this.view || this.view.want(bar);
+    const line = linesIn(this.svg).find((g) => bar >= g.dataset.startMeasure && bar <= g.dataset.endMeasure);
+    if (!line) return null;
+    if (line.scrollIntoView) line.scrollIntoView({ block, inline: 'nearest', behavior: exact ? behavior : 'instant' });
+    if (this.view) this.view.update();
+    return line;
   }
 
   destroy() {
     if (this.observer) this.observer.disconnect();
     if (this.frame) cancelAnimationFrame(this.frame);
     clearTimeout(this.timer);
+    if (this.view) this.view.stop();
     this.observer = null;
     this.frame = null;
+    this.view = null;
+    this.svg = null;
     if (this.container) this.container.innerHTML = '';
   }
 }
+
+const linesIn = (svg) => (svg ? [...svg.querySelectorAll('.system')] : []);
 
 /** Does a staff print no lines somewhere under this line? */
 function bareIn(staff, { from, to }) {

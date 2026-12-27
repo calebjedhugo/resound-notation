@@ -64,6 +64,20 @@ score.destroy();
 
 `report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`, `lineBreaks` (fixed line starts). `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
 
+### Large scores
+
+A score of more than 4000 notes and rests, which would take about half a second to redraw, keeps only the lines near the window in the page. The others are drawn when the browser has time and come in as the reader scrolls (the window or an element around the container). A change of width keeps the bar at the top of the window in place, and printing gets the whole score. `virtualize: true` or `false` decides it yourself; `layout()` and `toSvg()` are always complete.
+
+```js
+const score = new ScoreRenderer({
+  container,
+  onLines: ({ added, removed }) => { /* g.system elements, with data-start-measure and data-end-measure; one that comes back is new */ },
+});
+const line = score.showBar(120, { block: 'center' }); // 0-based; scrolls there, returns its g.system
+```
+
+`showBar()` takes the options of `scrollIntoView()`; by default it moves only if the line does not show. Both work for small scores too, so one code path does. Handle clicks on the container, not on single notes. Find-in-page, text selection and screen readers reach only the lines that are in the page; `virtualize: false` gives them all.
+
 Use `NotationRenderer` for interactive snippets, polymetric voices and hymns; `ScoreRenderer` for anything with several instruments, or with mid-piece clef and key changes.
 
 ## Subpath exports

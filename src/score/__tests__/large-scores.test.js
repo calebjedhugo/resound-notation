@@ -1,0 +1,258 @@
+/** @jest-environment jsdom */
+import { ScoreRenderer } from '../ScoreRenderer.js';
+
+/** A melody of so many bars, of one quarter-note figure; every bar is a little different in height. */
+const song = (bars, extra = {}) => ({
+  title: 'Long',
+  timeSignature: [4, 4],
+  voices: ['a', 'b'].map((id) => ({
+    id, staff: id, clef: 'treble', name: 'Violin', abbreviation: 'V.', notes: Array.from({ length: bars }, (_, i) => ['C5', i % 7 ? 'E5' : 'E7', 'G4', i % 5 ? 'B4' : 'B2'].map((pitch) => ({ pitch, length: '1/4' }))).flat(),
+  })),
+  ...extra,
+});
+
+/** jsdom lays nothing out: this stands in for a window of 600 px with the container 100 px below the top of the page. */
+const page = { width: 500, scroll: 0, most: Infinity };
+const HEADER = 100;
+const scroller = () => document.scrollingElement || document.documentElement;
+const rects = jest.spyOn(Element.prototype, 'getBoundingClientRect');
+
+const mount = (options, container = document.body.appendChild(document.createElement('div'))) => {
+  Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => page.width });
+  const changes = [];
+  const renderer = new ScoreRenderer({ container, virtualize: true, onLines: (c) => changes.push(c), ...options });
+  const lines = () => [...container.querySelectorAll('.system')];
+  return { container, renderer, changes, lines, first: () => lines().map((l) => Number(l.dataset.startMeasure)) };
+};
+/** Where a line begins on the screen: its place in the SVG, as the reader sees it. */
+const placeOf = (line) => {
+  const svg = line.ownerSVGElement;
+  const y = Number(/translate\(\S+ (-?\d+)/.exec(line.getAttribute('transform'))[1]);
+  return svg.getBoundingClientRect().top + y * (page.width / Number(svg.getAttribute('viewBox').split(' ')[2]));
+};
+const scrollTo = (y) => { scroller().scrollTop = y; window.dispatchEvent(new Event('scroll')); };
+/** The lines of layout(), as the page would hold them. */
+const whole = (theSong, width, options) => {
+  const { body, viewBox } = new ScoreRenderer(options).setSong(theSong).layout(width);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.innerHTML = body;
+  return { viewBox, svg };
+};
+const texts = (svg) => [...svg.children].slice(1).map((e) => e.outerHTML);
+const glyphs = (svg) => [...svg.querySelectorAll('defs path')].map((p) => p.id).sort();
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  window.innerHeight = 600;
+  Object.assign(page, { width: 500 });
+  scroller().scrollTop = 0;
+  rects.mockImplementation(function rect() {
+    if (!this.matches('svg.score')) return { top: 0, bottom: 0, left: 0, width: 0 };
+    const [, , w, h] = this.getAttribute('viewBox').split(' ').map(Number);
+    const top = HEADER - scroller().scrollTop;
+    return { top, bottom: top + (h * page.width) / w, left: 0, width: page.width };
+  });
+});
+afterEach(() => { jest.useRealTimers(); document.body.innerHTML = ''; });
+afterAll(() => rects.mockRestore());
+
+describe('which scores', () => {
+  test('a small score is in the page completely, exactly as toSvg() writes it', () => {
+    const { container, renderer, lines, changes } = mount({ virtualize: undefined });
+    const small = song(40);
+    renderer.render(small);
+    const as = document.createElement('div');
+    as.innerHTML = new ScoreRenderer().toSvg(small, 500);
+    as.firstElementChild.style.cssText = container.firstElementChild.style.cssText;
+    expect(container.innerHTML).toBe(as.innerHTML);
+    expect(changes).toEqual([{ added: lines(), removed: [] }]);
+    renderer.destroy();
+  });
+
+  test('a large one is not, unless it is asked for', () => {
+    const large = song(550);
+    const auto = mount({ virtualize: undefined });
+    auto.renderer.render(large);
+    expect(auto.lines().length).toBeLessThan(10);
+    auto.renderer.destroy();
+    const all = mount({ virtualize: false });
+    all.renderer.render(large);
+    expect(all.lines().length).toBeGreaterThan(100);
+    all.renderer.destroy();
+  });
+});
+
+describe('a score with only the lines near the window in the page', () => {
+  test('ends up with the lines, places, height and glyphs of layout(), at any width', () => {
+    const notes = { footnotes: [{ text: '* A note.', from: 3, to: 3 }, { text: '** Another.', from: 3, to: 3 }] };
+    const theSong = song(120, notes);
+    const { container, renderer } = mount();
+    renderer.render(theSong);
+    for (const width of [500, 320, 900]) {
+      page.width = width;
+      renderer.render();
+      jest.runAllTimers();
+      window.dispatchEvent(new Event('beforeprint'));
+      const svg = container.firstElementChild;
+      const expected = whole(song(120, notes), width);
+      expect(svg.getAttribute('viewBox')).toBe(expected.viewBox);
+      expect(texts(svg)).toEqual(texts(expected.svg));
+      expect(glyphs(svg)).toEqual(glyphs(expected.svg));
+      expect(svg.querySelectorAll('.footnote')).toHaveLength(2);
+      window.dispatchEvent(new Event('afterprint'));
+      expect(container.querySelectorAll('.system').length).toBeLessThan(expected.svg.querySelectorAll('.system').length);
+    }
+    renderer.destroy();
+  });
+
+  test('the lines in the window are there at once, wherever it goes, and hold their glyphs', () => {
+    const { container, renderer, lines, first } = mount();
+    renderer.render(song(300));
+    expect(first()[0]).toBe(0);
+    const end = () => scroller().scrollTop + container.firstElementChild.getBoundingClientRect().bottom - 600;
+    for (const y of [9000, 9300, 2000, Infinity, 0]) {
+      scrollTo(Math.min(y, end()));
+      const shown = lines().map(placeOf).filter((at) => at > -200 && at < 800);
+      expect(Math.min(...shown)).toBeLessThan(y ? 60 : 200);
+      expect(Math.max(...shown)).toBeGreaterThan(400);
+      const ids = new Set(glyphs(container));
+      for (const use of container.querySelectorAll('.system use')) expect(ids).toContain(use.getAttribute('href').slice(1));
+      expect(lines().length).toBeLessThan(25);
+    }
+    renderer.destroy();
+  });
+
+  test('what the reader sees does not move while the rest is drawn', () => {
+    const { renderer, lines, container } = mount();
+    renderer.render(song(300));
+    scrollTo(9000);
+    const line = lines().find((l) => placeOf(l) > 0);
+    const [at, height] = [placeOf(line), container.firstElementChild.getAttribute('height')];
+    jest.runAllTimers();
+    expect(container.firstElementChild.getAttribute('height')).not.toBe(height);
+    expect(line.isConnected).toBe(true);
+    expect(Math.abs(placeOf(line) - at)).toBeLessThan(2);
+    renderer.destroy();
+  });
+
+  test('the bar at the top of the window stays there through changes of width', () => {
+    const { renderer, lines } = mount();
+    renderer.render(song(300));
+    scrollTo(9000);
+    const topLine = () => lines().filter((l) => placeOf(l) < 200).pop();
+    const bar = Number(topLine().dataset.startMeasure);
+    for (const width of [400, 330, 900, 640, 500]) {
+      page.width = width;
+      window.dispatchEvent(new Event('resize')); // the music is scaled, before it is broken anew
+      renderer.render();
+      jest.advanceTimersByTime(30);
+      const { startMeasure, endMeasure } = lines().find((l) => Number(l.dataset.endMeasure) >= bar).dataset;
+      const line = lines().find((l) => l.dataset.startMeasure === startMeasure);
+      expect([Number(startMeasure) <= bar, Number(endMeasure) >= bar]).toEqual([true, true]);
+      expect(Math.abs(placeOf(line))).toBeLessThan(200);
+    }
+    expect(Number(topLine().dataset.startMeasure)).toBe(bar);
+    renderer.destroy();
+  });
+
+  test('scrolls in an element around it too', () => {
+    const box = document.body.appendChild(document.createElement('div'));
+    box.style.overflowY = 'auto';
+    Object.defineProperty(box, 'scrollHeight', { value: 1e5 });
+    Object.defineProperty(box, 'clientHeight', { value: 300 });
+    rects.mockImplementation(function rect() {
+      if (this === box) return { top: 50, bottom: 350, left: 0, width: 500 };
+      if (!this.matches('svg.score')) return { top: 0, bottom: 0, left: 0, width: 0 };
+      return { top: 50 - box.scrollTop, bottom: 1e5, left: 0, width: page.width };
+    });
+    const { renderer, lines } = mount({}, box.appendChild(document.createElement('div')));
+    renderer.render(song(300));
+    box.scrollTop = 9000;
+    box.dispatchEvent(new Event('scroll'));
+    const shown = lines().map(placeOf).filter((at) => at > -100 && at < 350);
+    expect(shown.length).toBeGreaterThan(1);
+    expect(scroller().scrollTop).toBe(0);
+    renderer.destroy();
+  });
+
+  test('onLines tells of every line that comes or goes', () => {
+    const { renderer, changes, lines } = mount();
+    const there = new Set();
+    const follow = () => { for (const { added, removed } of changes.splice(0)) { removed.forEach((l) => expect(there.delete(l)).toBe(true)); added.forEach((l) => there.add(l)); } };
+    const agree = () => { follow(); expect([...there].sort((a, b) => a.dataset.startMeasure - b.dataset.startMeasure)).toEqual(lines()); };
+    renderer.render(song(200));
+    agree();
+    for (const y of [3000, 3500, 12000]) { scrollTo(y); agree(); jest.runAllTimers(); agree(); }
+    page.width = 700;
+    renderer.render();
+    agree();
+    renderer.destroy();
+  });
+
+  test('layout(), toSvg() and another song are not disturbed by lines that still wait', () => {
+    const { renderer, container } = mount();
+    const theSong = song(60);
+    renderer.render(theSong);
+    expect(renderer.toSvg(null, 800)).toBe(new ScoreRenderer().toSvg(theSong, 800));
+    jest.runAllTimers();
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(texts(container.firstElementChild)).toEqual(texts(whole(theSong, 500).svg));
+    window.dispatchEvent(new Event('afterprint'));
+    renderer.render(song(80));
+    renderer.setSong(song(3)); // not shown yet
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(texts(container.firstElementChild)).toEqual(texts(whole(song(80), 500).svg));
+    renderer.destroy();
+  });
+
+  test('destroy() leaves nothing behind, also between two others on the page', () => {
+    const [one, two] = [mount(), mount()];
+    one.renderer.render(song(100));
+    two.renderer.render(song(100));
+    one.renderer.destroy();
+    one.changes.length = 0;
+    scrollTo(4000);
+    jest.runAllTimers();
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(one.container.innerHTML).toBe('');
+    expect(one.changes).toEqual([]);
+    expect(two.lines().length).toBeGreaterThan(20);
+    two.renderer.destroy();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
+describe('showBar()', () => {
+  let scrolled;
+  beforeEach(() => { scrolled = []; Element.prototype.scrollIntoView = function into(options) { scrolled.push([this, options]); scroller().scrollTop += placeOf(this); }; });
+  afterEach(() => { delete Element.prototype.scrollIntoView; });
+
+  test.each([true, false])('brings the line of a bar into the window and returns it (virtualize: %s)', (virtualize) => {
+    const { renderer, container } = mount({ virtualize });
+    renderer.render(song(200));
+    for (const bar of [150, 3, 199]) {
+      const line = renderer.showBar(bar, { block: 'start' });
+      expect(Number(line.dataset.startMeasure)).toBeLessThanOrEqual(bar);
+      expect(Number(line.dataset.endMeasure)).toBeGreaterThanOrEqual(bar);
+      expect(container.contains(line)).toBe(true);
+      expect(Math.abs(placeOf(line))).toBeLessThan(2);
+      expect(scrolled.pop()[1]).toMatchObject({ block: 'start', inline: 'nearest' });
+      jest.runAllTimers();
+      expect(container.contains(line)).toBe(true);
+    }
+    expect(renderer.showBar(200)).toBeNull();
+    renderer.destroy();
+    expect(renderer.showBar(1)).toBeNull();
+  });
+
+  test('moves smoothly only over lines whose heights are known', () => {
+    const { renderer } = mount();
+    renderer.render(song(200));
+    renderer.showBar(150, { behavior: 'smooth' });
+    expect(scrolled.pop()[1].behavior).toBe('instant');
+    jest.runAllTimers();
+    renderer.showBar(3, { behavior: 'smooth' });
+    expect(scrolled.pop()[1].behavior).toBe('smooth');
+    renderer.destroy();
+  });
+});
