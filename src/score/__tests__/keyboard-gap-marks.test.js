@@ -186,27 +186,13 @@ describe('marks of both hands', () => {
   });
 
   const s16 = (p, staff, beam) => note(p, staff, { voice: 1, beam, type: '16th', duration: 1 });
-  /** A sixteenth of the left hand joined to three of the right one, which has a dynamic there and a hairpin after it. */
-  const upbeat = (name) => {
-    const own = ['begin', 'continue', 'continue', 'end'].map((b) => s16('D4', 1, b));
-    return [dyn('ff', 2, 'below'), s16('A3', 2, 'begin'), dyn(name, 1, 'below'), s16('D4', 1, 'continue'), s16('D4', 1, 'continue'), s16('D4', 1, 'end'), wedge('crescendo', 1, 'below'), ...own, ...own, ...own, wedge('stop', 1, 'below')];
-  };
 
   test.each(WIDTHS)('a dynamic that finds no room at such a beam takes the hairpin it starts along at %i px', (width) => {
-    const d = draw(piano(upbeat('pppppp')), width);
-    const mark = d.dynamics.find((m) => m.text === 'pppppp');
-    expect(mark.y0).toBeGreaterThan(d.tops[1] + 80);
-    expect(d.hairpins[0].y0).toBeGreaterThan(d.tops[1] + 80);
-    expectClear(d);
-  });
-
-  test.each(WIDTHS)('one that is a little too wide steps past the stem before it, and stays between the staves with its hairpin at %i px', (width) => {
-    const d = draw(piano(upbeat('ppp')), width);
+    const own = ['begin', 'continue', 'continue', 'end'].map((b) => s16('D4', 1, b));
+    const d = draw(piano([dyn('ff', 2, 'below'), s16('A3', 2, 'begin'), dyn('ppp', 1, 'below'), s16('D4', 1, 'continue'), s16('D4', 1, 'continue'), s16('D4', 1, 'end'), wedge('crescendo', 1, 'below'), ...own, ...own, ...own, wedge('stop', 1, 'below')]), width);
     const ppp = d.dynamics.find((m) => m.text === 'ppp');
-    expectBetween(d, ppp);
-    expectBetween(d, d.hairpins[0]);
-    expect(ppp.x0).toBeGreaterThan(Math.min(...d.stems.map((q) => q.x1)));
-    expect(ppp.x0).toBeLessThan(d.heads.filter((h) => h.y1 < d.tops[1] - 40)[0].x1 + 20);
+    expect(ppp.y0).toBeGreaterThan(d.tops[1] + 80);
+    expect(d.hairpins[0].y0).toBeGreaterThan(d.tops[1] + 80);
     expectClear(d);
   });
 

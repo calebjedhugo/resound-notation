@@ -74,7 +74,6 @@ const DYN_ASIDE = SP; // and by so much at most
 const BESIDE_INK = 0.4 * SP; // and this much more, to leave some white beside that ink
 const DYN_JOIN = 3; // between two dynamics on one beat
 const BESIDE = 4 * SP; // a dynamic goes this far to the left, at most, to stand before a beam between two staves
-const PAST_STEM = 2 * SP; // and this far to the right, if nothing else helps, to stand after a stem of it
 const HAIRPIN_TRIM = 1.5 * SP; // a hairpin gives up so much at each end for a stem of such a beam
 const HAIRPIN = 0.75 * SP; // half of a hairpin's full opening
 const HAIRPIN_WIDEST = 2.4 * SP; // and of one with a word or a dynamic in its opening
@@ -1543,7 +1542,7 @@ export class SystemDrawer {
 
   /**
    * Room between the staves for a dynamic or hairpin beside or under a beam that
-   * joins them. A dynamic moves up to 2.5 spaces left, or up to 2 right, to clear
+   * joins them. A dynamic moves up to 2.5 spaces left, or a little right, to clear
    * stems and barlines, and farther only to stand before the whole beam (`before`:
    * nowhere else). A hairpin gives up a little of its ends. Under a beam a mark sits
    * close, and the beam gives way upward; a hairpin to a dynamic between the staves
@@ -1610,8 +1609,7 @@ export class SystemDrawer {
     const own = beams.find((c) => at > c.notes[0].at - EPS && at < c.notes[c.notes.length - 1].at + EPS);
     const edge = own ? Math.min(...own.ink.map((k) => k.x0)) - lean : -Infinity;
     const far = [8, 5].map((gap) => edge - gap - x1).filter((by) => by < 0 && by >= -BESIDE);
-    const right = before ? [] : Array.from({ length: PAST_STEM / 4 }, (_, i) => 4 * (i + 1));
-    return [...near, ...far, ...right].map((by) => [x0 + by, x1 + by]);
+    return [...near, ...far].map((by) => [x0 + by, x1 + by]);
   }
 
   /** What is left of a hairpin between the stems at its two ends. */
