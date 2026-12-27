@@ -46,6 +46,11 @@ describe('a slur that shares a note with a tie', () => {
     for (let k = 0.05; k < 0.96; k += 0.05) expect(gap(k)).toBeGreaterThan(0.25);
   });
 
+  test.each([500, 700, 900])('it keeps that distance also where it falls so far that no modest bow will do (%i px)', (width) => {
+    const { gap } = draw([n('E6', '1/2', { tie: 'start', ...slur('start') }), n('E6', '1/4', { tie: 'stop' }), n('C5', '1/4'), n('C5', '1/4', slur('stop'))], width);
+    for (const k of [0.2, 0.4, 0.5, 0.6, 0.8]) expect(gap(k)).toBeGreaterThan(0.5);
+  });
+
   test('it also starts between the tie and an accent', () => {
     const { slur, gap, heads: [head] } = draw(outOf('B5', 'A5', { articulation: 'accent' }), 700);
     expect(head.y - slur.y0).toBeLessThan(1.3 * SP);

@@ -91,6 +91,26 @@ describe('slur shape', () => {
       expect(slur.ya).toBeLessThan(stems[0].y0);
       expect(slur.xa).toBeLessThan(stems[0].x + 6);
     });
+
+    const tight = Array.from({ length: 10 }, () => ({ pitch: 'B4', length: '1/16' }));
+
+    test('it starts over the stem where the next head leaves no room beside the flag', () => {
+      const pair = [e8('A4', { stem: 'up', ...start('above') }), { ...q('B4', stop), stem: 'down' }, ...tight];
+      const { stems: [stem], slurs: [slur] } = draw(one(pair), 200);
+      expect(slur.xa).toBeLessThan(stem.x + 6);
+      expect(slur.ya).toBeLessThan(stem.y0);
+      expect(slur.xz - slur.xa).toBeGreaterThan(36);
+      // With a little more room it stands beside it again.
+      expect(draw(one(pair), 300).slurs[0].xa).toBeGreaterThan(stem.x + 20);
+    });
+
+    test.each([240, 260, 280, 320])('up to a note with a tenuto and an accent it ends inside these, from over the stem if need be (%i px)', (width) => {
+      const { heads, stems, slurs: [slur] } = draw(one([e8('A4', { stem: 'up', ...start('above') }), { ...q('G5', stop), stem: 'down', articulation: ['accent', 'tenuto'] }, ...tight]), width);
+      expect(heads[1].y - slur.yz).toBeLessThan(28);
+      expect(slur.xz).toBeLessThan(heads[1].x);
+      expect(slur.xz - slur.xa).toBeGreaterThan(24);
+      if (slur.xa < stems[0].x + 6) expect(slur.ya).toBeLessThan(stems[0].y0);
+    });
   });
 
   test('it passes over the beam of grace notes it starts from', () => {

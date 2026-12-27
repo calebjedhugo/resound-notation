@@ -121,6 +121,7 @@ const OVER_MARK = 0.35 * SP; // from a dot or tenuto on a beam to the tip of a s
 const ARC_THICK = 4; // between the control points of the two edges of a slur or tie; the middle has 3/4 of it and the outline
 const ARC_EDGE = 0.8; // weight of that outline, all that is left at the tips
 const PAST_FLAG = 23; // from the stem of a note with a flag to the start of its slur
+const FLAG_LEFT = 1.2 * SP; // the shortest slur that starts there: less looks like a hook that belongs to no note
 const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the stem of a grace with a flag: before it, past the flag, short of its tip
 const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
@@ -2511,7 +2512,7 @@ export class SystemDrawer {
    * goes outside them. The small slur of a grace note either clears them so or
    * leaves it to them to go outside. Null: no such marks, or left to them.
    */
-  underStacks(q, { s, from, to, A, Z, off, bend, ease, climbs, wait }) {
+  underStacks(q, { s, from: start, to: stop, A, Z, off, bend, ease, climbs, wait }) {
     const { up } = q;
     const d = up ? -1 : 1;
     const ends = [q.from, q.to];
@@ -2535,7 +2536,10 @@ export class SystemDrawer {
     // An end nearer to the note before than to its own would seem to belong to that.
     const mids = near.filter((e) => this.outerStaff(e, up).staff === s.staff).map((e) => e.x + e.axis);
     const ties = ends.map(({ e }, i) => (e[up ? 'tieAbove' : 'tieBelow'] ? s.ties.filter((k) => k.up === up && Math.abs((i ? k.x1 : k.x0) - e.x - e.axis) < SP) : []));
-    for (const stacks of run ? [] : [[all[0], rises ? all[1] : null], [all[0], null]]) {
+    // Beside a flag there may be no room for a slur that ends under the marks: then it starts over the stem.
+    const over0 = A && A.overTip && start[0] !== A.overTip.x ? ease([A.overTip.x, A.overTip.y + off(ends[0])], stop) : null;
+    const ways = [[all[0], rises ? all[1] : null], [all[0], null]].flatMap((stacks) => [[stacks, start, stop], ...(over0 && stacks[1] ? [[stacks, ...over0]] : [])]);
+    for (const [stacks, from, to] of run ? [] : ways) {
       const shift = [0, 0];
       const tip = (i) => {
         const [x, y] = i ? to : from;
@@ -2564,7 +2568,7 @@ export class SystemDrawer {
         hit.forEach((h, i) => { if (h) shift[i] += 2; });
       }
     }
-    return cleared ? null : bend(outside(from, 0), outside(to, 1), []).shape;
+    return cleared ? null : bend(outside(start, 0), outside(stop, 1), []).shape;
   }
 
   /** Did a slur find its way with a modest bow, round all voices, its ends by their notes? `plain`: its bow from note to note with nothing in the way. */
@@ -2922,7 +2926,7 @@ export class SystemDrawer {
         const edge = up ? ink.topIn(x - wide, x + wide) : ink.bottomIn(x - wide, x + wide);
         const tied = ink.ties && edge === (up ? ink.ties.topIn(x - 4, x + 4) : ink.ties.bottomIn(x - 4, x + 4));
         const over = tied
-          ? d * ((up ? ink.ties.topIn(x, x) : ink.ties.bottomIn(x, x)) - y) + Math.min(pads[p], NEST_FAR, NEST_NEAR + near * 0.1)
+          ? d * ((up ? ink.ties.topIn(x, x) : ink.ties.bottomIn(x, x)) - y) + Math.min(NEST_FAR, NEST_NEAR + near * 0.1)
           : d * (edge - y) + (close ? SP / 4 : Math.min(pads[p], Math.max(4, near * 0.4)));
         if (over > hit) [hit, at] = [over, t];
       }
@@ -3040,11 +3044,11 @@ export class SystemDrawer {
         const ease = (one, other) => {
           if ((small && up && !Z.beside) || half) return [one, other];
           const eased = this.ease(one, other, up, free, wait);
-          // Beside a flag it starts only as long as it need not go beyond the stem's tip.
+          // Beside a flag it starts only as long as it need not go beyond the stem's tip, and has room there.
           const { overTip, tip: end } = A || {};
           const d = up ? -1 : 1;
           const y0 = off(q.from);
-          if (!overTip || one[0] === overTip.x || d * eased[0][1] <= d * (end + y0)) return eased;
+          if (!overTip || one[0] === overTip.x || (d * eased[0][1] <= d * (end + y0) && other[0] - one[0] >= FLAG_LEFT)) return eased;
           return this.ease([overTip.x, d * Math.max(d * one[1], d * (overTip.y + y0))], other, up, free, wait);
         };
         let [from, to] = ease([xa, ya], [xz, yz]);
