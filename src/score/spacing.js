@@ -851,8 +851,22 @@ function textsInside(model, bi, cols, empty) {
     }));
 }
 
+/**
+ * How many beats of a bar take room. Where a voice is longer than the meter, the
+ * others have nothing more to show: the bar closes when the first voice that
+ * sounds after the last printed onset ends, but not before the meter is full.
+ */
+function musicBeats(model, { index, beats, meterBeats }) {
+  if (beats < meterBeats + LATE) return beats;
+  const shown = model.staves.flatMap((s) => s.bars[index].entries.filter((e) => !e.hidden && !e.fullMeasure));
+  const last = Math.max(0, ...shown.map((e) => e.beat));
+  const ends = shown.map((e) => e.beat + e.dur).filter((end) => end > last + LATE);
+  return Math.min(beats, Math.max(meterBeats, Math.min(...ends)));
+}
+
 export function measureBar(model, bi) {
   const bar = model.bars[bi];
+  const beats = musicBeats(model, bar);
   const columns = new Map();
   const staffStacks = [];
   const silent = []; // beats of hidden rests
@@ -922,7 +936,7 @@ export function measureBar(model, bi) {
   }
   if (closing.length && !columns.size) columns.set(0, { beat: 0, virtual: true });
   // A hidden rest takes its time like a printed one, in a bar with something to see.
-  if (columns.size) for (const k of silent) if (!columns.has(k)) columns.set(k, { beat: k / 4096 });
+  if (columns.size) for (const k of silent) if (!columns.has(k) && k / 4096 < Math.min(beats, bar.meterBeats) - LATE) columns.set(k, { beat: k / 4096 });
   const cols = [...columns.values()].sort((a, b) => a.beat - b.beat);
   const index = new Map(cols.map((c, i) => [Math.round(c.beat * 4096), i]));
   const n = cols.length;
@@ -968,7 +982,7 @@ export function measureBar(model, bi) {
   staffStacks.forEach((list) => list.sort((a, b) => a.key - b.key));
   // Shortest value sounding at each column, and whether some note or rest,
   // printed or not, fills the time to the next column exactly.
-  const gaps = cols.map((c, i) => (i + 1 < n ? cols[i + 1].beat : bar.beats) - c.beat);
+  const gaps = cols.map((c, i) => (i + 1 < n ? cols[i + 1].beat : beats) - c.beat);
   const shortest = new Array(n).fill(Infinity);
   const filled = new Array(n).fill(false);
   const runs = { within: [], joined: [] };
@@ -1074,7 +1088,7 @@ export function measureBar(model, bi) {
   const along = (i, part = 0) => ideal.slice(0, i).reduce((a, w) => a + w, part && part * ideal[i]);
   /** The column at a beat or before it, and how much of the way to the next one lies between. */
   const placeOf = (beat) => {
-    if (beat > bar.beats - LATE) return [n, 0];
+    if (beat > beats - LATE) return [n, 0];
     const i = Math.max(0, cols.findLastIndex((c) => c.beat < beat + LATE));
     const part = n ? (beat - cols[i].beat) / gaps[i] : 0;
     return [i, part * gaps[i] > LATE ? part : 0];
@@ -1107,12 +1121,12 @@ export function measureBar(model, bi) {
     }
     for (const above of [true, false]) {
       const hairpins = sb.hairpins.filter((h) => h.above === above).map((h) => ({ type: h.type, from: h.from - bar.start, to: h.to - bar.start, least: h.least || HAIRPIN_LEAST }));
-      for (const [from, to, room] of levelNeeds(dynamics.filter((d) => d.above === above), hairpins, bar.beats)) {
+      for (const [from, to, room] of levelNeeds(dynamics.filter((d) => d.above === above), hairpins, beats)) {
         const [i, a] = placeOf(from);
         const [k, z] = placeOf(to);
         const j = z > 0 ? k + 1 : k;
         // Between two columns the marks have only their share of the gap.
-        const share = n ? (along(k, z) - along(i, a)) / (along(j) - along(i)) : (to - from) / bar.beats;
+        const share = n ? (along(k, z) - along(i, a)) / (along(j) - along(i)) : (to - from) / beats;
         const whole = (room * staff.size) / Math.max(MARK_SHARE, share);
         if (n) needs.push([i, j, whole, 0]); else marked = Math.max(marked, whole);
       }
@@ -1165,7 +1179,7 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 

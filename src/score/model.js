@@ -205,6 +205,11 @@ export function buildModel(input) {
   for (const s of staves) if (!s.clef) s.clef = inferClef(s.voices[0].notes);
 
   const bars = buildBars(song, voices);
+  let meterBeats = Infinity;
+  for (const b of bars) {
+    if (b.time) meterBeats = b.time[0] * (4 / b.time[1]);
+    b.meterBeats = meterBeats;
+  }
   if (song.timeDisplay === 'large') bars.forEach((b) => { b.timeScale = song.timeSize || 2; });
   const groups = (song.staffGroups || []).map((g) => ({ ...g, instrument: isInstrument(g, voices) }));
   const barAt = (at) => {

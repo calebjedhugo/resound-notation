@@ -463,7 +463,7 @@ export class SystemDrawer {
       px = b.colX[i];
       pb = cols[i].beat;
     }
-    return px + ((beat - pb) / (b.bar.beats - pb || 1)) * (b.contentEnd - px);
+    return px + Math.min(1, (beat - pb) / (b.size.beats - pb || 1)) * (b.contentEnd - px);
   }
 
   entryX(e) { return this.xAt(e.at) + (e.dx || 0); }
