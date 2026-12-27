@@ -218,7 +218,7 @@ describe('a plain solid line', () => {
 
   test('keeps clear of the dot of its note, too', () => {
     const line = (type) => ({ line: type, id: 'b', dash: 'solid', placement: 'above' });
-    const [{ rules }] = draw({ timeSignature: [3, 4], voices: [{ id: 'a', clef: 'treble', notes: [line('start'), { pitch: 'A5', length: '3/4' }, line('stop')] }] }, 1000);
+    const [{ rules }] = draw({ timeSignature: [3, 4], voices: [{ id: 'a', clef: 'treble', notes: [line('start'), { pitch: 'A5', length: '1/2', dotted: true }, line('stop')] }] }, 1000);
     // The dot stands in the space over the ledger line of the note, 1.5 spaces over the staff.
     expect(rules[0].y).toBeLessThanOrEqual(-1.5 * SP - 0.6 * SP);
   });
