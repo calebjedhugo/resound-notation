@@ -104,6 +104,30 @@ describe('an accent with a tenuto there', () => {
   });
 });
 
+describe('an accent with a tenuto beside a bar where such a stack starts a slur', () => {
+  const figure = (pitch) => pairs([pitch, { ...both, ...slur('start') }, slur('stop')], ['C5', {}], ['C5', {}], ['C5', {}]);
+  const lone = (extra) => pairs(['C4', extra], ['C5', {}], ['C5', {}], ['C5', {}]);
+  const out = (notes, width) => draw(piano(notes), width).accents.map(outside);
+
+  test.each([...WIDTHS, 180])('stays outside like it, also over a line break, at %i px', (width) => {
+    const systems = (notes) => { const div = document.createElement('div'); div.innerHTML = new ScoreRenderer().toSvg(piano(notes), width); return div.querySelectorAll('.system').length; };
+    if (width === 180) expect(systems([...figure('C4'), ...lone(both)])).toBe(2);
+    for (const notes of [[...figure('C4'), ...lone(both)], [...lone(both), ...figure('C4')]]) {
+      const div = document.createElement('div');
+      div.innerHTML = new ScoreRenderer().toSvg(piano(notes), width);
+      const marks = [...div.querySelectorAll('.articulation')].map((el) => num(el, 'y') + box(el.getAttribute('href').replace('#rs-', '')).y1);
+      expect(marks).toHaveLength(4);
+      marks.forEach((y) => expect(y).toBeLessThan(0));
+    }
+  });
+
+  test('goes to its head if it is an accent alone, two bars off, or if the other stands over a higher note', () => {
+    expect(out([...figure('C4'), ...lone(accent)])).toEqual([true, false]);
+    expect(out([...figure('C4'), ...lone({}), ...lone(both)])).toEqual([true, false]);
+    expect(out([...figure('G4'), ...lone(both)])).toEqual([true, false]);
+  });
+});
+
 test.each(WIDTHS)('a slur that starts under such an accent leaves it free at %i px', (width) => {
   const { accents: [mark], heads: [head], slurs: [curve] } = draw(piano(pairs(['D4', { ...accent, ...slur('start') }, slur('stop')])), width);
   expect(head.y0 - mark.y1).toBeCloseTo(0.4 * SP, 0);

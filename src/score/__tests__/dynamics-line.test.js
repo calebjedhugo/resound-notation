@@ -173,6 +173,11 @@ describe('a dynamic steps aside for a low note that it only grazes', () => {
     }
   });
 
+  test.each(['A3', 'B3'])('it does so too, by %s, where others would go down with it', (low) => {
+    const music = song(bar(dyn('p'), ...high), bar(dyn('f'), short('A4'), short(low, 1), short('A4'), short('A4'), dyn('mp'), ...high.slice(1)));
+    for (const w of widths) for (const s of draw(music, w)) expect(levels(s.dynamics)).toEqual([80 + 2.5 * SP]);
+  });
+
   test('it stays under its note where another mark keeps the line low', () => {
     const low = bar(dyn('p'), note('A3'), note('A3'), note('A3'), note('A3'));
     const plain = draws(song(bar(dyn('f'), short('A4'), short('A4'), short('A4'), short('A4'), ...high.slice(1)), low));
@@ -263,6 +268,26 @@ describe('gestures of one bar, or close together', () => {
     expect(levels(close)).toHaveLength(1);
     expect(gapOf(far)).toBeGreaterThan(12);
     expect(levels(far)).toHaveLength(2);
+  });
+
+  test.each([900, 1300])('one does not leave the height of those before it for a lower one after it at %i px', (width) => {
+    const [s] = draw(song(bar(dyn('p'), ...high), bar(...high.slice(2), dyn('mf'), ...high.slice(2)), bar(dyn('f'), note('F3'), ...high.slice(1))), width);
+    const [p, mf, f] = s.dynamics;
+    expect(p.mid).toBeCloseTo(LINE);
+    expect(mf.mid).toBeCloseTo(LINE);
+    expect(f.mid).toBeGreaterThan(LINE + 3 * SP);
+  });
+
+  test.each([
+    ['two dynamics of one bar', [dyn('mf'), ...high.slice(1), dyn('f'), note('F3')], ''],
+    ['a hairpin and the dynamic it leads to', [wedge('crescendo'), ...high.slice(2), wedge('stop'), ...high.slice(2)], bar(dyn('f'), note('F3'), ...high.slice(1))],
+  ])('but %s stay level', (_, music, next) => {
+    const [s] = draw(song(bar(dyn('p'), ...high), bar(...music), ...(next ? [next] : [])), 1300);
+    const [p, mark, f] = s.marks;
+    expect(gapOf([mark, f])).toBeGreaterThan(8);
+    expect(p.mid).toBeCloseTo(LINE);
+    expect(mark.mid).toBeGreaterThan(LINE + 2 * SP);
+    expect(Math.abs(mark.mid - f.mid)).toBeLessThan(1);
   });
 
   test('a barline that is not drawn does not part them', () => {

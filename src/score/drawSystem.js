@@ -187,27 +187,46 @@ export const pedalWidth = (el) => width(pedalGlyph(el)) * PEDAL;
 export const hairpinFor = ({ w, top, bottom }) => (w + INSIDE.least) / (1 - ((bottom - top) / 2 + INSIDE.least) / HAIRPIN_WIDEST);
 /** How far words on the line of the dynamics reach above and below its middle. */
 const wordInk = ({ h, low }) => [8 + low - h, 8 + low];
+/** The one height of a row: where its outermost needs to be, which may come nearer to the ink for the others, up to its `need`. */
+const heightOf = (row) => {
+  const [{ want, need }, next] = [...row].sort((p, q) => q.want - p.want);
+  return next ? Math.max(need, next.want) : want;
+};
+
 /**
- * Joins neighbours in a list of marks into as few groups of one height as it can;
- * of the ways to do that, the one that takes them the least way out. Each goes to
- * where it wants to be or farther: at most `share` beyond its `own` place, and not
- * past its `lowest`. Only the outermost of a group may come nearer to the ink, up
- * to its `need`.
+ * The height for a row of gestures, if there is one. Each may go DYN_SHARE farther
+ * out than its `own` place, or as far as DYN_NEAR.share where those next to it
+ * (`near` the one before them) send it there, but never past its `lowest`.
  */
-const shareHeights = (list, share) => {
-  const best = [{ groups: [], sunk: 0 }]; // best[n]: for the first n of the list
+const heightFor = (row) => {
+  const runs = [];
+  row.forEach((g, i) => { if (i && g.near) runs[runs.length - 1].push(g); else runs.push([g]); });
+  const heights = runs.map(heightOf);
+  const height = heightOf(runs.map(([g, next], i) => ({ want: heights[i], need: next ? heights[i] : g.need })));
+  const most = runs.flatMap((run, i) => run.map((g) => Math.max(g.want, Math.min(g.lowest, g.own + Math.max(DYN_SHARE, Math.min(DYN_NEAR.share, heights[i] - g.own))))));
+  return row.length === 1 || height <= Math.min(...most) ? height : undefined;
+};
+
+/**
+ * Joins neighbours in a list of gestures into as few groups of one height as it
+ * can. Of the ways to do that it takes the one with the fewest steps where two are
+ * `bound` (in one bar, or a hairpin before its dynamic), then the one that goes the
+ * least way out.
+ */
+const shareHeights = (list) => {
+  const best = [{ groups: [], cost: [0, 0, 0] }]; // best[n]: for the first n of the list
   list.forEach((_, n) => {
     for (let from = n; from >= 0; from -= 1) {
-      const row = list.slice(from, n + 1).sort((p, q) => q.want - p.want);
-      const [{ want, need }, next] = row;
-      const height = next ? Math.max(need, next.want) : want;
+      const row = list.slice(from, n + 1);
+      const height = heightFor(row);
+      if (height === undefined) continue; // eslint-disable-line no-continue
       const [own, lowest] = ['own', 'lowest'].map((key) => Math.min(...row.map((g) => g[key])));
-      const most = Math.min(...row.map((g) => Math.max(g.want, Math.min(g.own + share, g.lowest))));
-      if (next && height > most) break;
-      const groups = [...best[from].groups, { want: height, need: next ? height : need, own, lowest, marks: row.flatMap((g) => g.marks) }];
-      const sunk = row.reduce((sum, g) => sum + Math.max(0, height - g.want), best[from].sunk);
+      const groups = [...best[from].groups, { want: height, need: row.length > 1 ? height : row[0].need, own, lowest, marks: row.flatMap((g) => g.marks) }];
+      const [, steps, sunk] = best[from].cost;
+      const cost = [groups.length, steps + (from && row[0].bound ? 1 : 0), row.reduce((sum, g) => sum + Math.max(0, height - g.want), sunk)];
       const old = best[n + 1];
-      if (!old || groups.length < old.groups.length || (groups.length === old.groups.length && sunk < old.sunk)) best[n + 1] = { groups, sunk };
+      const i = old ? cost.findIndex((c, k) => c !== old.cost[k]) : 0;
+      if (!old || (i >= 0 && cost[i] < old.cost[i])) best[n + 1] = { groups, cost };
     }
   });
   return best[list.length].groups;
@@ -2077,7 +2096,7 @@ export class SystemDrawer {
         e.marksUp = e.stemDown === o.stemDown ? e.notes[0].pos > o.notes[0].pos : o.stemDown;
         o.marksUp = !e.marksUp;
       }));
-      this.nearMarks(all);
+      this.nearMarks(s, all, b.bi);
     }
   }
 
@@ -2087,24 +2106,39 @@ export class SystemDrawer {
    * their notes: if at least half of those in the bar, on one staff and side, belong
    * to notes in its far space or beyond, or one to a note wholly beyond the staff.
    * Else they stay outside, in one row; also if one of them stands with a tenuto over
-   * the start of a slur, for at the head there is no room for all three.
+   * the start of a slur, for at the head there is no room for all three. An accent
+   * with a tenuto that goes on with such a figure from the bar before, or leads to
+   * one in the next, stays outside like it.
    */
-  nearMarks(all) {
+  nearMarks(s, all, bi) {
     const rows = new Map();
     for (const e of all) {
-      const list = stackOf(e);
-      if (e.rest || !(e.beam && e.beam.cross) || e.harmonic || !list.includes('accent')) continue; // eslint-disable-line no-continue
-      const { pos, staff } = e.notes[e.marksUp ? e.notes.length - 1 : 0];
-      const [top, bottom] = this.staffEdges(this.staves[staff.index], e.x);
-      const inner = e.marksUp ? yOf(pos) - top : bottom - yOf(pos);
-      const key = `${staff.index} ${e.marksUp}`;
-      const stays = list.length > 1 && this.slursAt(e, e.marksUp).some((q) => q.from.e === e);
-      if (inner > SP) rows.set(key, [...(rows.get(key) || []), { e, inner, stays }]);
+      const mark = this.crossAccent(e);
+      if (mark && mark.inner > SP) rows.set(mark.row, [...(rows.get(mark.row) || []), mark]);
     }
-    for (const row of rows.values()) {
-      const far = row.filter(({ inner }) => inner >= MARK_FAR.space).length;
-      if (!row.some(({ stays }) => stays) && (far * 2 >= row.length || row.some(({ inner }) => inner >= MARK_FAR.out))) row.forEach(({ e }) => { e.marksNear = true; });
+    for (const [row, marks] of rows) {
+      const far = marks.filter(({ inner }) => inner >= MARK_FAR.space).length;
+      if (marks.some(({ stays }) => stays) || !(far * 2 >= marks.length || marks.some(({ inner }) => inner >= MARK_FAR.out))) continue; // eslint-disable-line no-continue
+      const beside = () => [bi - 1, bi + 1].flatMap((i) => (s.staff.bars[i] ? s.staff.bars[i].entries : [])).map((e) => this.crossAccent(e));
+      if (marks.some(({ stack }) => stack) && beside().some((o) => o && o.row === row && o.stays && o.inner >= MARK_FAR.space)) continue; // eslint-disable-line no-continue
+      marks.forEach(({ e }) => { e.marksNear = true; });
     }
+  }
+
+  /**
+   * An accent at the head's side of a note under a beam between two staves: the
+   * `row` it belongs to, one for each staff and side, how far its head lies `inner`
+   * from the staff's edge there, whether it is a `stack` with a tenuto, and whether
+   * that `stays` outside, over the start of a slur.
+   */
+  crossAccent(e) {
+    const list = stackOf(e);
+    if (e.rest || e.hidden || !(e.beam && e.beam.cross) || e.harmonic || !list.includes('accent')) return undefined;
+    const up = Boolean(e.stemDown);
+    const { pos, staff } = e.notes[up ? e.notes.length - 1 : 0];
+    const [top, bottom] = e.x === undefined ? [0, 80] : this.staffEdges(this.staves[staff.index], e.x);
+    const stack = list.length > 1;
+    return { e, row: `${staff.index} ${up}`, inner: up ? yOf(pos) - top : bottom - yOf(pos), stack, stays: stack && this.score.slurs.some((q) => q.up === up && q.from.e === e && !q.from.g) };
   }
 
   /**
@@ -3720,10 +3754,10 @@ export class SystemDrawer {
 
   /**
    * The heights of the marks on one side of the staff. Those next to each other
-   * are one gesture and always level. Gestures of one bar, or not far apart, are
-   * level where that takes none of them more than DYN_NEAR.share farther out than
-   * it has to go. Then any neighbours, and those with others between them, are
-   * level where DYN_SHARE is enough.
+   * are one gesture and always level. Others are level where that takes none of
+   * them more than DYN_SHARE farther out than it has to go, or more than
+   * DYN_NEAR.share for gestures of the same bar or not far away. The line gets as
+   * few steps as that allows; then those with others between them are level too.
    */
   dynamicLine(s, items) {
     const { above } = items[0];
@@ -3747,15 +3781,15 @@ export class SystemDrawer {
       g.need = g.alone ? g.own : deepest(g, DYN_TIGHT);
       g.lowest = lowest(g);
     }
-    const near = (from, to) => to - from < DYN_NEAR.gap || !this.bars.some((b) => b.size.barlineW && b.x1 > from && b.x1 < to);
-    const runs = [];
-    for (const g of parts) {
-      const last = runs[runs.length - 1];
-      const before = last && last[last.length - 1];
-      if (before && !before.alone && !g.alone && near(Math.max(...before.marks.map((it) => it.x1)), g.marks[0].x0)) last.push(g); else runs.push([g]);
-    }
-    const level = runs.flatMap((run) => shareHeights(run, DYN_NEAR.share));
-    for (const g of shareHeights(shareHeights(level, DYN_SHARE).sort((p, q) => p.want - q.want), DYN_SHARE)) {
+    parts.forEach((g, i) => {
+      const before = parts[i - 1];
+      if (!before || before.alone || g.alone) return;
+      const [from, to, last] = [Math.max(...before.marks.map((it) => it.x1)), g.marks[0].x0, before.marks[before.marks.length - 1]];
+      const sameBar = !this.bars.some((b) => b.size.barlineW && b.x1 > from && b.x1 < to);
+      g.near = to - from < DYN_NEAR.gap || sameBar;
+      g.bound = sameBar || (g.near && last.hairpin && Boolean(g.marks[0].size));
+    });
+    for (const g of shareHeights(shareHeights(parts).sort((p, q) => p.want - q.want))) {
       for (const it of g.marks) {
         it.mid = d * g.want;
         it.off = d * (it.mid - this.dynamicLevel(s, it, 0)); // from its own staff's ink
@@ -3790,12 +3824,12 @@ export class SystemDrawer {
       const [top, bottom] = this.levelInk(it);
       const least = DYN_CLEAR + (above ? bottom : 80 - top); // with no ink at all
       const by = here - least > DYN_DROP && tries.find((n) => here - level(n) > DYN_DROP && fits(n));
-      if (by) steps.push({ it, by, mid: it.mid });
+      if (by) steps.push({ it, by, here });
     }
     if (!steps.length) return;
     steps.forEach(({ it, by }) => move(it, by));
     this.dynamicLine(s, row);
-    if (steps.some(({ it, mid }) => d * (mid - it.mid) > DYN_DROP)) return;
+    if (steps.some(({ it, here }) => here - d * it.mid > DYN_DROP)) return;
     // Something else keeps the gesture down: everything stays under its note.
     steps.forEach(({ it, by }) => move(it, -by));
     this.dynamicLine(s, row);
