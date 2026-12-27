@@ -408,6 +408,11 @@ const meet = (p, q, apart = 0) => {
 };
 
 export class SystemDrawer {
+  // What it finds out by and by. Every drawer has all of it from the start, in one order: objects of one shape are read much faster.
+  staves; clefW; keyW; preludeW; nameW; x0; ledgerReach; x1; endX; shrink; start; end; views; k; pen;
+
+  spanners; later; waves; crossBeams; entries; signs; largeTimes; apart; crossRoom; left; headingMarks; overlay; top; bottom; passes;
+
   constructor(score, range, options) {
     Object.assign(this, { score, options });
     this.model = score.model;

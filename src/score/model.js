@@ -317,6 +317,10 @@ export function buildModel(input) {
           ev, el: lead, staff, voice, bar: bi, beat: ev.at - bars[bi].start, at: ev.at, dur: ev.dur,
           rest: pitched.length === 0, hidden, fullMeasure: Boolean(lead.fullMeasure), value: lead.fullMeasure ? valueOf('1/1') : valueOf(lead.length),
           dots: dotCount(lead.dotted), cue: Boolean(lead.cue), scale: lead.cue ? CUE : 1, tuplets: ev.tuplets, articulations: [...new Set(asList(lead.articulation))], ornaments: asList(lead.ornament),
+          // Found out later. All are named here, as notes of one shape are read much faster.
+          notes: undefined, crossStaff: undefined, graces: undefined, forced: undefined, alone: undefined, rank: undefined, likeOthers: undefined, handSide: undefined, stemSide: undefined, crossed: undefined, beam: undefined, pair: undefined, split: undefined, restPos: undefined, trillLine: undefined,
+          sys: undefined, x: undefined, dx: undefined, room: undefined, top: undefined, bottom: undefined, heads: undefined, headW: undefined, axis: undefined, signs: undefined, dotPlaces: undefined, dotX: undefined, dotsAt: undefined,
+          stemDown: undefined, stemX: undefined, stemTip: undefined, outerTip: undefined, tremoloInk: undefined, rolls: undefined, tieAbove: undefined, tieBelow: undefined, harmonic: undefined, diamond: undefined, marksUp: undefined, marksBetween: undefined, marksNear: undefined, stack: undefined, accented: undefined,
         };
         ev.entry = entry;
         const shifted = (n) => (n.staffShift && staves[staff.index + n.staffShift]) || staff;
