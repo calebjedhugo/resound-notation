@@ -11,9 +11,9 @@ const song = (...voices) => ({ timeSignature: [4, 4], voices });
 const num = (el, a) => Number(el.getAttribute(a));
 
 /** The ink of everything drawn, each in its own staff's coordinates (lines at 0 to 80). */
-const draw = (music, width = 900) => {
+const draw = (music, width = 900, options) => {
   const div = document.createElement('div');
-  div.innerHTML = new ScoreRenderer().toSvg(music, width);
+  div.innerHTML = new ScoreRenderer(options).toSvg(music, width);
   const glyphs = (css) => [...div.querySelectorAll(css)].map((el) => {
     const name = el.getAttribute('href').replace('#rs-', '');
     const b = box(name);
@@ -27,7 +27,7 @@ const draw = (music, width = 900) => {
     return { xa, ya, xz, yz, points };
   });
   const beams = [...div.querySelectorAll('.beam')].map((el) => el.getAttribute('d').match(/-?[\d.]+/g).map(Number));
-  return { marks: glyphs('.articulation'), heads: glyphs('.note-head'), brackets: glyphs('[href^="#rs-accidentalParens"]'), slurs: arcs('.slur'), ties: arcs('.tie'), beams };
+  return { marks: glyphs('.articulation'), heads: glyphs('.note-head'), dots: [...div.querySelectorAll('.augmentation-dot')].map((el) => ({ x: num(el, 'x') + 4, y: num(el, 'y') })), brackets: glyphs('[href^="#rs-accidentalParens"]'), slurs: arcs('.slur'), ties: arcs('.tie'), beams };
 };
 const crosses = (arc, m) => arc.points.some((p) => p.x > m.x0 && p.x < m.x1 && p.y > m.y0 && p.y < m.y1);
 /** The same, but past the closed end of an accent, toward its note, there is room. */
@@ -166,6 +166,24 @@ describe('accents, slurs and ties', () => {
     const accent = div.querySelector('[href^="#rs-accent"]');
     expect(incoming[7]).toBeLessThan(num(accent, 'y') + box('accentAbove').y0);
     expect(Math.abs(incoming[1] - incoming[7])).toBeLessThan(8);
+  });
+
+  test.each([['C5', 'C5', 'accent'], ['E5', 'C5', 'accent'], ['F5', 'F5', ['accent', 'staccato']], ['A5', 'F5', ['accent', 'staccato']]])('the short half of a slur at the start of a line ends inside the accent of its note (%s to %s, %s)', (first, last, articulation) => {
+    const notes = [q('B4'), q('B4'), q('B4'), q(first, { ...down, ...slur('start') }), q(last, { ...down, articulation, ...slur('stop') }), q('B4'), q('B4'), q('B4')];
+    const { marks, slurs } = draw(song(voice(notes)), 500, { lineBreaks: [0, 1] });
+    expect(slurs).toHaveLength(2);
+    const half = slurs[1];
+    expect(half.xz - half.xa).toBeGreaterThan(24);
+    expect(half.xz - half.xa).toBeLessThan(60);
+    marks.forEach((m) => expect(cuts(half, m)).toBe(false));
+    expect(half.yz).toBeGreaterThan(marks.find((m) => /^accent/.test(m.name)).y1 - 5);
+  });
+
+  test.each(WIDTHS)('beside a tenuto and an accent the slur starts over the dot of its note, at %i px', (width) => {
+    const { marks, slurs, dots } = draw(song(voice([q('C6', { ...down, dotted: true, articulation: ['accent', 'tenuto'], ...slur('start') }), e8('B5', down), q('A5', { ...down, ...slur('stop') }), q('B4')])), width);
+    marks.forEach((m) => expect(cuts(slurs[0], m)).toBe(false));
+    expect(slurs[0].ya).toBeGreaterThan(marks.find((m) => /^accent/.test(m.name)).y0);
+    slurs[0].points.filter((p) => Math.abs(p.x - dots[0].x) < 6).forEach((p) => expect(p.y).toBeLessThan(dots[0].y - 6));
   });
 
   test('a slur whose end would have to stop at the note before the accented one goes over the accent instead', () => {

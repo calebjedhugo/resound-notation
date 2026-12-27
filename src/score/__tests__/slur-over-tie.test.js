@@ -25,14 +25,14 @@ const outOf = (pitch, after, extra = {}) => [n(pitch, '1/2', { dotted: true, tie
 
 describe('a slur that shares a note with a tie', () => {
   test.each([
-    ['ends with it, above', into('B5', 'A5'), 1, 700],
-    ['ends with it, above', into('B5', 'A5'), 1, 1200],
-    ['ends with it, below', into('D4', 'E4'), 1, 700],
-    ['ends with it, below', into('D4', 'E4'), 1, 1200],
-    ['starts with it, above', outOf('B5', 'A5'), 0, 700],
-    ['starts with it, above', outOf('B5', 'A5'), 0, 1200],
-    ['starts with it, below', outOf('D4', 'E4'), 0, 700],
-    ['starts with it, below', outOf('D4', 'E4'), 0, 1200],
+    ['ends with it, above', into('B5', 'A5'), 1, 260],
+    ['ends with it, above', into('B5', 'A5'), 1, 320],
+    ['ends with it, below', into('D4', 'E4'), 1, 260],
+    ['ends with it, below', into('D4', 'E4'), 1, 320],
+    ['starts with it, above', outOf('B5', 'A5'), 0, 260],
+    ['starts with it, above', outOf('B5', 'A5'), 0, 320],
+    ['starts with it, below', outOf('D4', 'E4'), 0, 260],
+    ['starts with it, below', outOf('D4', 'E4'), 0, 320],
   ])('nests close round the tie (%s, %#)', (_, notes, end, width) => {
     const { slur, tie, gap, tip } = draw(notes, width);
     expect(slur.up).toBe(tie.up);
@@ -65,5 +65,24 @@ describe('a slur that shares a note with a tie', () => {
   test('a tie inside it that shares no note with it keeps the usual distance', () => {
     const { gap } = draw([n('A5', '1/4', { ...slur('start') }), n('B5', '1/2', { dotted: true, tie: 'start' }), n('B5', '1/8', { tie: 'stop' }), n('A5', '1/8', { ...slur('stop') })], 700);
     expect(gap(0.5)).toBeGreaterThan(0.7);
+  });
+
+  test.each([400, 500, 700])('a tie that shares no note with it is as far from it where no modest bow will do (%i px)', (width) => {
+    const { gap } = draw([n('C5', '1/8', slur('start')), n('C5', '1/8'), n('E6', '1/2', { tie: 'start' }), n('E6', '1/4', { tie: 'stop' }), n('C5', '1/8'), n('C5', '1/8', slur('stop'))], width);
+    for (const k of [0.2, 0.4, 0.5, 0.6, 0.8]) expect(gap(k)).toBeGreaterThan(0.5);
+  });
+
+  test('the longer it is, the higher it arches over ties', () => {
+    const over = (width) => draw([n('A5', '1/4', slur('start')), n('B5', '1/2', { dotted: true, tie: 'start' }), n('B5', '1/4', { tie: 'stop', ...slur('stop') })], width);
+    const depth = ({ slur: c }) => ((c.y0 + c.y1) / 2 - c.at((c.x0 + c.x1) / 2)) / SP;
+    const [short, long, longest] = [260, 500, 1000].map(over);
+    expect(depth(long)).toBeGreaterThan(depth(short) + 0.4);
+    expect(depth(longest)).toBeGreaterThan(depth(long) + 0.4);
+    expect(depth(longest)).toBeLessThan(4);
+  });
+
+  test('it starts under a tenuto and an accent if the tie is on later notes', () => {
+    const { slur: arc, heads: [head] } = draw([n('E5', '1/4', { articulation: ['accent', 'tenuto'], ...slur('start') }), n('C6', '1/4', { tie: 'start' }), n('C6', '1/2', { tie: 'stop' }), n('C6', '1/4', slur('stop'))], 700);
+    expect(head.y - arc.y0).toBeLessThan(1.5 * SP);
   });
 });
