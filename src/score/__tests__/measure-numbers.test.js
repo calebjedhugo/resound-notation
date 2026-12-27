@@ -1,7 +1,7 @@
 /** Bar numbers at line starts and at every bar, read back from the drawn SVG. */
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
-import { SP, textWidth } from '../metrics.js';
+import { SP, box, textWidth } from '../metrics.js';
 
 const WIDTHS = [375, 1000];
 const quarters = (n, pitch = 'C5') => Array.from({ length: n }, () => ({ pitch, length: '1/4' }));
@@ -137,5 +137,14 @@ describe('the row of the numbers and other marks', () => {
     const dynamic = Number(svg.match(/class="dynamic"[^>]*><use[^>]* y="([\d.-]+)"/)[1]);
     expect(dynamic).toBeGreaterThan(80 + 4 * SP);
     for (const { y, size } of numbers) expect(y - size * SP * 0.66).toBeGreaterThan(dynamic);
+  });
+
+  test.each(WIDTHS)('stands 1.6 spaces under the marks of low notes, at %i px', (width) => {
+    const accented = quarters(16, 'E3').map((n) => ({ ...n, articulation: 'accent', stem: 'up' }));
+    for (const { numbers, svg } of draw(song(quarters(16), accented, { measureNumbers: 'below' }), width)) {
+      const marks = [...svg.matchAll(/<use[^>]*class="articulation"[^>]*>/g)].map(([el]) => Number(/ y="([\d.-]+)"/.exec(el)[1]) + box(/#rs-([^"]+)/.exec(el)[1]).y1);
+      expect(marks.length).toBeGreaterThan(0);
+      for (const { y, size } of numbers) expect(y - size * SP * 0.66 - Math.max(...marks)).toBeGreaterThan(1.55 * SP);
+    }
   });
 });

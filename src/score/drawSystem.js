@@ -163,7 +163,7 @@ const BRACKET_GAP = 0.35 * SP; // on both sides of the number
 const BRACKET_SLOPE = Math.tan(Math.PI / 18); // the steepest: 10 degrees
 const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
 const BAR_NUMBER = {
-  size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, past: 2.8 * SP, apart: 2.5 * SP, // and where every bar has one; `past` is how far the row goes out for dynamics beside a number, `apart` keeps the next system farther off than their own
+  size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, music: 1.6 * SP, past: 2.8 * SP, apart: 2.5 * SP, // and where every bar has one; `music` is the white over one under the notes, their ties and their marks, `past` is how far the row goes out for dynamics beside a number, `apart` keeps the next system farther off than their own
 };
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const TEXT_APART = 0.6 * SP; // between two texts on one line
@@ -5087,10 +5087,11 @@ export class SystemDrawer {
     const above = place === 'above';
     const s = above ? this.shown()[0] : this.shown().pop();
     this.useStaff(s);
-    const { size, rise, drop, clear, past, apart } = BAR_NUMBER;
+    const { size, rise, drop, clear, music, past, apart } = BAR_NUMBER;
     const height = size * CAPITAL;
     const numbers = [];
     const labels = Math.max(...s.sky.boxes.filter((b) => b.label).map((b) => b.y1));
+    const notes = s.sky.boxes.filter((b) => !b.label && !b.octave);
     let y = above ? -rise : Math.max(80 + drop, Math.min(80 + drop + past, labels + clear + height));
     let free = -Infinity;
     for (const b of this.bars) {
@@ -5100,7 +5101,8 @@ export class SystemDrawer {
       if (!b.bi || x - half < free) continue; // eslint-disable-line no-continue
       free = x + half + SP;
       const span = [x - half - clear, x + half + clear];
-      y = above ? Math.min(y, s.sky.topIn(...span) - clear) : Math.max(y, s.sky.bottomIn(...span) + clear + height);
+      const under = Math.max(...notes.filter((k) => k.x0 < span[1] && k.x1 > span[0]).map((k) => k.y1));
+      y = above ? Math.min(y, s.sky.topIn(...span) - clear) : Math.max(y, s.sky.bottomIn(...span) + clear + height, under + music + height);
       numbers.push({ n, x, half });
     }
     for (const { n, x, half } of numbers) {
