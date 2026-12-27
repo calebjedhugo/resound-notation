@@ -86,6 +86,16 @@ describe('the accidental of a trill', () => {
     expect((sharp.y1 - sharp.y0) / (box('sharp').y1 - box('sharp').y0)).toBeCloseTo(0.65, 2);
   });
 
+  test('also at a trill that the file gives only as a line, with its sign on a hidden note', () => {
+    const line = '<ornaments><wavy-line type="start"/><wavy-line type="stop"/></ornaments>';
+    const hidden = `<backup><duration>4</duration></backup>${note(TRILL).replace('<note>', '<note print-object="no">').replace('<voice>1', '<voice>2')}`;
+    const body = draw(imported(direction('<symbol>accidentalFlat</symbol>') + note(line) + note() + hidden));
+    const [tr] = ink(body, /^ornamentTrill$/);
+    const [flat] = ink(body, /^flat$/);
+    expect(flat.x1).toBeLessThan(tr.x0);
+    expect(flat.y1).toBeGreaterThan(tr.y0);
+  });
+
   test('the line of the trill before ends clear of it, and high notes before lift both', () => {
     const high = '<note><pitch><step>E</step><octave>6</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><stem>down</stem></note>';
     const signed = direction(words('I', 'Maestro, music'));

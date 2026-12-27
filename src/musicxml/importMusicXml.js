@@ -863,8 +863,9 @@ function joinTrillAccidentals(m) {
   m.markers = m.markers.filter(({ beat, staff, element }) => {
     const [run, more] = Array.isArray(element.text) ? element.text.filter((r) => r.glyph || r.text.trim()) : [];
     const [, name] = (run && !more && /^accidental(Sharp|Flat|Natural)$/.exec(run.glyph)) || [];
-    const trilled = name && entries.find((e) => e.staff === staff && Math.abs(e.beat - beat) < EPS
-      && !e.props.ornamentAccidental && [].concat(e.props.ornament).includes('trill'));
+    // A trill may have no sign in the file, only its line.
+    const trilled = name && entries.find((e) => e.staff === staff && Math.abs(e.beat - beat) < EPS && !e.notes.every((n) => n.hidden)
+      && !e.props.ornamentAccidental && ([].concat(e.props.ornament).includes('trill') || [].concat(e.props.trillLine).includes('start')));
     if (trilled) trilled.props.ornamentAccidental = name.toLowerCase();
     return !trilled;
   });
