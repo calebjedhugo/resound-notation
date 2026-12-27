@@ -141,8 +141,9 @@ export class ScoreRenderer {
     this.footnotes = (song.footnotes || []).map((note) => ({ note, bar: footnoteBar(note, this.model) }));
     this.bracketWidth = placeSigns(this.model.groups, this.model.staves).width;
     // Heavy brackets have one shape throughout: short hooks where none of them joins staves.
-    this.shortBrackets = !groupSpans(this.model.groups, this.model.staves).some(({ g, a, z }) => g.type === 'bracket' && a < z);
-    this.cache = new Map();
+    this.groupSpans = groupSpans(this.model.groups, this.model.staves);
+    this.shortBrackets = !this.groupSpans.some(({ g, a, z }) => g.type === 'bracket' && a < z);
+    this.nameWidths = {};
     return this;
   }
 
@@ -186,9 +187,13 @@ export class ScoreRenderer {
   }
 
   nameWidth(first) {
-    const names = [...this.model.staves, ...this.model.groups].map((s) => this.nameOf(s, first)).filter(Boolean);
-    const widest = Math.max(0, ...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, LABEL_SIZE)));
-    return this.bracketWidth + (widest && widest * FACE_SLACK + LABEL_GAP);
+    const shown = first ? `first${this.shortNames ? ', short' : ''}` : 'others';
+    if (this.nameWidths[shown] === undefined) {
+      const names = [...this.model.staves, ...this.model.groups].map((s) => this.nameOf(s, first)).filter(Boolean);
+      const widest = Math.max(0, ...names.flatMap((n) => n.split('\n')).map((n) => textWidth(n, LABEL_SIZE)));
+      this.nameWidths[shown] = this.bracketWidth + (widest && widest * FACE_SLACK + LABEL_GAP);
+    }
+    return this.nameWidths[shown];
   }
 
   // ---- spanners ------------------------------------------------------------
@@ -572,29 +577,34 @@ export class ScoreRenderer {
     });
   }
 
-  /** Everything that is under way at some point of a system, by staff. */
-  spannersIn(start, end) {
-    const byStaff = (list, staffOf, from, to) => {
-      const map = new Map();
+  /** Gives each line of music what is under way at some point of it (`spanners`), by staff; only the slurs are one list. */
+  shareSpanners(lines) {
+    const share = (list, from, to, add) => {
       for (const q of list) {
-        if (from(q) >= end - EPS || to(q) < start - EPS) continue; // eslint-disable-line no-continue
-        const st = staffOf(q);
-        if (!map.has(st)) map.set(st, []);
-        map.get(st).push(q);
+        const [start, end] = [from(q), to(q)];
+        let [i, last] = [0, lines.length]; // the first line that ends after its start
+        while (i < last) { const mid = (i + last) >> 1; if (start >= lines[mid].end - EPS) i = mid + 1; else last = mid; } // eslint-disable-line no-bitwise
+        for (; i < lines.length && end >= lines[i].start - EPS; i += 1) add(lines[i].spanners, q);
       }
-      return map;
+    };
+    const byStaff = (name, list, staffOf, from, to) => {
+      for (const { spanners } of lines) spanners[name] = new Map();
+      share(list, from, to, ({ [name]: map }, q) => {
+        const staff = staffOf(q);
+        if (!map.has(staff)) map.set(staff, []);
+        map.get(staff).push(q);
+      });
     };
     const own = (q) => q.staff;
-    return {
-      ties: byStaff(this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at),
-      slurs: this.slurs.filter((q) => q.from.e.at < end - EPS && q.to.e.at >= start - EPS),
-      trills: byStaff(this.trills, own, (q) => q.from.at, (q) => q.end),
-      glisses: byStaff(this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at),
-      hairpins: byStaff(this.hairpins, own, (q) => q.from, (q) => q.to),
-      lines: byStaff(this.lines, own, (q) => q.from, (q) => q.to),
-      boxes: byStaff(this.model.boxes, own, (q) => q.entries[0].at, (q) => q.entries[q.entries.length - 1].at),
-      durations: byStaff(this.model.durations, own, (q) => q.from + SNAP, (q) => q.to - SNAP),
-    };
+    for (const line of lines) line.spanners = { slurs: [] };
+    share(this.slurs, (q) => q.from.e.at, (q) => q.to.e.at, ({ slurs }, q) => slurs.push(q));
+    byStaff('ties', this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at);
+    byStaff('trills', this.trills, own, (q) => q.from.at, (q) => q.end);
+    byStaff('glisses', this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at);
+    byStaff('hairpins', this.hairpins, own, (q) => q.from, (q) => q.to);
+    byStaff('lines', this.lines, own, (q) => q.from, (q) => q.to);
+    byStaff('boxes', this.model.boxes, own, (q) => q.entries[0].at, (q) => q.entries[q.entries.length - 1].at);
+    byStaff('durations', this.model.durations, own, (q) => q.from + SNAP, (q) => q.to - SNAP);
   }
 
   /** The part a voice belongs to; without `part`, its brace, else its staff. */
@@ -841,6 +851,7 @@ export class ScoreRenderer {
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
     const lines = systems.map((range) => new SystemDrawer(this, range, this.options).prepare(usable));
     this.breakHairpins(lines);
+    this.shareSpanners(lines);
     const placed = systems.map((range, i) => {
       const drawer = lines[i];
       const sys = { ...drawer.draw(usable), ...this.songBars(range) };

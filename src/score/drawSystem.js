@@ -544,12 +544,11 @@ export class SystemDrawer {
   }
 
   draw(systemWidth) {
-    if (this.spanners) this.prepare(systemWidth); // not the first pass
+    if (this.later) this.prepare(systemWidth); // not the first pass
     this.later = [];
     this.waves = [];
     this.crossBeams = [];
     this.entries = null; // of each staff and of all, once their notes are drawn
-    this.spanners = this.score.spannersIn(this.start, this.end);
     this.staves.forEach((s) => {
       s.sky = new Skyline(0, (this.endX + 40) / s.k);
       s.sky.add(this.x0 / s.k, this.endX / s.k, 0, 80);
@@ -4927,12 +4926,18 @@ export class SystemDrawer {
 
   /** The staves of the instrument that a staff belongs to, hidden ones too. A brace may also join players, who then have a name each. */
   instrument(s) {
-    const group = this.model.groups.find((g) => g.instrument && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
-    const staves = group ? this.staves.filter((t) => t.staff.voices.some((v) => group.voiceIds.includes(v.id))) : [s];
-    return staves.filter((t) => t.staff.name).length > 1 ? [s] : staves;
+    if (!s.instrument) {
+      const group = this.model.groups.find((g) => g.instrument && s.staff.voices.some((v) => g.voiceIds.includes(v.id)));
+      const staves = group ? this.staves.filter((t) => t.staff.voices.some((v) => group.voiceIds.includes(v.id))) : [s];
+      s.instrument = staves.filter((t) => t.staff.name).length > 1 ? [s] : staves;
+    }
+    return s.instrument;
   }
 
-  pedalStaves(s) { return pedalStaves(this.model, s.staff).map((t) => this.staves[t.index]); }
+  pedalStaves(s) {
+    s.pedalStaves = s.pedalStaves || pedalStaves(this.model, s.staff).map((t) => this.staves[t.index]);
+    return s.pedalStaves;
+  }
 
   /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
   isPedal(s, l) {
@@ -5188,7 +5193,7 @@ export class SystemDrawer {
   kinship(up, s) {
     if (this.instrument(up).includes(s)) return 'instrument';
     const holds = ({ a, z }, t) => a <= t.staff.index && t.staff.index <= z;
-    const groups = groupSpans(this.model.groups, this.model.staves).filter((g) => holds(g, up) || holds(g, s));
+    const groups = this.score.groupSpans.filter((g) => holds(g, up) || holds(g, s));
     if (groups.some((g) => holds(g, up) && holds(g, s))) return 'family';
     // A piano or a single bracketed staff is no family.
     return groups.some(({ a, z }) => !this.instrument(this.staves[a]).includes(this.staves[z])) ? 'strangers' : 'players';
@@ -5429,7 +5434,8 @@ export class SystemDrawer {
       || markers(s).some((m) => m.el.text !== undefined || m.el.dynamic !== undefined);
     const keep = this.staves.map((s) => (s.staff.extra ? needed(s) : !all || plays(s)));
     // The other staves of an instrument stay together.
-    for (const { a, z } of groupSpans(this.model.groups.filter((g) => g.instrument), this.model.staves)) {
+    for (const { g, a, z } of this.score.groupSpans) {
+      if (!g.instrument) continue; // eslint-disable-line no-continue
       if (keep.slice(a, z + 1).some(Boolean)) for (let i = a; i <= z; i += 1) keep[i] = keep[i] || !this.staves[i].staff.extra;
     }
     if (keep.some(Boolean)) this.staves.forEach((s, i) => { s.hidden = !keep[i]; });

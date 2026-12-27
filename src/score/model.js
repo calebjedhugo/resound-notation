@@ -386,7 +386,8 @@ export function buildModel(input) {
   }
 
   for (const voice of voices) { beamVoice(voice, bars); pairTremolos(voice); }
-  for (const staff of staves) resolveAccidentals(staff, staves);
+  const pitched = pitchedNotes(staves, bars);
+  for (const staff of staves) resolveAccidentals(staff, pitched);
   voices.forEach(placeVisitors);
   followStemsOnOneLine(staves);
   assignStems(voices);
@@ -605,7 +606,7 @@ function beamVoice(voice, bars) {
   bars.forEach((bar, bi) => {
     time = voice.staff.bars[bi].meter.time || time;
     if (!time) return;
-    const inBar = entries.filter((e) => e.bar === bi);
+    const inBar = voice.staff.bars[bi].entries.filter((e) => e.voice === voice);
     const plain = inBar.filter((e) => !e.tuplets.length);
     if (plain.length === inBar.length && plain.every((e) => e.value.flags <= 3)) {
       // Whole notes and longer count as rests here; `position` notes need a pitch.
@@ -664,6 +665,17 @@ function pairTremolos(voice) {
   });
 }
 
+/** The shown notes with a pitch, bar by bar and by the staff they are printed on, whichever voice plays them. */
+function pitchedNotes(staves, bars) {
+  return bars.map((_, bi) => {
+    const on = new Map(staves.map((s) => [s, []]));
+    for (const s of staves) {
+      for (const e of s.bars[bi].entries) for (const n of e.notes) if (n.pitch && !n.hidden) on.get(n.staff).push({ beat: e.beat, voice: e.voice, n });
+    }
+    return on;
+  });
+}
+
 /**
  * Which notes print an accidental: those whose alteration is not the only one
  * in force on their line. A line starts each bar with that of the key; struck
@@ -673,7 +685,7 @@ function pairTremolos(voice) {
  * Each voice on that staff also shows an accidental of its own once, even if
  * another voice has just shown the same one.
  */
-function resolveAccidentals(staff, staves) {
+function resolveAccidentals(staff, pitched) {
   const NAMES = {
     '': 'natural', '#': 'sharp', b: 'flat', '##': 'doubleSharp', bb: 'doubleFlat',
   };
@@ -685,9 +697,7 @@ function resolveAccidentals(staff, staves) {
     for (const e of sb.entries) {
       for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push({ beat: e.beat - (g.after ? -e.dur + EPS : EPS), grace: g, voice: e.voice, n });
     }
-    for (const from of staves) {
-      for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push({ beat: e.beat, voice: e.voice, n });
-    }
+    seen.push(...pitched[bi].get(staff));
     seen.sort((a, b) => a.beat - b.beat);
     const chords = [];
     for (const s of seen) {

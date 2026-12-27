@@ -717,8 +717,12 @@ export function keyRow(signs) {
 
 const signsWidth = (signs, size) => (signs.length ? keyRow(signs).w * size + SIG_PAD : 0);
 
+const KEY_ROWS = new Map(); // the signs of each key, as the breaking of lines asks for them all the time
 /** Room for the key signature at a line start, on a staff of this size. */
-export const keyWidth = (key, size = 1) => signsWidth(keySigns(key), size);
+export const keyWidth = (key, size = 1) => {
+  if (!KEY_ROWS.has(key)) KEY_ROWS.set(key, keySigns(key));
+  return signsWidth(KEY_ROWS.get(key), size);
+};
 
 /** Room for the new key a bar opens with, the naturals before it included. */
 const keyChangeWidth = ({ keyChange, clef }, size) => (keyChange && !clef.startsWith('percussion') ? signsWidth(keyChange.signs, size) : 0);
