@@ -5215,7 +5215,8 @@ export class SystemDrawer {
     let need = this.floorBetween(up, s);
     const crossed = this.crossBeams.filter((c) => c.lower === s.staff.index && c.upper === up.staff.index);
     const [clear, side] = crossed.length ? [CROSS_FLOOR, 0] : [STAFF_CLEAR, STAFF_CLEAR];
-    const n = Math.max(up.sky.bottom.length, s.sky.top.length);
+    const most = up.sky.bottomIn(-Infinity, Infinity) * up.k - s.sky.topIn(-Infinity, Infinity) * s.k + clear;
+    const n = most > need ? Math.max(up.sky.bottom.length, s.sky.top.length) : 0;
     for (let k = 0; k < n; k += 1) {
       // Skylines are in each staff's own units. Ink a little to the side counts as well.
       const x = k * 10 * Math.min(up.k, s.k);
