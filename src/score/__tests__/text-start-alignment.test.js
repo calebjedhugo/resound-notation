@@ -91,6 +91,17 @@ describe.each(WIDTHS)('one start on every staff, %i px wide', (width) => {
     expect(starts('accel.')).toHaveLength(2);
     starts('accel.').forEach((x) => expect(x).toBeCloseTo(heads[4], 0));
   });
+
+  test('also if the file calls only one of them a heading', () => {
+    const plain = (offset) => direction('<words>Forcefully</words>', { offset });
+    const { starts, digits } = draw(song(
+      [four, [signs(meter), letter('M'), heading('Forcefully', { offset: 0.04 }), ...four], four],
+      [four, [plain(0), ...four], four],
+      [four, [plain(0.5), ...four], four],
+    ), width);
+    expect(starts('Forcefully')).toHaveLength(3);
+    starts('Forcefully').forEach((x) => expect(Math.abs(x - digits[digits.length - 1])).toBeLessThan(0.4 * SP));
+  });
 });
 
 describe.each(WIDTHS)('texts a little beside a note, %i px wide', (width) => {

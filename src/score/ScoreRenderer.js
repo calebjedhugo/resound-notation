@@ -9,10 +9,10 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, SAME_BEAT, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
+  SystemDrawer, SAME_BEAT, COPY_APART, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
-  CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
+  LAYER, layerOf, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
 } from './texts.js';
 import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
@@ -131,6 +131,7 @@ export class ScoreRenderer {
     layoutLyrics(this.model);
     this.pairGlisses();
     this.pairTrills();
+    this.pairHeadings();
     this.pairLines();
     this.joinLines();
     this.leaveCrossBeams();
@@ -721,6 +722,17 @@ export class ScoreRenderer {
     }
     const reach = stop && stop.hidden ? Math.min(stop.at + stop.dur, next ? next.at : Infinity) : 0;
     return { to: last, end: Math.max(last.at + last.dur, reach) };
+  }
+
+  /** What heads the music on one staff does so on every staff that has the words there, also where the song does not say so. */
+  pairHeadings() {
+    const all = this.model.staves.flatMap((s) => s.bars.flatMap((b) => b.markers));
+    const heads = all.filter((m) => isHeading(m.el) && layerOf(m.el) === LAYER.heading);
+    for (const m of all) {
+      const words = !isHeading(m.el) && wordsOf(m.el);
+      if (!words || !wordsAbove(m.el) || PLAYING.test(words) || layerOf(m.el) === LAYER.boxed) continue; // eslint-disable-line no-continue
+      if (heads.some((q) => q.staff !== m.staff && Math.abs(q.at - m.at) < COPY_APART && wordsOf(q.el) === words)) m.el = { ...m.el, directive: true };
+    }
   }
 
   /** Numbered slurs: every end, by instrument and number, then joined in pairs. */
