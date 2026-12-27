@@ -70,6 +70,7 @@ const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
 const DYN_ASIDE = SP; // and by so much at most
 const DYN_JOIN = 3; // between two dynamics on one beat
 const BESIDE = 4 * SP; // a dynamic goes this far to the left, at most, to stand before a beam between two staves
+const PAST_STEM = 2 * SP; // and this far to the right, if nothing else helps, to stand after a stem of it
 const HAIRPIN_TRIM = 1.5 * SP; // a hairpin gives up so much at each end for a stem of such a beam
 const HAIRPIN = 0.75 * SP; // half of a hairpin's full opening
 const HAIRPIN_WIDEST = 2.4 * SP; // and of one with a word or a dynamic in its opening
@@ -1515,11 +1516,13 @@ export class SystemDrawer {
 
   /**
    * Room between the staves for a dynamic or hairpin beside or under a beam that
-   * joins them. A dynamic moves up to 2.5 spaces left, or a little right, to clear
+   * joins them. A dynamic moves up to 2.5 spaces left, or up to 2 right, to clear
    * stems and barlines, and farther only to stand before the whole beam (`before`:
    * nowhere else). A hairpin gives up a little of its ends. Under a beam a mark sits
-   * close, and the beam gives way upward. Null if there is no room, else where the
-   * mark goes, and how high and how low its middle may lie if a beam limits that.
+   * close, and the beam gives way upward; a hairpin to a dynamic between the staves
+   * or to the next line (`leads`) may also lie over it, past the notes that hang from it. Null if there
+   * is no room, else where the mark goes, and how high and how low its middle may
+   * lie if a beam limits that.
    */
   roomBetween(s, it, others, before = false) {
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
@@ -1530,10 +1533,11 @@ export class SystemDrawer {
     const [top] = this.levelInk(it);
     const low = this.staves[beams[0].lower];
     const waves = this.waves.filter((w) => w.up <= s.staff.index && s.staff.index < w.low).map((w) => ({ x0: w.x / s.k - 6, x1: w.x / s.k + 6 }));
-    const walls = it.hairpin ? [] : [...others, ...waves, ...[this.x0, ...this.bars.map((b) => b.x1)].map((x) => ({ x0: x - 2, x1: x + 2 }))];
+    const walls = it.hairpin ? [] : [...others, ...waves];
+    const barlines = it.hairpin ? [] : [this.x0, ...this.bars.map((b) => b.x1)].map((x) => ({ x0: x, x1: x }));
     for (const [x0, x1] of it.hairpin ? this.trimHairpin(it, inks.filter((k) => k.stands)) : this.besideBeams(it, lean, beams, before)) {
       const over = inks.filter(meets(x0, x1 + lean, 4));
-      if (walls.some(meets(x0, x1 + lean, 4)) || over.some((k) => k.stands)) continue; // eslint-disable-line no-continue
+      if (walls.some(meets(x0, x1 + lean, 4)) || barlines.some(meets(x0, x1 + lean, DYN_EDGE)) || over.some((k) => k.stands)) continue; // eslint-disable-line no-continue
       const { apart } = beams[0];
       const lowest = this.lowestBetween(s, { ...it, x0, x1 });
       const floor = lowest + top - apart; // of the mark's top, from the lower staff
@@ -1553,6 +1557,17 @@ export class SystemDrawer {
       const mid = high + Math.max(0, Math.min(1.75 * SP, (apart + floor - high) / 2)) - top;
       return { x0, x1, mid, lowest: Math.max(mid, lowest) };
     }
+    return it.leads ? this.roomOverBeam(s, it, inks) : null;
+  }
+
+  /** Room for a hairpin between the upper staff and such a beam. */
+  roomOverBeam(s, it, inks) {
+    const [top, bottom] = this.levelInk(it);
+    for (const [x0, x1] of this.trimHairpin(it, inks.filter((k) => k.stands === false))) {
+      const mid = Math.max(80, s.sky.bottomIn(x0, x1)) + CROSS_CLEAR - top;
+      const lowest = Math.min(...inks.filter((k) => k.x1 > x0 - 4 && k.x0 < x1 + 4).map((k) => k.y0)) - CROSS_CLEAR - bottom;
+      if (mid <= lowest) return { x0, x1, mid, lowest };
+    }
     return null;
   }
 
@@ -1566,9 +1581,10 @@ export class SystemDrawer {
   besideBeams({ x0, x1, at }, lean, beams, before) {
     const near = before ? [] : [0, -4, 4, -8, 8, -12, -16, -20, -24, -28, -32, -36, -40, -44, -50];
     const own = beams.find((c) => at > c.notes[0].at - EPS && at < c.notes[c.notes.length - 1].at + EPS);
-    const edge = own ? Math.min(...own.ink.map((k) => k.x0)) - lean - 8 : -Infinity;
-    const far = x1 - edge;
-    return [...near.map((by) => [x0 + by, x1 + by]), ...(far > 0 && far <= BESIDE ? [[x0 - far, x1 - far]] : [])];
+    const edge = own ? Math.min(...own.ink.map((k) => k.x0)) - lean : -Infinity;
+    const far = [8, 5].map((gap) => edge - gap - x1).filter((by) => by < 0 && by >= -BESIDE);
+    const right = before ? [] : Array.from({ length: PAST_STEM / 4 }, (_, i) => 4 * (i + 1));
+    return [...near, ...far, ...right].map((by) => [x0 + by, x1 + by]);
   }
 
   /** What is left of a hairpin between the stems at its two ends. */
@@ -1655,6 +1671,7 @@ export class SystemDrawer {
     const ends = (h, it) => h.to <= it.at + EPS && h.to >= it.at - 0.5 && free([...theirs, ...upper].filter((d) => d !== it), h.to, it.at);
     const hairpins = up.hairpins.filter((h) => !h.above);
     const without = new Set(upper.filter((it) => beamAt(it.at) && !room(it)));
+    for (const h of hairpins) h.leads = h.to > this.end - EPS || upper.some((it) => !without.has(it) && ends(h, it));
     const outside = new Set(hairpins.filter((h) => (crosses(h) && !room(h)) || [...without].some((it) => starts(h, it))));
     for (const it of upper) {
       const c = beamAt(it.at);
@@ -1664,7 +1681,7 @@ export class SystemDrawer {
         && !hairpins.some((h) => !outside.has(h) && h.from > it.at - EPS && h.from <= it.at + 1);
       const joins = [...outside, ...mine].some((h) => ends(h, it)) || [...outside].some((h) => starts(h, it));
       if (follows || joins || without.has(it)) leave(up.dynamics, low.dynamics, it);
-      else if (mine.some((h) => h.from > it.at + EPS && starts(h, it))) {
+      else if (mine.some((h) => h.from > it.at + EPS && starts(h, it) && !theirs.some((d) => d.el.dynamic === it.el.dynamic && d.at > h.from - 1 && d.at <= h.from + EPS))) {
         if (room(it, true)) it.before = true; else leave(up.dynamics, low.dynamics, it);
       }
     }

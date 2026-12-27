@@ -185,13 +185,54 @@ describe('marks of both hands', () => {
     d.dynamics.forEach((m) => expect(m.y1).toBeLessThan(d.tops[0]));
   });
 
+  const s16 = (p, staff, beam) => note(p, staff, { voice: 1, beam, type: '16th', duration: 1 });
+  /** A sixteenth of the left hand joined to three of the right one, which has a dynamic there and a hairpin after it. */
+  const upbeat = (name) => {
+    const own = ['begin', 'continue', 'continue', 'end'].map((b) => s16('D4', 1, b));
+    return [dyn('ff', 2, 'below'), s16('A3', 2, 'begin'), dyn(name, 1, 'below'), s16('D4', 1, 'continue'), s16('D4', 1, 'continue'), s16('D4', 1, 'end'), wedge('crescendo', 1, 'below'), ...own, ...own, ...own, wedge('stop', 1, 'below')];
+  };
+
   test.each(WIDTHS)('a dynamic that finds no room at such a beam takes the hairpin it starts along at %i px', (width) => {
-    const s = (p, staff, beam) => note(p, staff, { voice: 1, beam, type: '16th', duration: 1 });
-    const own = ['begin', 'continue', 'continue', 'end'].map((b) => s('D4', 1, b));
-    const d = draw(piano([dyn('ff', 2, 'below'), s('A3', 2, 'begin'), dyn('ppp', 1, 'below'), s('D4', 1, 'continue'), s('D4', 1, 'continue'), s('D4', 1, 'end'), wedge('crescendo', 1, 'below'), ...own, ...own, ...own, wedge('stop', 1, 'below')]), width);
-    const ppp = d.dynamics.find((m) => m.text === 'ppp');
-    expect(ppp.y0).toBeGreaterThan(d.tops[1] + 80);
+    const d = draw(piano(upbeat('pppppp')), width);
+    const mark = d.dynamics.find((m) => m.text === 'pppppp');
+    expect(mark.y0).toBeGreaterThan(d.tops[1] + 80);
     expect(d.hairpins[0].y0).toBeGreaterThan(d.tops[1] + 80);
+    expectClear(d);
+  });
+
+  test.each(WIDTHS)('one that is a little too wide steps past the stem before it, and stays between the staves with its hairpin at %i px', (width) => {
+    const d = draw(piano(upbeat('ppp')), width);
+    const ppp = d.dynamics.find((m) => m.text === 'ppp');
+    expectBetween(d, ppp);
+    expectBetween(d, d.hairpins[0]);
+    expect(ppp.x0).toBeGreaterThan(Math.min(...d.stems.map((q) => q.x1)));
+    expect(ppp.x0).toBeLessThan(d.heads.filter((h) => h.y1 < d.tops[1] - 40)[0].x1 + 20);
+    expectClear(d);
+  });
+
+  test.each(WIDTHS)('a hairpin from the lower staff belongs to the equal dynamic there, so that of the upper one stays at its own at %i px', (width) => {
+    const d = draw(piano([dyn('f', 1, 'below'), s16('B4', 1, 'begin'), dyn('p', 2, 'below'), s16('G3', 2, 'continue'), dyn('p', 1, 'below'), s16('B4', 1, 'continue'), wedge('crescendo', 2, 'below'), s16('B4', 1, 'end'), quarter('B4', 1), ...falling, wedge('stop', 2, 'below')]), width);
+    expect(d.dynamics.map((m) => m.text).sort()).toEqual(['f', 'p', 'p']);
+    expect(d.dynamics.filter((m) => m.y0 > d.tops[1] + 80).map((m) => m.text)).toEqual(['p']);
+    d.dynamics.filter((m) => m.y0 < d.tops[1] + 80).forEach((m) => expectBetween(d, m));
+    expectClear(d);
+  });
+
+  test.each(WIDTHS)('each hand keeps its own f on the first beat of a bar: there is room for one before the stem at %i px', (width) => {
+    const d = draw(piano(plain, [dyn('f', 1, 'below'), quarter('E4', 1), ...right.slice(1), back, dyn('f', 2, 'below'), note('D3', 2, { beam: 'begin' }), note('E4', 1, { voice: 2, beam: 'end' }), ...left.slice(1)]), width);
+    expect(d.dynamics.map((m) => m.text)).toEqual(['f', 'f']);
+    const [up, low] = [...d.dynamics].sort((a, b) => a.y0 - b.y0);
+    expectBetween(d, up);
+    expect(low.y0).toBeGreaterThan(d.tops[1] + 80);
+    expectClear(d);
+  });
+
+  test.each(WIDTHS)('a hairpin to a dynamic between the staves runs over a beam whose stem from below would stop it at %i px', (width) => {
+    const e = (p, staff, beam) => note(p, staff, { voice: 1, beam });
+    const d = draw(piano([...right.slice(1), e('C5', 1, 'begin'), wedge('crescendo', 1, 'below'), e('G2', 2, 'end')], [wedge('stop', 1, 'below'), dyn('f', 1, 'below'), ...plain]), width);
+    expect(d.hairpins).toHaveLength(1);
+    expectBetween(d, d.hairpins[0]);
+    expect(d.hairpins[0].y1).toBeLessThan(Math.min(...d.beams.map((b) => b.y0)) + 1);
     expectClear(d);
   });
 });
