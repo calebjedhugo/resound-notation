@@ -247,6 +247,9 @@ const shareHeights = (list) => {
   });
   return best[list.length].groups;
 };
+/** Whether a part of a row of texts is a solid line without hooks: with no word in its row it stands for a bend. */
+const isPlainLine = ({ l }) => Boolean(l) && l.dash === 'solid' && !l.begin && !l.end;
+
 /** One hairpin at a time on one side of a staff: one inside another goes, and one that runs into the next ends there. */
 const inTurn = (hairpins) => {
   const kept = [];
@@ -4650,7 +4653,7 @@ export class SystemDrawer {
     // "In time" is a word of the tempo beside a metronome mark, otherwise one of how to play.
     const returns = (row) => row.length === 1 && Boolean(row[0].item) && isReturn(row[0].m.el) && rows.some((q) => marked(q) && q.some((t) => t.item && Math.abs(t.m.at - row[0].m.at) < ON_MARK));
     const ofTempo = (row) => above && ([LAYER.tempo, LAYER.heading].includes(this.layer(row)) || returns(row)) && !named(row);
-    const bend = (row) => row.every(({ l }) => l && l.dash === 'solid' && !l.begin && !l.end); // a plain line without a word goes with its notes, not with a text
+    const bend = (row) => row.every(isPlainLine); // it goes with its notes, not with a text
     const free = (row) => !bend(row) && ![LAYER.sign, LAYER.boxed, LAYER.letter].includes(this.layer(row)) && !rows.some((q) => q !== row && this.layer(q) <= this.layer(row) && meet(q, row));
     const alone = new Map(rows.filter(free).map((row) => [row, this.placeRow(s, row)]));
     const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= (ofTempo(p) && ofTempo(q) && nextBars(p, q) ? LEVEL_TEMPO : LEVEL);
@@ -4665,7 +4668,19 @@ export class SystemDrawer {
         || lines.find((q) => !named(q) && tempo.includes(q) !== near(q, row) && level(q, row));
       if (host) host.push(...row); else lines.push(row);
     }
+    lines.filter(bend).flat().forEach((t) => this.clearOfWords(t, lines.flat().filter((o) => o.item)));
     return lines;
+  }
+
+  /**
+   * A plain line that a text covers in part would look like a line under or over
+   * those words. It begins behind them, or ends before them, if more than a crumb of it is left.
+   */
+  clearOfWords(t, words) {
+    const covers = (o) => o.x < t.x1 + RULE_GAP && o.x1 > t.x - RULE_GAP;
+    const x = Math.max(t.x, ...words.filter((o) => covers(o) && o.x <= t.x).map((o) => o.x1 + RULE_GAP));
+    const x1 = Math.min(t.x1, ...words.filter((o) => covers(o) && o.x > t.x).map((o) => o.x - RULE_GAP));
+    if (x1 - x >= RULE_CRUMB) Object.assign(t, { x, x1 });
   }
 
   /**

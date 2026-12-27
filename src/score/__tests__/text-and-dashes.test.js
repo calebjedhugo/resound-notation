@@ -216,6 +216,26 @@ describe('a plain solid line', () => {
     expect(rules[0].y).toBeCloseTo(text('flutter').y - RISE, 1);
   });
 
+  test.each(WIDTHS)('begins behind a text that reaches over its start, and ends before one over its end, at %i px', (width) => {
+    const late = song([`${words('randomly move the right hand keys')}${note('C5')}${plain('start', { at: 0.1 })}${note('C5')}${note('C5')}${note('C5')}`, `${four('C5')}${plain('stop')}`]);
+    const early = song([`${note('C5')}${plain('start', { at: 0.1 })}${note('C5')}${note('C5')}${note('C5')}`, `${words('Pensive and slow')}${note('C5')}${plain('stop')}${note('C5')}${note('C5')}${note('C5')}`]);
+    const end = ({ x, el }, of) => x + textWidth(of, num(el.querySelector('text'), 'font-size'), { italic: true });
+    const [first] = draw(late, width, { lineBreaks: [0] });
+    const over = first.rules[0].x0 - end(first.text('randomly'), 'randomly move the right hand keys');
+    expect(over).toBeGreaterThan(0.7 * SP);
+    expect(over).toBeLessThan(SP);
+    const [second] = draw(early, width, { lineBreaks: [0] });
+    expect(second.text('Pensive').x - second.rules[0].x1).toBeCloseTo(0.8 * SP, 0);
+  });
+
+  test('keeps its place under a text that would leave only a crumb of it', () => {
+    const long = 'randomly move the right hand keys while the left hand holds the note';
+    const [{ text, rules }] = draw(song([`${words(long)}${note('C5')}${plain('start', { at: 0.1 })}${note('C5')}${note('C5')}${plain('stop')}${note('C5')}`]), 320, { lineBreaks: [0] });
+    const { x, el } = text('randomly');
+    expect(rules).toHaveLength(1);
+    expect(rules[0].x0).toBeLessThan(x + textWidth(long, num(el.querySelector('text'), 'font-size'), { italic: true }));
+  });
+
   test('keeps clear of the dot of its note, too', () => {
     const line = (type) => ({ line: type, id: 'b', dash: 'solid', placement: 'above' });
     const [{ rules }] = draw({ timeSignature: [3, 4], voices: [{ id: 'a', clef: 'treble', notes: [{ ...line('start'), offset: 0.2 }, { pitch: 'A5', length: '1/2', dotted: true }, line('stop')] }] }, 1000);
