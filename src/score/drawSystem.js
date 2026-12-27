@@ -3992,9 +3992,8 @@ export class SystemDrawer {
     parts.forEach((g, i) => {
       const before = parts[i - 1];
       if (!before || before.alone || g.alone) return;
-      const [from, to, last] = [Math.max(...before.marks.map((it) => it.x1)), g.marks[0].x0, before.marks[before.marks.length - 1]];
-      const sameBar = !this.bars.some((b) => b.size.barlineW && b.x1 > from && b.x1 < to);
-      g.near = to - from < DYN_NEAR.gap || sameBar;
+      const last = before.marks[before.marks.length - 1];
+      const sameBar = this.besideGesture(before, g);
       g.bound = sameBar || (g.near && last.hairpin && Boolean(g.marks[0].size));
     });
     for (const g of shareHeights(shareHeights(parts).sort((p, q) => p.want - q.want))) {
@@ -4003,6 +4002,14 @@ export class SystemDrawer {
         it.off = d * (it.mid - this.dynamicLevel(s, it, 0)); // from its own staff's ink
       }
     }
+  }
+
+  /** Marks whether a gesture is `near` the one before it. Returns whether they are in the same bar. */
+  besideGesture(before, g) {
+    const [from, to] = [Math.max(...before.marks.map((it) => it.x1)), g.marks[0].x0];
+    const sameBar = !this.bars.some((b) => b.size.barlineW && b.x1 > from && b.x1 < to);
+    g.near = to - from < DYN_NEAR.gap || sameBar;
+    return sameBar;
   }
 
   /**
@@ -4888,7 +4895,8 @@ export class SystemDrawer {
   /**
    * One row of pedalling, signs, brackets and words, under the lowest staff of
    * the instrument. It lies outside all other marks there, and never nearer the
-   * staff than the dynamics, which it stands beside where it finds room.
+   * staff than the dynamics, which it stands beside where it finds room. Like the
+   * line of the dynamics it has a step where one part would sink too far for another.
    */
   drawPedals(s) {
     const mine = this.pedalStaves(s);
@@ -4905,8 +4913,8 @@ export class SystemDrawer {
     for (const g of [...signs].reverse()) { g.x = Math.min(g.x, end - PEDAL_GAP - g.w, g.word ? this.wordEnd - g.w : Infinity); end = g.x; }
     const lines = (pick) => mine.flatMap((t) => (this.spanners.lines.get(t.staff) || []).filter((l) => pick(t, l) && l.from < this.end - EPS && l.to > this.start + EPS))
       .sort((a, b) => a.from - b.from).map((l) => this.ruleSpan(l));
-    const spans = lines((t, l) => this.isPedal(t, l));
-    const taken = [...spans];
+    const brackets = lines((t, l) => this.isPedal(t, l));
+    const taken = [...brackets];
     const held = lines((t, l) => l.sign).map((r) => {
       const own = signs.find((g) => g.m === r.l.sign);
       const x = own ? own.x + own.w + (own.word ? RULE_GAP : PEDAL_GAP) : r.x;
@@ -4915,10 +4923,10 @@ export class SystemDrawer {
     const words = [...held.filter((row) => this.fitPedalWords(row, signs, taken)), ...s.pedalWords.filter((row) => this.fitPedalWords(row, signs, taken) || this.drawRow(s, row))];
     // Brackets stop short of each other and of the signs.
     const rules = [];
-    spans.forEach((r, i) => {
+    brackets.forEach((r, i) => {
       let { x } = r;
       const piece = (x1, last) => { if (x1 - x >= SP) rules.push({ ...r, x, x1, opens: r.opens && !rules.some((q) => q.l === r.l), closes: r.closes && last }); };
-      const x1 = Math.max(x + SP, Math.min(r.x1, spans[i + 1] ? spans[i + 1].x - PEDAL_GAP : Infinity));
+      const x1 = Math.max(x + SP, Math.min(r.x1, brackets[i + 1] ? brackets[i + 1].x - PEDAL_GAP : Infinity));
       for (const g of signs.filter((q) => q.x < x1 + PEDAL_GAP && q.x + q.w > x - PEDAL_GAP)) {
         piece(g.x - PEDAL_GAP, g.x + g.w + PEDAL_GAP + SP > x1);
         x = Math.max(x, g.x + g.w + PEDAL_GAP);
@@ -4926,21 +4934,36 @@ export class SystemDrawer {
       piece(x1, true);
     });
     const items = [
-      ...signs.map((g) => ({ x0: g.x - PEDAL_GAP, x1: g.x + g.glyphW + PEDAL_GAP, h: -box(g.name).y0 * PEDAL })),
+      ...signs.map((g) => ({ g, x0: g.x - PEDAL_GAP, x1: g.x + g.glyphW + PEDAL_GAP, h: -box(g.name).y0 * PEDAL })),
       ...signs.filter((g) => g.word).map((g) => ({ x0: g.x + g.glyphW, x1: g.x + g.w + PEDAL_GAP, h: g.word.h - g.word.low })),
-      ...rules.flatMap((r) => [{ x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
-    ];
-    if (!items.length && !words.length) return;
-    // Level with the dynamics beside its marks, or lower.
-    const beside = s.levelMarks.filter((it) => items.some((t) => t.x0 < it.x1 + DYN_GESTURE && t.x1 > it.x0 - DYN_GESTURE));
-    const y = Math.max(88 + DYN_LINE, ...beside.map((it) => it.mid + 8), ...words.map((row) => this.placeRow(s, row, ROW_GAP)), ...items.map((t) => s.sky.bottomIn(t.x0, t.x1) + ROW_GAP + t.h));
-    for (const g of signs) {
-      s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
-      s.sky.add(g.x, g.x + g.glyphW, y + box(g.name).y0 * PEDAL, y, LABEL);
-      if (g.word) this.drawRow(s, [{ x: g.x + g.w - g.word.w, x1: g.x + g.w, item: g.word, name: 'text' }], y);
+      ...rules.flatMap((r) => [{ r, x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
+      ...words.map((row) => ({ row, x0: Math.min(...row.map((w) => w.x)), x1: Math.max(...row.map((w) => w.x1)) })),
+    ].sort((a, b) => a.x0 - b.x0);
+    // From a sign to its release, and on to what follows closely, all is level.
+    const spans = [];
+    let down = false;
+    for (const it of items) {
+      const last = spans[spans.length - 1];
+      if (last && (down || it.x0 - last.x1 < DYN_GESTURE)) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else spans.push({ x1: it.x1, marks: [it], lowest: Infinity });
+      if (it.g) down = !it.g.stop;
     }
-    for (const r of rules) this.drawRule(s, r, y + RULE_RISE);
-    for (const row of words) this.drawRow(s, row, y);
+    spans.forEach((span, i) => {
+      // Level with the dynamics beside its signs and brackets, or lower.
+      const beside = s.levelMarks.filter((it) => span.marks.some((q) => !q.row && q.x0 < it.x1 + DYN_GESTURE && q.x1 > it.x0 - DYN_GESTURE));
+      span.own = Math.max(88 + DYN_LINE, ...beside.map((it) => it.mid + 8), ...span.marks.map((q) => (q.row ? this.placeRow(s, q.row, ROW_GAP) : s.sky.bottomIn(q.x0, q.x1) + ROW_GAP + q.h)));
+      span.want = span.own;
+      span.need = span.own;
+      if (i) span.bound = this.besideGesture(spans[i - 1], span);
+    });
+    for (const { marks, want: y } of spans.length ? shareHeights(shareHeights(spans).sort((p, q) => p.want - q.want)) : []) {
+      for (const { g } of marks.filter((it) => it.g)) {
+        s.out.push(this.glyph(g.name, g.x, y, PEDAL, ' class="pedal"'));
+        s.sky.add(g.x, g.x + g.glyphW, y + box(g.name).y0 * PEDAL, y, LABEL);
+        if (g.word) this.drawRow(s, [{ x: g.x + g.w - g.word.w, x1: g.x + g.w, item: g.word, name: 'text' }], y);
+      }
+      for (const { r } of marks.filter((it) => it.r)) this.drawRule(s, r, y + RULE_RISE);
+      for (const { row } of marks.filter((it) => it.row)) this.drawRow(s, row, y);
+    }
   }
 
   /** Words stand behind the sign they would touch. False if the row of pedalling has no room for them. */

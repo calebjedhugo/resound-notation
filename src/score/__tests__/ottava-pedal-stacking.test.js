@@ -125,6 +125,36 @@ describe('the row of pedalling', () => {
     }
   });
 
+  /** A pedal under high notes, plain bars, and another one under deep notes. */
+  const high = `${ped('start')}${note('A3').repeat(3)}${ped('stop')}${note('A3')}`;
+  const deep = `${ped('start')}${note('C1').repeat(3)}${ped('stop')}${note('C1')}`;
+  const deepest = `${bracket('start')}${note('A3')}${note('C1')}${note('A3')}${bracket('stop')}${note('A3')}`;
+  const plain = note('A3').repeat(4);
+  const oneLine = (bars, width) => draw(piano(...bars), width, { lineBreaks: [0] })[0];
+
+  test.each(WIDTHS)('has a step where a pedal far away stands under much deeper notes, but none between a sign and its release, at %i px', (width) => {
+    const { signs } = oneLine([high, plain, plain, deep], width);
+    expect(signs).toHaveLength(4);
+    same(signs.slice(0, 2).map((g) => g.y));
+    same(signs.slice(2).map((g) => g.y));
+    expect(signs[2].y - signs[0].y).toBeGreaterThan(3 * SP);
+    expect(signs[0].y).toBeCloseTo(oneLine([high, plain, plain, plain], width).signs[0].y, 1);
+  });
+
+  test('has none for a small difference, none between pedals that follow closely, and none while the pedal is down', () => {
+    same(oneLine([high, plain, plain, deep.replaceAll('C</step><octave>1', 'E</step><octave>2')], 1000).signs.map((g) => g.y));
+    same(oneLine([high.replace(ped('stop'), '') + ped('stop'), deep], 1000).signs.map((g) => g.y));
+    same(oneLine([`${ped('start')}${plain}`, plain, plain, `${note('C1').repeat(3)}${ped('stop')}${note('C1')}`], 1000).signs.map((g) => g.y));
+  });
+
+  test.each(WIDTHS)('keeps a bracket whole at the height of its deepest note, others stand by theirs, at %i px', (width) => {
+    const s = oneLine([deepest, plain, plain, deepest.replace('C</step><octave>1', 'A</step><octave>3')], width);
+    expect(s.rules).toHaveLength(2);
+    const [low, up] = s.rules.sort((a, b) => a.x0 - b.x0);
+    expect(low.y0).toBeGreaterThan(Math.max(...s.heads.filter((h) => h.staff === 1).map((h) => h.y1)));
+    expect(low.y0 - up.y0).toBeGreaterThan(3 * SP);
+  });
+
   test('takes in words about the pedal, beside the sign', () => {
     const [s] = draw(piano(`${dyn('p')}${ped('start')}${words('do not lift pedal')}${note('C2')}${note('C3')}${note('C3')}${note('C3')}`, note('C3').repeat(4)), 1000);
     const [text] = s.texts.filter((t) => /pedal/.test(t.text));
