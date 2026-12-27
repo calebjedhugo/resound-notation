@@ -663,8 +663,8 @@ function pairTremolos(voice) {
  * notes put their own in its place. A tied-in note prints none, but leaves its
  * own in force beside the others, so that the next struck note says which holds.
  * A note counts on the staff where it is printed, whichever voice plays it.
- * A hand that joins on that staff also shows an accidental of its own once,
- * even if the other hand has just shown the same one.
+ * Each voice on that staff also shows an accidental of its own once, even if
+ * another voice has just shown the same one.
  */
 function resolveAccidentals(staff, staves) {
   const NAMES = {
@@ -676,10 +676,10 @@ function resolveAccidentals(staff, staves) {
     const inKey = (step) => (key.accidentals.includes(step) ? (key.type === 'sharp' ? '#' : 'b') : '');
     const seen = [];
     for (const e of sb.entries) {
-      for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push({ beat: e.beat - (g.after ? -e.dur + EPS : EPS), grace: g, hand: e.staff, n });
+      for (const g of e.graces) for (const n of g.notes) if (n.pitch && !g.hidden) seen.push({ beat: e.beat - (g.after ? -e.dur + EPS : EPS), grace: g, voice: e.voice, n });
     }
     for (const from of staves) {
-      for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push({ beat: e.beat, hand: e.staff, n });
+      for (const e of from.bars[bi].entries) for (const n of e.notes) if (n.pitch && n.staff === staff && !n.hidden) seen.push({ beat: e.beat, voice: e.voice, n });
     }
     seen.sort((a, b) => a.beat - b.beat);
     const chords = [];
@@ -687,8 +687,8 @@ function resolveAccidentals(staff, staves) {
       const last = chords[chords.length - 1];
       if (last && last[0].grace === s.grace && s.beat - last[0].beat < EPS / 2) last.push(s); else chords.push([s]);
     }
-    const memory = new Map(); // line by line, the staff's own and one for each hand on it
-    const placesOf = ({ hand, n }) => ['staff', hand.index].map((of) => `${of} ${n.step}${n.octave}`);
+    const memory = new Map(); // line by line, the staff's own and one for each voice on it
+    const placesOf = ({ voice, n }) => ['staff', voice.id].map((of) => `${of} ${n.step}${n.octave}`);
     const inForce = (line, n) => memory.get(line) || [inKey(n.step)];
     for (const chord of chords) {
       const next = [];
@@ -698,7 +698,7 @@ function resolveAccidentals(staff, staves) {
         const forms = level.map((o) => o.n.alter);
         const known = placesOf(s);
         const clear = known.every((line) => [...inForce(line, n), ...forms].every((alter) => alter === n.alter));
-        const shown = level.some((o) => o.hand === s.hand && o.n.alter === n.alter && o.n.accidental);
+        const shown = level.some((o) => o.n.alter === n.alter && o.n.accidental);
         if (n.src.accidental || !(clear || shown || tiedIn(n))) {
           n.accidental = NAMES[n.alter];
           n.accidentalParens = n.src.accidental === 'parenthesized';

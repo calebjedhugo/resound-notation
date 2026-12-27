@@ -74,6 +74,14 @@ describe('which notes show an accidental', () => {
     expect(signs(upper)).toEqual(['sharp', 'sharp']);
   });
 
+  test('so does each voice of one staff, but a unison shows one sign', () => {
+    const two = (upper, lower) => draw({ timeSignature: [4, 4], voices: [upper, lower].map((notes, i) => ({ id: `v${i}`, staff: 's', clef: 'treble', keySignature: 'C', notes })) })[0];
+    const later = [rest('1/2'), n('F#4', '1/4', { stem: 'down' }), n('F#4', '1/4', { stem: 'down' })];
+    expect(signs(two([n('F#4', '1/2', { stem: 'up' }), n('A4', '1/2', { stem: 'up' })], later))).toEqual(['sharp', 'sharp']);
+    const both = (stem) => [n('F#4', '1/2', { stem }), n('F#4', '1/2', { stem })];
+    expect(signs(two(both('up'), both('down')))).toEqual(['sharp']);
+  });
+
   test('a note held by a tie from the bar before shows none', () => {
     const song = piano([rest('1/2'), rest('1/2')], [n('F#4', '1/2', { ...UP, tie: 'start' }), n('F#4', '1/2', { ...UP, tie: 'stop' })], { time: [2, 4] });
     expect(signs(draw(song)[0])).toEqual(['sharp']);
