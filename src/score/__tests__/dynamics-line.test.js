@@ -335,6 +335,28 @@ describe('gestures of one bar, or close together', () => {
   });
 });
 
+describe('gestures before and after a whole bar of rest', () => {
+  const LINE = 80 + 2.5 * SP;
+  const quiet = bar(dyn('p'), ...high);
+  const low = (p) => bar(dyn('mf'), ...Array(4).fill(note(p, { stem: 'up' })));
+  const pause = `<note><rest measure="yes"/><duration>256</duration><voice>1</voice></note>`;
+  const mids = (width, ...bars) => { const [s] = draw(song(...bars), width, { lineBreaks: [0] }); return [s.dynamics[0].mid, s.dynamics[s.dynamics.length - 1].mid]; };
+
+  test.each([700, 1000])('do not send each other lower, as they do with notes between, at %i px', (width) => {
+    const [a, b] = mids(width, quiet, quietBar(), quietBar(), low('B3'));
+    expect(a).toBeCloseTo(b, 1);
+    const [p, mf] = mids(width, quiet, quietBar(), pause, low('B3'));
+    expect(p).toBeCloseTo(LINE, 1);
+    expect(mf).toBeGreaterThan(p + SP);
+  });
+
+  test('are level all the same where that is a matter of a space', () => {
+    const [p, mf] = mids(1000, quiet, quietBar(), pause, low('D4'));
+    expect(p).toBeGreaterThan(LINE);
+    expect(p).toBeCloseTo(mf, 1);
+  });
+});
+
 describe('"sub." before a dynamic', () => {
   const word = (text, placement) => direction(`<words>${text}</words>`, placement);
   const wordAt = (music, width) => {

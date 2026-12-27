@@ -68,6 +68,7 @@ const DYN_CLEAR = SP; // between them and other ink
 const DYN_TIGHT = 0.5 * SP; // the same at the lowest spot, where that keeps other marks higher
 const DYN_GESTURE = 8 * SP; // marks closer together than this belong to one gesture, which is level
 const DYN_SHARE = 1.5 * SP; // a gesture goes this much farther out than it has to, at most, to be level with others
+const DYN_REST = SP; // but only this much with one before or after a whole bar of rest
 const DYN_NEAR = { gap: 12 * SP, share: 3 * SP }; // or this much, with one in the same bar or closer than the gap
 const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
 const DYN_ASIDE = SP; // and by so much at most
@@ -208,17 +209,21 @@ const heightOf = (row) => {
   return next ? Math.max(need, next.want) : want;
 };
 
+const samePhrase = (row) => row.every((g) => g.phrase === row[0].phrase);
+
 /**
  * The height for a row of gestures, if there is one. Each may go DYN_SHARE farther
  * out than its `own` place, or as far as DYN_NEAR.share where those next to it
- * (`near` the one before them) send it there, but never past its `lowest`.
+ * (`near` the one before them) send it there, but never past its `lowest`. For
+ * one of another `phrase`, with a whole bar of rest between, it goes DYN_REST at most.
  */
 const heightFor = (row) => {
   const runs = [];
   row.forEach((g, i) => { if (i && g.near) runs[runs.length - 1].push(g); else runs.push([g]); });
   const heights = runs.map(heightOf);
   const height = heightOf(runs.map(([g, next], i) => ({ want: heights[i], need: next ? heights[i] : g.need })));
-  const most = runs.flatMap((run, i) => run.map((g) => Math.max(g.want, Math.min(g.lowest, g.own + Math.max(DYN_SHARE, Math.min(DYN_NEAR.share, heights[i] - g.own))))));
+  const share = samePhrase(row) ? DYN_SHARE : DYN_REST;
+  const most = runs.flatMap((run, i) => run.map((g) => Math.max(g.want, Math.min(g.lowest, g.own + Math.max(share, Math.min(DYN_NEAR.share, heights[i] - g.own))))));
   return row.length === 1 || height <= Math.min(...most) ? height : undefined;
 };
 
@@ -236,7 +241,7 @@ const shareHeights = (list) => {
       const height = heightFor(row);
       if (height === undefined) continue; // eslint-disable-line no-continue
       const [own, lowest] = ['own', 'lowest'].map((key) => Math.min(...row.map((g) => g[key])));
-      const groups = [...best[from].groups, { want: height, need: row.length > 1 ? height : row[0].need, own, lowest, marks: row.flatMap((g) => g.marks) }];
+      const groups = [...best[from].groups, { want: height, need: row.length > 1 ? height : row[0].need, own, lowest, phrase: samePhrase(row) ? row[0].phrase : NaN, marks: row.flatMap((g) => g.marks) }];
       const [, steps, sunk] = best[from].cost;
       const cost = [groups.length, steps + (from && row[0].bound ? 1 : 0), row.reduce((sum, g) => sum + Math.max(0, height - g.want), sunk)];
       const old = best[n + 1];
@@ -3963,8 +3968,9 @@ export class SystemDrawer {
    * The heights of the marks on one side of the staff. Those next to each other
    * are one gesture and always level. Others are level where that takes none of
    * them more than DYN_SHARE farther out than it has to go, or more than
-   * DYN_NEAR.share for gestures of the same bar or not far away. The line gets as
-   * few steps as that allows; then those with others between them are level too.
+   * DYN_NEAR.share for gestures of the same bar or not far away, or DYN_REST with
+   * a bar of rest between. The line gets as few steps as that allows; then those
+   * with others between them are level too.
    */
   dynamicLine(s, items) {
     const { above } = items[0];
@@ -3989,8 +3995,11 @@ export class SystemDrawer {
       g.need = g.alone ? g.own : deepest(g, DYN_TIGHT);
       g.lowest = lowest(g);
     }
+    const staves = this.instrument(s);
+    const rests = this.bars.filter(({ bi }) => staves.every((t) => t.staff.bars[bi].entries.every((e) => e.rest)));
     parts.forEach((g, i) => {
       const before = parts[i - 1];
+      g.phrase = rests.filter((b) => b.x1 <= g.marks[0].x0).length;
       if (!before || before.alone || g.alone) return;
       const last = before.marks[before.marks.length - 1];
       const sameBar = this.besideGesture(before, g);
