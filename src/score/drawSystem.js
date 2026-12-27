@@ -2023,14 +2023,15 @@ export class SystemDrawer {
    * the line between its ends; what a high bow has over that stands upright.
    */
   bow([xa, ya], [xz, yz], up, h1, h2) {
-    const slope = Math.max(-1, Math.min(1, (yz - ya) / Math.max(1, xz - xa)));
+    const slope = (yz - ya) / Math.max(1, xz - xa);
     const ux = 1 / Math.hypot(1, slope);
     const uy = slope * ux;
     const len = Math.hypot(xz - xa, yz - ya);
     const arm = Math.min(len * 0.3, 10 + len * 0.2, 130);
     const d = up ? -1 : 1;
     const lean = Math.min(h1, h2, 28);
-    const [x1, x2] = [-1, 1].map((k) => Math.max(0, Math.min((xz - xa) * 0.6, (arm + k * d * lean * slope) * ux)));
+    const steep = Math.abs(slope) > 1.05; // only then may the curve reach out past an end
+    const [x1, x2] = [-1, 1].map((k) => (arm + k * d * lean * slope) * ux).map((x) => (steep ? x : Math.max(0, Math.min((xz - xa) * 0.6, x))));
     const rise = (h) => d * (h - lean + lean * ux);
     return [xa + x1, ya + arm * uy + rise(h1), xz - x2, yz - arm * uy + rise(h2)];
   }
@@ -2787,6 +2788,26 @@ export class SystemDrawer {
     return hit(heads) ? 2 : Number(hit(stems));
   }
 
+  /**
+   * Half a slur whose notes all have those of another voice beyond them does not
+   * cross these to come out of the staff. Its open end stays clear of its own notes
+   * at x0..x1, or if they all lie on the far side of the staff at that edge of it.
+   * Null: no such voice between xa and xz.
+   */
+  heldOff(q, s, half, [xa, xz], [x0, x1]) {
+    if (!half) return null;
+    const { up } = q;
+    const d = up ? -1 : 1;
+    const inside = this.staffEntries(s).filter((e) => e.heads && !e.rest && e.x + HEAD_W > xa && e.x < xz);
+    const own = inside.filter((e) => this.ownInk(q, e));
+    const far = Math.max(...own.map((e) => d * this.noteEdge(e, up)));
+    const beyond = inside.filter((e) => !this.ownInk(q, e) && Math.abs(e.at - half.e.at) > EPS).map((e) => d * (up ? e.bottom : e.top)).filter((y) => y > far);
+    if (!own.length || !beyond.length) return null;
+    const edge = up ? -86 : -6;
+    const near = own.filter((e) => e.x + HEAD_W > x0 && e.x < x1).map((e) => d * this.noteEdge(e, up) + 6);
+    return d * Math.min(Math.min(...beyond) - 6, Math.max(...near, far < edge ? edge : -Infinity));
+  }
+
   /** The diamond of another voice's harmonic on the beat of a slur's end, through which it would run on its way to the other end. */
   diamondOver({ e: own }, s, up, [x, y], other) {
     const d = up ? -1 : 1;
@@ -2814,10 +2835,10 @@ export class SystemDrawer {
   }
 
   /** Height of the control points of a slur that has nothing in its way. */
-  plainBow([xa, ya], [xz, yz], small) {
+  plainBow([xa, ya], [xz, yz], small, half) {
     const rise = Math.abs(yz - ya);
     const len = Math.hypot(xz - xa, rise);
-    return Math.min(56, small ? 7 + len * 0.19 : Math.max(13 + len * 0.08, 6 + len * 0.185) + Math.max(0, rise - (xz - xa) * 0.25) * 0.25);
+    return Math.min(56, small ? 7 + len * 0.19 : Math.max(13 + len * 0.08, 6 + len * 0.185) + (half ? 0 : Math.max(0, rise - (xz - xa) * 0.25) * 0.25));
   }
 
   /**
@@ -2828,10 +2849,10 @@ export class SystemDrawer {
    * Null: an end would have to go beyond `limit`. If no more than `spare` is wanting it stays there.
    * An end at the tip of a stem (`tips`) may go beyond it until it is level with the other end.
    */
-  fitSlur(start, stop, up, ink, { pads, top, ends, small, ease, limit = Infinity, spare = 0, tips = [] }) {
+  fitSlur(start, stop, up, ink, { pads, top, ends, small, half, ease, limit = Infinity, spare = 0, tips = [] }) {
     const d = up ? -1 : 1;
     const [from, to] = ease(start, stop);
-    const base = Math.min(top, this.plainBow(from, to, small));
+    const base = Math.min(top, this.plainBow(from, to, small, half));
     let [a, z, h1, h2] = [from, to, base, base];
     let p = 0;
     const worst = (c1, c2) => {
@@ -2944,6 +2965,8 @@ export class SystemDrawer {
             const near = this.allEntries().filter((e) => e.heads && home({ e }) === s && e.x + HEAD_W > xa && e.x < xz);
             return up ? Math.min(y, ...near.map((e) => off({ e }) + this.noteEdge(e, up) - 6)) : Math.max(y, ...near.map((e) => off({ e }) + this.noteEdge(e, up) + 6));
           }
+          const held = this.heldOff(q, s, half, [xa, xz], [x0, x1]);
+          if (held !== null) return up ? Math.min(y, held) : Math.max(y, held);
           const ink = short ? 40 : reach(x0, x1);
           return up ? Math.min(y, -6, ink - 6) : Math.max(y, 86, ink + 6);
         };
@@ -2986,7 +3009,7 @@ export class SystemDrawer {
         };
         // Under a run of small heads the slur's inner edge too keeps its distance.
         const pads = !grace ? [16, 10, 6] : q.to.g ? [10, 7] : [6, 4];
-        const fit = (one, other, ink, how) => this.fitSlur(place(one, A, ink), place(other, Z, ink), up, ink, { pads, top, ends, small: grace, ease, ...how });
+        const fit = (one, other, ink, how) => this.fitSlur(place(one, A, ink), place(other, Z, ink), up, ink, { pads, top, ends, small: grace, half, ease, ...how });
         // Between two hands an end stays by its note, even if the arc then meets another voice.
         // On one staff the slur's own notes come first if there is no way round all voices.
         const bend = (one, other, stacks) => {
@@ -3014,7 +3037,7 @@ export class SystemDrawer {
         this.slurPoints(...shape).forEach(([x1, y1], i, all) => {
           if (!i) return;
           const [x0, y0] = all[i - 1];
-          s.sky.add(x0, x1, Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, { voice: q.from.e.voice, at: q.from.e.at, slur: q });
+          s.sky.add(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, { voice: q.from.e.voice, at: q.from.e.at, slur: q });
         });
       };
       if (wait) this.later.push(() => run()); else run();

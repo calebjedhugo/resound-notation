@@ -30,7 +30,7 @@ const render = (voices, extra = {}) => {
       end: Math.max(...barlines) / k,
       slurs: [...st.querySelectorAll('.slur')].map((p) => {
         const v = p.getAttribute('d').match(/-?[\d.]+/g).map(Number);
-        return { xa: v[0], ya: v[1], xz: v[6], yz: v[7], at: (x) => yAt(v, x) };
+        return { xa: v[0], ya: v[1], x1: v[2], y1: v[3], x2: v[4], y2: v[5], xz: v[6], yz: v[7], at: (x) => yAt(v, x) };
       }),
     };
   }));
@@ -78,6 +78,38 @@ describe('slurs across a line break', () => {
     for (const h of one.heads.slice(1)) {
       const gap = s.at(h.x + 12) - h.y;
       expect(side === 'up' ? -gap : gap).toBeGreaterThan(10);
+    }
+  });
+
+  test('a short steep half is one even arc, not a hook', () => {
+    const line = bar('C5').slice(1).map((n) => ({ ...n, stem: 'down' }));
+    const [, [{ slurs: [{ xa, ya, x1, y1, x2, y2, xz, yz }] }]] = render([voice('a', [...line, q('C4', start({ side: 'above' })), { ...q('G3', stop()), stem: 'down' }, ...line])]);
+    const len = Math.hypot(xz - xa, yz - ya);
+    const [ux, uy] = [(xz - xa) / len, (yz - ya) / len];
+    expect(uy).toBeGreaterThan(ux);
+    // Both control points stand equally far off the line between the ends, and from the end beside them.
+    const off = (x, y) => (x - xa) * uy - (y - ya) * ux;
+    const along = (x, y) => (x - xa) * ux + (y - ya) * uy;
+    expect(Math.abs(off(x1, y1) - off(x2, y2))).toBeLessThan(2);
+    expect(Math.abs(along(x1, y1) - (len - along(x2, y2)))).toBeLessThan(2);
+    expect(off(x1, y1)).toBeGreaterThan(0.15 * len);
+    expect(off(x1, y1)).toBeLessThan(0.35 * len);
+  });
+
+  test.each([
+    ['above the staff, slur below', ['F6', 'B5', 'E6'], 'below', ['G4', 'E4'], 'down'],
+    ['in the staff, slur below', ['E5', 'D5', 'F5'], 'below', ['E4', 'D4'], 'down'],
+    ['below the staff, slur above', ['G3', 'B3', 'A3'], 'above', ['C5', 'E5'], 'up'],
+  ])('half a slur does not cross the notes of the other voice: %s', (_, [a, b, c], side, [low, lower], other) => {
+    const own = [q(a), q(b), q(c, start({ side })), q(b), q(b), q(a), q(c, stop()), q(b)].map((n) => ({ ...n, stem: other === 'down' ? 'up' : 'down' }));
+    const rest = [low, lower, low, lower, low, lower, low, lower].map((p) => ({ ...q(p), stem: other }));
+    const lines = render([voice('a', own, { id: 'v1', staff: 'a' }), voice('a', rest, { id: 'v2', staff: 'a' })]);
+    const d = side === 'below' ? 1 : -1;
+    for (const [staff] of lines) {
+      const [s] = staff.slurs;
+      const others = staff.heads.filter((h) => d * (h.y - 10 * d) > d * Math[side === 'below' ? 'max' : 'min'](s.ya, s.yz));
+      expect(others).toHaveLength(4);
+      for (const h of staff.heads) if (h.x + 12 > s.xa + 10 && h.x + 12 < s.xz - 10) expect(d * (s.at(h.x + 12) - h.y) * (others.includes(h) ? -1 : 1)).toBeGreaterThan(9);
     }
   });
 
