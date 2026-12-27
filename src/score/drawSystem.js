@@ -53,10 +53,12 @@ const SLASH = { left: 0.26 * SP, right: 0.9 * SP, rise: 0.75 * SP, flag: 0.45 * 
 const STAFF_CLEAR = SP; // between the ink of one staff and that of the next, down and sideways
 const CROSS_FLOOR = 0.6 * SP; // the same, straight down only, where a beam runs between the two staves
 const MARK_CLEAR = 2 * SP; // as STAFF_CLEAR, between the marks of the two staves (LABEL), so that each is nearer to its own
+const HEAD_CLEAR = 4 * SP; // from the lines of a staff to the marks of the tempo over the next one, and MARK_CLEAR from its ink
 const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
 const GAP_ALIKE = 1.5 * SP; // gaps in one family that differ by less become equal
 const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
 const ROW = { label: true, row: true }; // and that of the rows of texts
+const HEADING = { ...ROW, heading: true }; // among them the marks of the tempo and what heads the music
 // Dynamics and hairpins of one staff.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
 const DYN_CLEAR = SP; // between them and other ink
@@ -4642,10 +4644,11 @@ export class SystemDrawer {
   }
 
   drawRow(s, row, base = this.placeRow(s, row)) {
+    const tag = row[0].above && this.layer(row) >= LAYER.tempo ? HEADING : ROW;
     for (const t of row) {
       if (t.item) {
         s.out.push(`<g class="${t.name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
-        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + t.item.low - t.item.h, base + t.item.low, ROW);
+        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + t.item.low - t.item.h, base + t.item.low, tag);
       } else this.drawRule(s, t, base, ROW);
     }
   }
@@ -4990,12 +4993,14 @@ export class SystemDrawer {
     }
     for (const c of crossed) need = Math.max(need, c.apart);
     if (crossed.length) return need;
-    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k }));
+    const labels = (t) => t.sky.boxes.filter((b) => b.label).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k, heading: b.heading }));
     const over = labels(up).filter((b) => b.y1 > 80 * up.k);
     const under = labels(s).filter((b) => b.y0 < 0);
     // A mark that stands far from its own ink must not come nearer to that of the next staff.
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     for (const a of over) for (const b of under) if (a.x0 - b.x1 < MARK_CLEAR && b.x0 - a.x1 < MARK_CLEAR) need = Math.max(need, a.y1 - b.y0 + MARK_CLEAR);
+    // What heads the music of a staff must not seem to belong to the one above it.
+    for (const b of under) if (b.heading) need = Math.max(need, Math.max(up.sky.bottomIn(b.x0 / up.k, b.x1 / up.k) * up.k + MARK_CLEAR, 80 * up.k + HEAD_CLEAR) - b.y0);
     return need;
   }
 

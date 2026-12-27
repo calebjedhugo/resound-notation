@@ -103,3 +103,23 @@ describe('marks of neighbouring staves', () => {
     expect((down.y + head - 10 - up.y - p) / SP).toBeLessThan(1.9);
   });
 });
+
+describe.each(WIDTHS)('a mark of the tempo over a lower staff, at %i px', (width) => {
+  const title = (text) => ({ text: [{ text, bold: true, size: 4 }], placement: 'above', directive: true });
+  /** The white over the topmost words of the second staff: to the lines of the first, and to its ink `ink` spaces under them. */
+  const over = (upper, ink = 0) => {
+    const [[first, second]] = systems(song([upper, [title('In two'), title('With anxiety'), ...plain]], [['bracket', 0, 1]]), width);
+    const [y] = [...second.svg.matchAll(/class="system-text" transform="translate\(\S+ (-?[\d.]+)\)/g)].map((m) => Number(m[1])).sort((a, b) => a - b);
+    return (second.y + y - 0.7 * 4 * SP - first.y) / SP - 4 - ink;
+  };
+
+  test('keeps four spaces to the staff above, so that it belongs to its own', () => {
+    expect(over(plain)).toBeGreaterThan(3.9);
+    expect(over(plain)).toBeLessThan(4.6);
+  });
+
+  test('and two to the notes there', () => {
+    const under = 4; // the foot of a low E
+    expect(over(low('E3'), under)).toBeGreaterThan(1.9);
+  });
+});
