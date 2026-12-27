@@ -2481,6 +2481,8 @@ export class SystemDrawer {
     // The notes of other voices are no obstacle for the fit when they lie beyond the slur.
     const heads = near.filter((e) => !this.ownInk(q, e)).flatMap((e) => e.heads.filter((h) => h.note.staff === s.staff).map((h) => [e.x + h.dx + h.w / 2, h.y + off(ends[0])]));
     const meetsHead = (shape) => this.slurPoints(...shape).some(([x, y]) => heads.some(([cx, cy]) => Math.abs(x - cx) < 13 && Math.abs(y - cy) < 11));
+    // An end nearer to the note before than to its own would seem to belong to that.
+    const mids = near.filter((e) => this.outerStaff(e, up).staff === s.staff).map((e) => e.x + e.axis);
     const ties = ends.map(({ e }, i) => (e[up ? 'tieAbove' : 'tieBelow'] ? s.ties.filter((k) => k.up === up && Math.abs((i ? k.x1 : k.x0) - e.x - e.axis) < SP) : []));
     for (const stacks of run ? [] : [[all[0], rises ? all[1] : null], [all[0], null]]) {
       const shift = [0, 0];
@@ -2498,6 +2500,7 @@ export class SystemDrawer {
       for (let k = 0; k < 24 && (stacks[0] || stacks[1]); k += 1) {
         const [one, other] = ease(tip(0), tip(1));
         if (k && other[0] - one[0] < Math.min(cleared ? GRACE_LEFT : STACK_LEFT, to[0] - from[0])) break;
+        if (shift[1] && mids.some((mid) => Math.abs(mid - other[0]) < Math.abs(to[0] - other[0]) - 1)) break;
         // Down to a note far outside the first one it would run steeply along the accent.
         if (stacks[0] && d * (other[1] - one[1]) > STACK_SLOPE * (other[0] - one[0])) break;
         const { shape, ink } = bend(one, other, stacks.filter(Boolean));

@@ -168,6 +168,13 @@ describe('accents, slurs and ties', () => {
     expect(Math.abs(incoming[1] - incoming[7])).toBeLessThan(8);
   });
 
+  test('a slur whose end would have to stop at the note before the accented one goes over the accent instead', () => {
+    const run = ['E5', 'F5', 'G5', 'E5', 'F5', 'G5', 'E5', 'F5'].map((pitch, i) => ({ pitch, length: '1/32', stem: 'down', beam: i === 0 ? 'start' : i === 7 ? 'end' : 'continue', ...(i === 0 ? slur('start') : {}), ...(i === 2 ? { articulation: 'accent', ...slur('stop') } : {}) }));
+    const { marks, heads, slurs } = draw(song(voice([...run, q('B4'), q('B4'), q('B4')])), 500);
+    expect(Math.abs(slurs[0].xz - middle(heads[2]))).toBeLessThan(Math.abs(slurs[0].xz - middle(heads[1])));
+    expect(cuts(slurs[0], marks[0])).toBe(false);
+  });
+
   test.each(WIDTHS)('a grace slur into an accented note and a slur out of it are both clear of the accent at %i px', (width) => {
     const notes = [q('B4'), q('F5', { ...down, articulation: 'accent', slurs: [{ id: 1, type: 'stop' }, { id: 2, type: 'start', side: 'above' }], grace: [{ pitch: 'D5', length: '1/8', slurs: { id: 1, type: 'start', side: 'above' } }] }), q('E5', { ...down, slurs: { id: 2, type: 'stop' } }), q('B4')];
     const { marks, slurs } = draw(song(voice(notes)), width);
