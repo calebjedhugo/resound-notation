@@ -19,17 +19,27 @@ const SHAPES = {
   arrowheadBlackDown: { d: 'M0 242H312L156 86Z', bbox: { xMin: 0, yMin: 86, xMax: 312, yMax: 242 } },
 };
 const tenth = (v) => Math.round(v * 10) / 10;
-/** A glyph in another width and height, or farther right: its outline is made of pairs, an x and a y, but for an x after H. */
-const resized = ({ d, bbox }, kx, ky, dx = 0) => ({
-  d: d.replace(/H(-?[\d.]+)|(-?[\d.]+) (-?[\d.]+)/g, (_, h, x, y) => (h ? `H${tenth(h * kx + dx)}` : `${tenth(x * kx + dx)} ${tenth(y * ky)}`)),
+/** A glyph in another width and height, or farther right and up: its outline is made of pairs, an x and a y, but for an x after H and a y after V. */
+const resized = ({ d, bbox }, kx, ky, dx = 0, dy = 0) => ({
+  d: d.replace(/([HV])(-?[\d.]+)|(-?[\d.]+) (-?[\d.]+)/g, (_, way, v, x, y) => (way ? way + tenth(way === 'H' ? v * kx + dx : v * ky + dy) : `${tenth(x * kx + dx)} ${tenth(y * ky + dy)}`)),
   bbox: {
-    xMin: bbox.xMin * kx + dx, yMin: bbox.yMin * ky, xMax: bbox.xMax * kx + dx, yMax: bbox.yMax * ky,
+    xMin: bbox.xMin * kx + dx, yMin: bbox.yMin * ky + dy, xMax: bbox.xMax * kx + dx, yMax: bbox.yMax * ky + dy,
   },
 });
 /** Two of a sign side by side, the second one `dx` farther right. */
 const twice = (g, dx) => {
   const second = resized(g, 1, 1, dx);
   return { ...g, d: g.d + second.d, bbox: { ...g.bbox, xMax: second.bbox.xMax } };
+};
+const NOTE_TIP = 895;
+const FLAG_EDGE = 40.96; // the boxes of the flags are so much too wide
+/** Head, stem and flag of the staff in one glyph, 4.08 spaces tall: a note of the music font in a text. (Those of a text font, `metNote...Up`, have a shorter stem to a larger head.) */
+const stemmed = (head, flag) => {
+  const { xMax: right, yMin } = head.bbox;
+  const left = right - 30;
+  const stem = `M${left} 42L${right} 42L${right} ${NOTE_TIP}L${left} ${NOTE_TIP}Z`;
+  const hung = flag && resized(flag, 1, 1, left, NOTE_TIP);
+  return { d: head.d + stem + (hung ? hung.d : ''), bbox: { xMin: 0, yMin, xMax: hung ? hung.bbox.xMax - FLAG_EDGE : right, yMax: NOTE_TIP } };
 };
 /** Parentheses as Finale prints them round an accidental: 0.35 by 1.7 spaces. */
 const signParen = (g) => resized(g, 0.62, 0.86);
@@ -66,6 +76,11 @@ export const GLYPHS = {
   ...marks,
   ...DRAWN_GLYPHS,
   ...SHAPES,
+  'metNote-whole': NOTEHEAD_WHOLE_GLYPH,
+  'metNote-half': stemmed(NOTEHEAD_HALF_GLYPH),
+  'metNote-quarter': stemmed(NOTEHEAD_BLACK_GLYPH),
+  'metNote-8th': stemmed(NOTEHEAD_BLACK_GLYPH, FLAG_GLYPHS.flag8thUp),
+  'metNote-16th': stemmed(NOTEHEAD_BLACK_GLYPH, FLAG_GLYPHS.flag16thUp),
   accidentalParensLeft: signParen(SCORE_GLYPHS.accidentalParensLeft),
   accidentalParensRight: signParen(SCORE_GLYPHS.accidentalParensRight),
   breathMarkComma: sized(SCORE_GLYPHS.breathMarkComma, COMMA),

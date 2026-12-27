@@ -15,7 +15,8 @@ export const NOTE_AIR = 0.1 * SP;
 export const NOTE_APART = 0.6 * SP;
 
 const NOTE = /^(met)?note(whole|half|quarter|8th|16th)/i;
-const nameOf = (r) => r.glyph.replace(/^note/, 'metNote');
+const isMusic = (r) => Boolean(r.size) && /^note/.test(r.glyph);
+const nameOf = (r) => (isMusic(r) ? r.glyph.replace(/^note(\w+?)(Up|Down)?$/, (_, kind) => `metNote-${kind.toLowerCase()}`) : r.glyph.replace(/^note/, 'metNote'));
 const isNote = (r) => Boolean(r && r.glyph) && NOTE.test(r.glyph) && Boolean(GLYPHS[nameOf(r)]);
 const isDot = (r, before) => Boolean(r) && (r.glyph === 'metAugmentationDot' || (r.glyph === 'articStaccatoAbove' && isNote(before)));
 const isDash = (r, before, after) => r.glyph === 'articTenutoAbove' && Boolean(before && after) && /\d\s*$/.test(before.text) && /^\s*\d/.test(after.text);
@@ -38,8 +39,8 @@ export function tempoRuns({
   return runs;
 }
 
-/** The scale at which a note of this kind has its height, given for a quarter note. */
-const scaleFor = (tall) => { const b = box('metNoteQuarterUp'); return tall / (b.y1 - b.y0); };
+/** The scale at which the quarter note of a kind has this height, and the other notes theirs. */
+const scaleFor = (tall, quarter) => { const b = box(quarter); return tall / (b.y1 - b.y0); };
 
 /**
  * The runs of one line, each with the size of its type, `px`. What belongs to a
@@ -54,8 +55,8 @@ export function measureRuns(runs) {
     const word = runs.slice(i + 1).find(isWord) || runs.slice(0, i).reverse().find(isWord) || { size: TYPE.tempo };
     const beside = textSize(word.size);
     if (isNote(r)) {
-      const tall = r.size && /^note/.test(r.glyph) ? TALL.music * textSize(r.size) : TALL.text * beside;
-      return { ...r, kind: 'note', name: nameOf(r), scale: scaleFor(tall) };
+      const scale = isMusic(r) ? scaleFor(TALL.music * textSize(r.size), 'metNote-quarter') : scaleFor(TALL.text * beside, 'metNoteQuarterUp');
+      return { ...r, kind: 'note', name: nameOf(r), scale };
     }
     if (isDot(r, before)) return { ...r, kind: 'dot' };
     if (isDash(r, before, after)) return { ...r, kind: 'dash', px: beside };

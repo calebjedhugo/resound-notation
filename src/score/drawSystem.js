@@ -4399,7 +4399,7 @@ export class SystemDrawer {
       } else if (r.kind === 'dot') {
         const k = note ? note.scale : 1;
         x += DOT_AIR * k;
-        parts.push(this.glyph('metAugmentationDot', x, -box('metNoteQuarterUp').y1 * k, k));
+        parts.push(this.glyph('metAugmentationDot', x, -box(note ? note.name : 'metNoteQuarterUp').y1 * k, k));
         x += width('metAugmentationDot') * k;
         air = NOTE_AIR;
       } else if (r.kind === 'dash') {

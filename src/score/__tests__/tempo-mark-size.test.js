@@ -122,3 +122,25 @@ describe('a rehearsal letter', () => {
     expect(mark.y + y + h).toBeLessThan(-4);
   });
 });
+
+describe('the note of a metronome mark', () => {
+  const headOf = (sizes, beat = '1/4') => markOf(draw([{ tempo: { beat, bpm: 54, ...sizes } }])).notes[0];
+
+  test('in the music font has the shape of a note on the staff: at 4 spaces of type a head as wide', () => {
+    const note = headOf({ size: 2, noteSize: 4 });
+    expect(note.x1 - note.x0).toBeCloseTo(box('noteheadBlack').x1, 0);
+    expect(tall(note)).toBeCloseTo(4.08, 1);
+  });
+
+  test.each([['1/1', 1], ['1/2', 4.08], ['1/8', 4.08], ['1/16', 4.08]])('of %s stands on the baseline, %s spaces tall', (beat, height) => {
+    const note = headOf({ size: 2, noteSize: 4 }, beat);
+    expect(tall(note)).toBeCloseTo(height, 1);
+    expect(note.y1).toBeCloseTo(0, 1);
+  });
+
+  test('in a text font has a larger head for its height', () => {
+    const shape = (note) => tall(note) / ((note.x1 - note.x0) / SP);
+    expect(shape(headOf({ size: 2 }))).toBeLessThan(2.7);
+    expect(shape(headOf({ size: 2, noteSize: 4 }))).toBeGreaterThan(3.1);
+  });
+});
