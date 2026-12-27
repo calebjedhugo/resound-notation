@@ -47,6 +47,14 @@ describe.each([375, 1000])('at %i px', (width) => {
     expect(toNext(l.ink(/^notehead/), end)).toBeGreaterThan(1.5);
   });
 
+  test('a clef change between two notes stands one space after the first', () => {
+    const run = repeat(8, () => n('C5', '1/16'));
+    const [l] = lines(song([...run, { clef: 'bass' }, ...run.map((e) => ({ ...e, pitch: 'E3' }))]), width);
+    const [x0] = l.ink(/^fClef/)[0];
+    expect(fromLast(l.ink(/^notehead/), x0)).toBeGreaterThan(0.95);
+    expect(fromLast(l.ink(/^notehead/), x0)).toBeLessThan(1.6);
+  });
+
   test('dynamics and fermatas stay on their own side of the barline', () => {
     const run = repeat(16, (i) => n('C6', '1/16', i === 0 || i === 15 ? { dynamics: ['sffz'], articulation: ['fermata'] } : {}));
     for (const l of lines(song(repeat(4, () => run)), width)) {
