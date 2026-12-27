@@ -544,6 +544,9 @@ export class SystemDrawer {
       const clef = staff.bars[from.bi].clefChanges.find((q) => q.back && q.dx !== undefined && Math.abs(from.bar.start + q.beat - c.at) < EPS);
       changes.push({ x: bar ? bar.x0 : Math.max(from.x0, this.xAt(c.at) + Math.min(c.forNotes ? -LINES_BACK : -6, clef ? clef.dx - SIG_GAP : 0)), lines: c.lines });
     }
+    // At the end of a line the staff goes on after the barline only if it has lines there, or a new key.
+    const after = staff.bars[this.last + 1];
+    if (after && !after.keyChange && this.linesAt(staff, this.end) === 0) changes.push({ x: this.x1, lines: 0 });
     changes.sort((p, q) => p.x - q.x); // at one place the file's own change holds
     s.runs = changes.map((c, i) => ({ x0: c.x, x1: i + 1 < changes.length ? changes[i + 1].x : this.endX, lines: c.lines }));
     // Prelude: clef, key, time.

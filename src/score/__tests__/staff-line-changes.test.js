@@ -222,3 +222,20 @@ describe('five lines before a short barline', () => {
     expect(top[1][0]).toBeLessThan(heads(system)[4]);
   });
 });
+
+describe('the end of a line before a bar in which the staff has no lines', () => {
+  const change = (key) => {
+    const song = songOf([voice('a', [quarters(), ...(key ? [{ keySignature: key }] : []), lines(0), empty]), voice('b', [quarters(), quarters()])]);
+    song.measures[1].time = [3, 4];
+    const [system] = draw(song, [0, 1]);
+    return ['a', 'b'].map((id) => runs(staffOf(system, id), 0).pop()[1] - bars(system)[0].x);
+  };
+
+  test('the lines stop at the barline, though another staff goes on to its new time', () => {
+    const [without, other] = change();
+    expect(without).toBeLessThan(0.2 * SP);
+    expect(other).toBeGreaterThan(SP);
+  });
+
+  test('a new key keeps its lines', () => expect(change('A')[0]).toBeGreaterThan(SP));
+});
