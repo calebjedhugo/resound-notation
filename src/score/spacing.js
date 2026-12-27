@@ -15,7 +15,7 @@ import { keySigns } from '../lib/keySignatures.js';
 import { barlinesJoin } from './brackets.js';
 import { runsWidth, textSize } from './tempoText.js';
 import {
-  overTime, runsOf, wordsAbove, levelWord,
+  LAYER, layerOf, overTime, standsBeside, isTitle, runsOf, wordsAbove, levelWord,
 } from './texts.js';
 
 const EPS = 1e-4;
@@ -106,6 +106,7 @@ const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may s
 const STEM_CLEAR = 0.4 * SP; // from a dynamic to the stem of a beam between two staves
 /** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
 export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
+export const BARS_APART = 1.5 * SP; // between marks of the tempo in one line, or they read as one
 export const PEDAL_GIVE = 1.5 * SP; // a pedal sign gives way so far to what stands beside it
 const MARK_SHARE = 0.4; // of the time between two notes: marks closer than that do not open the gap any more
 const BEAM_END = 20; // how much of a beam shows after the note where a line break divides it
@@ -852,6 +853,22 @@ function textsInside(model, bi, cols, empty) {
 }
 
 /**
+ * The marks of the tempo and headings of a bar, each with its column and width, together
+ * with the words that stand beside it. Where the bar ends a line they have to end with it.
+ */
+function headsOf(model, bi, cols) {
+  const { start } = model.bars[bi];
+  const wide = (staff, { el }) => runsWidth(runsOf(el)) * staff.size;
+  return model.staves.flatMap((staff) => {
+    const marks = staff.bars[bi].markers.filter(({ el, placed }) => !placed && [LAYER.tempo, LAYER.heading].includes(layerOf(el)) && wordsAbove(el));
+    return marks.map((m) => {
+      const beside = overTime(m.el) ? marks.filter((q) => q !== m && !isTitle(q.el) && standsBeside(q.el, q.at, m.at)) : [];
+      return { col: columnAt(cols, m.at - start), overTime: overTime(m.el), w: wide(staff, m) + WORDS_AIR + beside.reduce((w, q) => w + BARS_APART + wide(staff, q), 0) };
+    });
+  }).filter((t) => t.col !== undefined);
+}
+
+/**
  * How many beats of a bar take room. Where a voice is longer than the meter, the
  * others have nothing more to show: the bar closes when the first voice that
  * sounds after the last printed onset ends, but not before the meter is full.
@@ -1171,7 +1188,11 @@ export function measureBar(model, bi) {
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
   const empty = n === 0 && !bar.rests;
   // A mark over the time signature begins so much earlier.
-  const texts = textsInside(model, bi, cols, n === 0).map((t) => ({ ...t, w: t.w - (timeW && t.overTime && !t.col ? timeW + SIG_PAD + lead : 0) }));
+  const early = (over) => (timeW && over ? timeW + SIG_PAD + lead : 0);
+  const texts = textsInside(model, bi, cols, n === 0).map((t) => ({ ...t, w: t.w - early(t.overTime && !t.col) }));
+  const heads = headsOf(model, bi, cols);
+  const meterFirst = heads.some((t) => t.overTime && !t.col); // then all of them start there
+  heads.forEach((t) => Object.assign(t, { whole: t.w, w: t.w - early(meterFirst && !t.col) }));
   const words = wordRoom({ ideal, min }, texts);
   const { rise, even } = evenRuns(ideal, min, runs);
   // A clef change at a barline prints before it, in the bar that ends there.
@@ -1179,7 +1200,7 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, heads, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 
@@ -1193,6 +1214,9 @@ function wordRoom({ ideal, min }, texts) {
   const by = Math.max(0, ...needs.filter((t) => !t.col || t.by <= WORDS_WIDEN).map((t) => t.by));
   return ideal.map((w) => w * by);
 }
+
+/** A bar that ends its line: its marks of the tempo cannot pass over the next one, so it is as wide as they need. */
+export const atLineEnd = (s) => (s.heads.length ? { ...s, words: wordRoom(s, [...s.texts, ...s.heads]) } : s);
 
 /** A bar of rests is about half as wide as the music around it. */
 export function sizeEmptyBars(model, sizes) {
@@ -1343,11 +1367,14 @@ export function fitLine(sizes, room) {
 
 /** What a line break inside a beam costs: as much as a line stretched 1.7 times. */
 const BEAM_CUT = 0.5;
+/** And one that leaves a mark of the tempo so little room that it begins over the bar before its own: 2.4 times. */
+const HEAD_LOST = 2;
 
 /**
  * Break bars into systems: least total squared deviation from ideal. A bar that
  * would squeeze its line below TIGHTEST goes to the next, even if one bar is left alone.
- * No line ends inside a beam that runs over the barline where another way is nearly as good.
+ * No line ends inside a beam that runs over the barline where another way is nearly as good,
+ * nor so soon after a mark of the tempo that it has to begin over the bar before its own.
  */
 export function breakSystems(sizes, available) {
   const n = sizes.length;
@@ -1355,6 +1382,27 @@ export function breakSystems(sizes, available) {
   const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
   const airy = sizes.map((b) => stretched([b], AIR));
   const tight = sizes.map((b) => stretched([b], TIGHTEST));
+  const ends = sizes.map(atLineEnd);
+  /** How much wider a bar is as the last of a line stretched by `f`. */
+  const more = (j, f, w) => (ends[j] === sizes[j] ? 0 : stretched([ends[j]], f) - w);
+  const [airier, tighter] = [airy.map((w, j) => more(j, AIR, w)), tight.map((w, j) => more(j, TIGHTEST, w))];
+  const marked = sizes.map((b) => Math.max(0, ...b.heads.map((t) => t.whole)));
+  const widest = Math.max(...marked);
+  /** Whether a mark of the tempo is wider than its bar and what follows it in the line, however that is stretched. */
+  const loses = (i, j, room) => {
+    const beyond = (width) => {
+      let own = -sizes[j].tail;
+      for (let k = j; k > i && own < widest; k -= 1) {
+        own += width(k) + fixed(k, false);
+        if (marked[k] > own) return true;
+      }
+      return false;
+    };
+    if (!beyond((k) => tight[k])) return false;
+    const bars = [...sizes.slice(i, j), ends[j]];
+    const f = solveStretch(bars, room);
+    return beyond((k) => stretched([bars[k - i]], f));
+  };
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
   cost[0] = 0;
@@ -1368,14 +1416,15 @@ export function breakSystems(sizes, available) {
       least += tight[j];
       fix += fixed(j, j === i);
       const room = available(i, j) - fix - courtesy(j + 1);
-      const fits = room >= least;
+      const fits = room >= least + (j > i ? tighter[j] : 0);
       // The next bar may need no courtesy signature, so look a little further.
       if (!fits && j > i) { if (room + courtesy(j + 1) < least) break; continue; } // eslint-disable-line no-continue
-      const r = room / ideal;
+      const r = room / (ideal + airier[j]);
       let bad = r >= 1 ? (r - 1) ** 2 : 4 * (1 - r) ** 2;
       if (!fits) bad += 50;
       if (sizes[j].goesOn) bad += 100; // two notes in tremolo stay in one line
       if (sizes[j].beamGoesOn) bad += BEAM_CUT;
+      if (loses(i, j, room)) bad += HEAD_LOST;
       // A hole at the end is worse than two loose lines, and the wider the worse.
       if (j === n - 1 && stretched(sizes.slice(i), LOOSEST) < room) bad = r;
       const c = cost[i] + bad + 0.02;

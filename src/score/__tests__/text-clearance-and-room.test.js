@@ -22,7 +22,7 @@ const numbers = (el, name) => el.getAttribute(name).match(/-?[\d.]+/g).map(Numbe
 const draw = (music, width) => {
   const div = document.createElement('div');
   div.innerHTML = new ScoreRenderer({ lineBreaks: [0] }).toSvg(music, width);
-  const texts = [...div.querySelectorAll('.text')].map((el) => {
+  const texts = [...div.querySelectorAll('.text, .system-text')].map((el) => {
     const [x, y] = numbers(el, 'transform');
     return { text: el.textContent, x, y, x1: x + textWidth(el.textContent, TYPE) };
   });
@@ -107,6 +107,38 @@ describe.each(WIDTHS)('room for words, %i px wide', (width) => {
   test('nor any wider where no barline is in the way', () => {
     const xs = (text) => draw(song([four('A4'), four('A4').slice(0, note('A4').length * 3) + text + note('A4'), four('A4')]), width).heads[0].map((h) => h.x);
     expect(xs(words('sul ponticello'))).toEqual(xs(''));
+  });
+});
+
+describe.each(WIDTHS)('the last bar of a line, %i px wide', (width) => {
+  const heading = (text) => words(text).replace('<direction ', '<direction directive="yes" ');
+  const bars = (n, at, text) => Array.from({ length: n }, (_, i) => (i === at ? heading(text) : '') + four('A4'));
+
+  test('is wide enough for a mark of the tempo', () => {
+    const last = width === 375 ? 3 : 9;
+    const { text, barlines } = draw(song(bars(last + 1, last, 'With growing unrest')), width);
+    expect(text('With').x).toBeGreaterThan(barlines[last - 1]);
+  });
+
+  test('but gets no more than half as much again', () => {
+    const last = width === 375 ? 3 : 9;
+    const [plain, wide] = ['Slow', 'With growing unrest, but never faster than before'].map((text) => {
+      const { heads: [xs] } = draw(song(bars(last + 1, last, text)), width);
+      return (xs[4 * last + 1].x - xs[4 * last].x) / (xs[1].x - xs[0].x);
+    });
+    expect(wide).toBeGreaterThan(plain * 1.2);
+    expect(wide).toBeLessThanOrEqual(plain * 1.51);
+  });
+
+  test.each([5, 6, 7, 8, 9, 10, 11, 12])('is not the one before a long mark has room: a mark over bar %i begins in its bar', (at) => {
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({}).toSvg(song(bars(24, at, 'With growing unrest, but never faster than before')), width);
+    const system = div.querySelector('.system-text').closest('.system');
+    const before = [...div.querySelectorAll('.system')].filter((s) => s.compareDocumentPosition(system) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const own = 4 * at - before.reduce((n, s) => n + s.querySelectorAll('.note-head').length, 0);
+    const heads = [...system.querySelectorAll('.note-head')].map((h) => Number(h.getAttribute('x')));
+    const [x] = numbers(system.querySelector('.system-text'), 'transform');
+    if (own) expect(x).toBeGreaterThan((heads[own - 1] + heads[own]) / 2);
   });
 });
 

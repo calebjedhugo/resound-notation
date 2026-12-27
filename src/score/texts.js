@@ -49,6 +49,14 @@ export const isTitle = (el) => /^(movement|mvmt|mvt)\b/i.test(wordsOf(el));
 /** Words that go back to a tempo. */
 export const isReturn = (el) => /^(a tempo|in tempo|in time|tempo primo|tempo i)\b/i.test(wordsOf(el));
 
+export const ON_MARK = 0.05; // beats after a metronome mark: so near a text belongs to the same place
+const BESIDE_MARK = 1.5; // and before this it was moved to stand beside the mark
+/**
+ * Whether a text at some beat goes to the right of the metronome mark at another: the
+ * song has it a little later than that, or it says that this is the tempo to go back to.
+ */
+export const standsBeside = (el, at, mark) => at > mark + (isReturn(el) ? -ON_MARK : ON_MARK) && at < mark + BESIDE_MARK;
+
 /** Texts over one place, from the staff outward: signs that belong to a note, how to play it, then the tempo and what heads the section. */
 export const LAYER = {
   sign: 0, words: 1, aside: 2, boxed: 3, line: 4, tempo: 5, heading: 6, letter: 7,

@@ -5,14 +5,14 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isTitle, isReturn, plainWords, PEDALLING,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isTitle, isReturn, ON_MARK, standsBeside, plainWords, PEDALLING,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, GLISS_START, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE,
+  columnAt, GLISS_GAP, GLISS_START, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, atLineEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE, BARS_APART,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -158,12 +158,9 @@ const BAR_NUMBER = {
 const ROW_GAP = 0.8 * SP; // from a row under the staff down to the octave line or the pedal
 const TEXT_APART = 0.6 * SP; // between two texts on one line
 const GIVE_WAY = 2 * SP; // how far a text moves to the right of its place in the file to stay on its line, at most
-const NEXT_TO = 2 * SP; // marks of the tempo in two bars, no farther apart, stand on one line
-const BARS_APART = 1.5 * SP; // but no nearer, or they read as one
+const NEXT_TO = 2 * SP; // marks of the tempo in two bars, no farther apart, stand on one line, but no nearer than BARS_APART
 const LEVEL = SP; // other texts of a bar that would stand so nearly level do so too
 const LEVEL_TEMPO = 2 * SP; // and marks of the tempo in two bars that follow each other
-const ON_MARK = 0.05; // beats after a metronome mark: so near a text belongs to the same place
-const BESIDE_MARK = 1.5; // and before this it was moved to stand beside the mark
 export const COPY_APART = 1.1; // between the copies of a mark on several staves, at most
 const OWN_NOTE = 0.5; // beats from the start of a text to that of one over another note
 const DESCENT = 7; // what a line of text keeps free under its baseline
@@ -383,7 +380,7 @@ export class SystemDrawer {
     const fix = sizes.reduce((s, b, k) => s + b.lead + b.tail + (k ? b.head : 0), 0);
     const music = x0 + this.preludeW - (this.score.bareClef(this.first, staves) ? SIG_PAD : 0);
     const room = systemWidth - music - courtesy - fix;
-    const { bars, f: full } = fitLine(sizes, room);
+    const { bars, f: full } = fitLine([...sizes.slice(0, -1), atLineEnd(sizes[sizes.length - 1])], room);
     // With given line breaks every line is filled, as the engraver meant it.
     const f = this.isLast && !this.options.lineBreaks && full > LOOSEST ? SHORT_LINE : full;
     this.ledgerReach = ledgerReach(f);
@@ -4588,12 +4585,11 @@ export class SystemDrawer {
 
   /**
    * The metronome mark over the first note that a text belongs to the right of,
-   * however wide that is: the song has it a little later than the mark, or it says
-   * that this is the tempo to go back to.
+   * however wide that is.
    */
   besideMark(word, before) {
     return word.item && before.find((t) => t.item && overTime(t.m.el) && this.columnFor(t.m.at).col === 0
-      && word.late > t.m.at + (isReturn(word.m.el) ? -ON_MARK : ON_MARK) && word.late < t.m.at + BESIDE_MARK);
+      && standsBeside(word.m.el, word.late, t.m.at));
   }
 
   /** The hooks of a rule, as [x, down]. */
