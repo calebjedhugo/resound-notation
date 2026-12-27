@@ -234,6 +234,47 @@ describe('gestures', () => {
   });
 });
 
+describe('gestures of one bar, or close together', () => {
+  const LINE = 80 + 2.5 * SP;
+  const gapOf = ([a, b]) => (b.x0 - a.x1) / SP;
+  const pair = (music, width) => { const [s] = draw(music, width); expect(s.dynamics).toHaveLength(2); return s; };
+
+  test.each([900, 1300])('two dynamics of one bar are level where one has to go 3 spaces lower at %i px', (width) => {
+    for (const notes of [[dyn('ff'), note('F3'), ...high.slice(2), dyn('f'), note('A4')], [dyn('mp'), ...high.slice(1), dyn('ff'), note('F3')]]) {
+      const s = pair(song(bar(...notes)), width);
+      expect(gapOf(s.dynamics)).toBeGreaterThan(12);
+      expect(levels(s.dynamics)).toHaveLength(1);
+      expect(s.dynamics[0].mid).toBeGreaterThan(LINE + 1.5 * SP);
+      s.dynamics.forEach((m) => s.ink.forEach((o) => expect(touch(m, o)).toBe(false)));
+    }
+  });
+
+  test('one that needs still more room goes lower alone', () => {
+    const [f, ff] = pair(song(bar(dyn('f'), ...high.slice(1), dyn('ff'), note('C3'))), 900).dynamics;
+    expect(f.mid).toBeCloseTo(LINE);
+    expect(ff.mid).toBeGreaterThan(LINE + 3 * SP);
+  });
+
+  test('across a barline this holds for close ones only', () => {
+    const from = (beat) => song(bar(...high.slice(0, beat), dyn('p'), ...high.slice(beat)), bar(dyn('f'), note('F3'), ...high.slice(1)));
+    const [far, close] = [0, 2].map((beat) => pair(from(beat), 1300).dynamics);
+    expect(gapOf(close)).toBeGreaterThan(8);
+    expect(gapOf(close)).toBeLessThan(12);
+    expect(levels(close)).toHaveLength(1);
+    expect(gapOf(far)).toBeGreaterThan(12);
+    expect(levels(far)).toHaveLength(2);
+  });
+
+  test('a barline that is not drawn does not part them', () => {
+    const open = '<barline location="right"><bar-style>none</bar-style></barline>';
+    const bars = (end) => song(bar(dyn('f'), note('F3'), ...high.slice(1), end), bar(note('A4'), dyn('p'), ...high.slice(1)));
+    const [drawn, hidden] = ['', open].map((end) => pair(bars(end), 1300).dynamics);
+    expect(gapOf(drawn)).toBeGreaterThan(12);
+    expect(levels(drawn)).toHaveLength(2);
+    expect(levels(hidden)).toHaveLength(1);
+  });
+});
+
 describe('"sub." before a dynamic', () => {
   const word = (text, placement) => direction(`<words>${text}</words>`, placement);
   const wordAt = (music, width) => {

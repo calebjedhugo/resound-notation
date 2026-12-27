@@ -63,6 +63,7 @@ const DYN_CLEAR = SP; // between them and other ink
 const DYN_TIGHT = 0.5 * SP; // the same at the lowest spot, where that keeps other marks higher
 const DYN_GESTURE = 8 * SP; // marks closer together than this belong to one gesture, which is level
 const DYN_SHARE = 1.5 * SP; // a gesture goes this much farther out than it has to, at most, to be level with others
+const DYN_NEAR = { gap: 12 * SP, share: 3 * SP }; // or this much, with one in the same bar or closer than the gap
 const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
 const DYN_ASIDE = SP; // and by so much at most
 const DYN_JOIN = 3; // between two dynamics on one beat
@@ -189,19 +190,21 @@ const wordInk = ({ h, low }) => [8 + low - h, 8 + low];
 /**
  * Joins neighbours in a list of marks into as few groups of one height as it can;
  * of the ways to do that, the one that takes them the least way out. Each goes to
- * where it wants to be or farther, `most` at most. Only the outermost of a group
- * may come nearer to the ink, up to its `need`.
+ * where it wants to be or farther: at most `share` beyond its `own` place, and not
+ * past its `lowest`. Only the outermost of a group may come nearer to the ink, up
+ * to its `need`.
  */
-const shareHeights = (list) => {
+const shareHeights = (list, share) => {
   const best = [{ groups: [], sunk: 0 }]; // best[n]: for the first n of the list
   list.forEach((_, n) => {
     for (let from = n; from >= 0; from -= 1) {
       const row = list.slice(from, n + 1).sort((p, q) => q.want - p.want);
       const [{ want, need }, next] = row;
       const height = next ? Math.max(need, next.want) : want;
-      const most = Math.min(...row.map((g) => g.most));
+      const [own, lowest] = ['own', 'lowest'].map((key) => Math.min(...row.map((g) => g[key])));
+      const most = Math.min(...row.map((g) => Math.max(g.want, Math.min(g.own + share, g.lowest))));
       if (next && height > most) break;
-      const groups = [...best[from].groups, { want: height, need: next ? height : need, most, marks: row.flatMap((g) => g.marks) }];
+      const groups = [...best[from].groups, { want: height, need: next ? height : need, own, lowest, marks: row.flatMap((g) => g.marks) }];
       const sunk = row.reduce((sum, g) => sum + Math.max(0, height - g.want), best[from].sunk);
       const old = best[n + 1];
       if (!old || groups.length < old.groups.length || (groups.length === old.groups.length && sunk < old.sunk)) best[n + 1] = { groups, sunk };
@@ -3714,9 +3717,10 @@ export class SystemDrawer {
 
   /**
    * The heights of the marks on one side of the staff. Those next to each other
-   * are one gesture and always level. Neighbouring gestures are level where that
-   * takes none of them more than DYN_SHARE farther out than it has to go; then so
-   * are those with others between them.
+   * are one gesture and always level. Gestures of one bar, or not far apart, are
+   * level where that takes none of them more than DYN_NEAR.share farther out than
+   * it has to go. Then any neighbours, and those with others between them, are
+   * level where DYN_SHARE is enough.
    */
   dynamicLine(s, items) {
     const { above } = items[0];
@@ -3735,11 +3739,20 @@ export class SystemDrawer {
     const parts = gestures.flatMap((g) => (deepest(g, DYN_CLEAR) <= lowest(g) ? [g]
       : [...g.marks.filter((it) => it.held).map((it) => ({ marks: [it], alone: true })), { marks: g.marks.filter((it) => !it.held) }])).filter((g) => g.marks.length);
     for (const g of parts) {
-      g.want = g.alone ? g.marks[0].held.mid : deepest(g, DYN_CLEAR);
-      g.need = g.alone ? g.want : deepest(g, DYN_TIGHT);
-      g.most = Math.min(g.want + DYN_SHARE, lowest(g));
+      g.own = g.alone ? g.marks[0].held.mid : deepest(g, DYN_CLEAR);
+      g.want = g.own;
+      g.need = g.alone ? g.own : deepest(g, DYN_TIGHT);
+      g.lowest = lowest(g);
     }
-    for (const g of shareHeights(shareHeights(parts).sort((p, q) => p.want - q.want))) {
+    const near = (from, to) => to - from < DYN_NEAR.gap || !this.bars.some((b) => b.size.barlineW && b.x1 > from && b.x1 < to);
+    const runs = [];
+    for (const g of parts) {
+      const last = runs[runs.length - 1];
+      const before = last && last[last.length - 1];
+      if (before && !before.alone && !g.alone && near(Math.max(...before.marks.map((it) => it.x1)), g.marks[0].x0)) last.push(g); else runs.push([g]);
+    }
+    const level = runs.flatMap((run) => shareHeights(run, DYN_NEAR.share));
+    for (const g of shareHeights(shareHeights(level, DYN_SHARE).sort((p, q) => p.want - q.want), DYN_SHARE)) {
       for (const it of g.marks) {
         it.mid = d * g.want;
         it.off = d * (it.mid - this.dynamicLevel(s, it, 0)); // from its own staff's ink
