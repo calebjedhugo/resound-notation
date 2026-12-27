@@ -12,7 +12,7 @@ import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE,
+  columnAt, GLISS_GAP, GLISS_START, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -3477,7 +3477,7 @@ export class SystemDrawer {
     const [a, z] = [inside(q.from), inside(q.to)];
     if ((!a && !z) || (a && !drawn(q.from)) || (z && !drawn(q.to))) return;
     const [ya, yz] = [yOf(q.from.n.pos), yOf(q.to.n.pos)];
-    const x0 = a ? this.glissEdge(q.from, true) + GLISS_GAP : this.x0 + this.preludeW - 10;
+    const x0 = a ? this.glissEdge(q.from, true) + GLISS_GAP : this.x0 + this.preludeW - GLISS_START - this.score.sizes[this.first].glissRoom / this.k;
     let x1 = z ? this.glissEdge(q.to, false) - GLISS_GAP : this.x1 - 6;
     // Both ends on one note: a fall away from it.
     const fall = q.from.n === q.to.n;

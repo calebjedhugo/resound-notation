@@ -142,6 +142,8 @@ const ROLL_ROOM = 18;
 // A glissando: clear of the note on either side, and never shorter than this.
 export const GLISS_GAP = 7;
 const GLISS_MIN = 30;
+export const GLISS_START = 2; // where one that goes on in a new line begins: so far before the end of the signatures' room, half a space after them
+const GLISS_ON = 50; // the least of it there: two waves
 // Room after a tied note, so that the tie is long enough to see: over the heads, or between them.
 const TIE_ROOM = 14;
 const TIE_ROOM_BESIDE = 30;
@@ -1138,6 +1140,11 @@ export function measureBar(model, bi) {
       needs.push([0, i, room, 0]);
     }
   }
+  // What a line that begins with this bar needs on top, to go on with a glissando to its first notes.
+  const glissRoom = Math.max(0, ...model.glisses.filter(({ from, to }) => from.e.bar < bi && to.e.bar === bi).map(({ to }) => {
+    const first = staffStacks.flat().find((s) => s.staff === to.e.staff && s.key === 0);
+    return first && to.e.beat < EPS ? GLISS_ON + GLISS_GAP - GLISS_START - lead - first.left * first.size : 0;
+  }));
   const least = closest(ideal, needs);
   // Ink that needs more than the natural distances widens the bar as a whole, so that equal notes stay even.
   const law = ideal.reduce((a, w) => a + w, 0);
@@ -1158,7 +1165,7 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats: bar.beats, cols, ideal, min, least, rise, even, lead, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats: bar.beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 

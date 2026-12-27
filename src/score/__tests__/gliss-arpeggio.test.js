@@ -106,6 +106,22 @@ describe('rolled chords written as a wavy glissando', () => {
     expect(div.querySelectorAll('.glissando')).toHaveLength(0);
   });
 
+  test('both ends on one note of a chord roll the whole chord; on a single note they make a fall', () => {
+    const both = { gliss: [start('wavy').gliss, stop('wavy').gliss] };
+    const div = draw(oneStaff([[q('G4', both), q('B4'), q('Eb5')], rest('3/4')]));
+    expect(div.querySelectorAll('.glissando')).toHaveLength(0);
+    const [wave, ...more] = waves(div);
+    expect(more).toHaveLength(0);
+    const heads = ink(div, 'note-head').map((h) => h.y);
+    expect(wave.top).toBeLessThan(Math.min(...heads) - 10);
+    expect(wave.bottom).toBeGreaterThan(Math.max(...heads) + 10);
+    expect(wave.x + 10).toBeLessThan(ink(div, 'accidental')[0].x);
+
+    const single = draw(oneStaff([q('G4', both), rest('3/4')]));
+    expect(waves(single)).toHaveLength(0);
+    expect(single.querySelectorAll('.glissando')).toHaveLength(1);
+  });
+
   test('two hands rolled one after the other, start and stop swapped, stay two waves', () => {
     const div = draw(piano(
       [[{ ...q('C5'), ...start('wavy') }, q('E5')], rest(), [{ ...q('C5'), ...stop('wavy') }, q('E5')], rest()],
@@ -216,6 +232,14 @@ describe('glissandi', () => {
     expect(g.x0).toBeGreaterThan(heads[0].x + HEAD);
     expect(g.y1).toBeGreaterThan(g.y0);
     expect(g.x1).toBeLessThan(ink(div, 'accidental')[0].x);
+  });
+
+  test('goes on at a readable length after a line break, before an accidental too', () => {
+    const div = document.createElement('div');
+    const song = oneStaff([q('C5'), q('C5'), q('C5'), q('E5', start()), q('Ab5', stop()), q('C5'), q('C5'), q('C5')]);
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [1] }).toSvg(song, 600);
+    const [, second] = lines(div);
+    expect(second.x1 - second.x0).toBeGreaterThanOrEqual(36);
   });
 
   test.each([200, 375, 1000])('keeps room for its line at any width (%i px)', (width) => {

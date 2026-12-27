@@ -176,7 +176,7 @@ export class ScoreRenderer {
 
   preludeWidth(bi, last, staves) {
     const signatures = signatureWidth(this.keyColumn(bi, staves), this.sizes[bi].timeW);
-    return this.clefColumn(bi, last, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0);
+    return this.clefColumn(bi, last, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0) + this.sizes[bi].glissRoom;
   }
 
   /** Notes stand closer to a bare clef than to a key or time signature. */
@@ -623,6 +623,8 @@ export class ScoreRenderer {
     }
     const begun = [...starts];
     const together = (o, z) => Math.abs(o.at - z.at) < EPS / 2 && (o.n === z.n || (o.mark.line === 'wavy' && !o.g && !z.g));
+    // A wave that starts and stops on one note of a chord rolls the whole chord; on a single note it is a fall.
+    const rolls = (o) => o.mark.line === 'wavy' && !o.g && o.e.notes.length > 1;
     // A glissando ends where its own voice next plays, whichever voice it joins.
     const next = (o, z) => o.at < z.at - EPS / 2 && !o.voice.events.some(({ entry: q }) => q.at > o.e.at + EPS && q.at < z.e.at - EPS
       && !q.hidden && q.notes.some((n) => n.tie !== 'stop' && n.tie !== 'continue'));
@@ -634,7 +636,7 @@ export class ScoreRenderer {
         const o = tests.map((t) => mine.filter((q) => t(q, z)).pop()).find(Boolean);
         if (!o) return true;
         starts = starts.filter((q) => q !== o);
-        if (together(o, z) && o.n !== z.n) this.addRoll(o.e, z.e);
+        if (together(o, z) && (o.n !== z.n || rolls(o))) this.addRoll(o.e, z.e);
         else model.glisses.push({ from: o, to: z, line: o.mark.line, text: o.mark.text });
         return false;
       });
