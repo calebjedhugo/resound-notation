@@ -10,7 +10,7 @@ export const SUDDEN = /^sub(ito)?\.?$/i; // of these, no word for a hairpin
 export const DEGREE = /^molto\.?$/i; // belongs to a hairpin, and may come with the dynamic before it
 export const LASTING = /^sempre\.?$/i; // never on the line of the dynamics
 /** Words that go on with a pedal sign: how long it lasts, or how freely. */
-export const WITH_PEDAL = /^(sempre|simile|sim|ad lib)\.?$/i;
+export const WITH_PEDAL = /^(sempre|simile|sim|ad lib|((leave|let|hold) )?sustain(ed)?( ad lib)?)\.?$/i;
 export const PEDALLING = /\bped(\b|al)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 /** Words that say how to play, and for how long if a line follows. */

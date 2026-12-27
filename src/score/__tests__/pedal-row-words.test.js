@@ -53,6 +53,15 @@ describe('a word that goes on with a pedal sign', () => {
     }
   });
 
+  test.each(WIDTHS)('so do words that say to sustain, a little after the sign or beside a dynamic, at %i px', (width) => {
+    for (const text of ['Leave sustained', 'sustain ad lib.', 'let sustain']) {
+      for (const left of [[ped, n('1/2'), word(text), n('1/2')], [p, ped, n('1/8'), word(text), n('1/8'), n(), n('1/2')]]) {
+        const { signs: [sign], texts: [mark] } = draw(piano(left), width);
+        goWith(mark, sign);
+      }
+    }
+  });
+
   test('stands under the lower staff with it, whichever staff they are written for', () => {
     for (const song of [piano([ped, ...four()], [word('sempre'), ...rest]), piano([word('sempre'), ...four()], [ped, ...rest])]) {
       const { signs: [sign], texts: [mark] } = draw(song);
