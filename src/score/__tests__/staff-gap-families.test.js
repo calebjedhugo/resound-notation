@@ -82,6 +82,21 @@ describe('the spaces inside a family', () => {
       expect([a, b, c]).toEqual([wide, wide, far].map((v) => expect.closeTo(v)));
     });
   });
+
+  // Low notes under a dynamic open each gap. The widest and the narrowest are too far apart to be equal, others lie between.
+  const chains = [
+    ['go with their neighbours, not with the widest', ['B3', 'C4', 'C4', 'A3'], ([a, , , z]) => [a, a, a, z]],
+    ['do not make wide and narrow take turns', ['A3', 'F3', 'B3', 'C3'], ([a, b, , z]) => [b, b, a, z]],
+  ];
+
+  test.each(chains.flatMap(([name, ...chain]) => WIDTHS.map((width) => [name, width, ...chain])))('that lie between %s, at %i px', (_, width, notes, expected) => {
+    const parts = [...notes.map(marked), plain];
+    const loose = gaps(song(parts, []), width);
+    gaps(song(parts, [['bracket', 0, 4]]), width).forEach((even, i) => {
+      expect(Math.max(...loose[i]) - Math.min(...loose[i])).toBeGreaterThan(1.9);
+      expect(even).toEqual(expected(loose[i]).map((v) => expect.closeTo(v)));
+    });
+  });
 });
 
 describe('marks of neighbouring staves', () => {

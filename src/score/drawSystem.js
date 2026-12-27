@@ -58,6 +58,8 @@ const NEXT_LINES = 4 * SP; // from the marks of a player to the lines of the nex
 const NEXT_INK = 1.5 * SP; // and to its ink, from marks of the tempo MARK_CLEAR
 const FAMILY_GAP = 3 * SP; // what the space beside a family of players has more than the usual one inside
 const GAP_ALIKE = 1.9 * SP; // gaps in one family that differ by less become equal
+const GAP_KIND = 4 * SP; // one more size of gap in a family has to spare more than this in steps from gap to gap
+const GAP_ROOM = 0.4; // what a space of height counts for against a space of such steps
 const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
 const ROW = { label: true, row: true }; // and that of the rows of texts
 const OCTAVE = { octave: true }; // that of octave lines, which stand between notes and marks
@@ -251,6 +253,42 @@ const shareHeights = (list) => {
   });
   return best[list.length].groups;
 };
+/** Widens each of a row of gaps to one of `sizes`, by less than GAP_ALIKE, with the smallest steps from gap to gap. */
+const widenTo = (gaps, sizes) => {
+  let best = [{ cost: sizes.length * GAP_KIND, row: [] }]; // the best row so far for each size of its last gap
+  for (const gap of gaps) {
+    best = sizes.filter((size) => size >= gap && size - gap < GAP_ALIKE).map((size) => {
+      const ways = best.map(({ cost, row }) => ({ cost: cost + (row.length ? Math.abs(size - row[row.length - 1]) : 0) + GAP_ROOM * (size - gap), row }));
+      const { cost, row } = ways.reduce((a, b) => (b.cost < a.cost ? b : a));
+      return { cost, row: [...row, size] };
+    });
+    if (!best.length) return { cost: Infinity };
+  }
+  return best.reduce((a, b) => (b.cost < a.cost ? b : a));
+};
+
+/**
+ * Gaps that differ by less than GAP_ALIKE become equal to the widest of them. In a
+ * chain, where the widest and the narrowest differ by more but others lie between,
+ * these go with those that leave few sizes and small steps from one gap to the next.
+ */
+const evenOut = (gaps) => {
+  const chains = [];
+  for (const gap of [...new Set(gaps)].sort((p, q) => q - p)) {
+    const chain = chains[chains.length - 1];
+    if (chain && chain[chain.length - 1] - gap < GAP_ALIKE) chain.push(gap); else chains.push([gap]);
+  }
+  let sizes = chains.flatMap((chain) => (chain[0] - chain[chain.length - 1] < GAP_ALIKE ? chain.slice(0, 1) : chain));
+  let best = widenTo(gaps, sizes);
+  for (;;) {
+    const fewer = sizes.map((size) => sizes.filter((other) => other !== size)).map((kept) => ({ kept, ...widenTo(gaps, kept) }));
+    const next = fewer.reduce((a, b) => (b.cost < a.cost ? b : a));
+    if (next.cost >= best.cost) return best.row;
+    best = next;
+    sizes = next.kept;
+  }
+};
+
 /** Whether a part of a row of texts is a solid line without hooks: with no word in its row it stands for a bend. */
 const isPlainLine = ({ l }) => Boolean(l) && l.dash === 'solid' && !l.begin && !l.end;
 
@@ -4948,14 +4986,17 @@ export class SystemDrawer {
       ...rules.flatMap((r) => [{ r, x0: r.x, x1: r.x1, h: 2 }, ...this.hooks(r).map(([x]) => ({ x0: x - PEDAL_GAP, x1: x + PEDAL_GAP, h: HOOK }))]),
       ...words.map((row) => ({ row, x0: Math.min(...row.map((w) => w.x)), x1: Math.max(...row.map((w) => w.x1)) })),
     ].sort((a, b) => a.x0 - b.x0);
-    // From a sign to its release, and on to what follows closely, all is level.
+    // From a sign to its release, and on to what follows closely, all is level. Words
+    // before a release hold the pedal down as a sign does.
     const spans = [];
     let down = false;
-    for (const it of items) {
+    items.forEach((it, i) => {
       const last = spans[spans.length - 1];
       if (last && (down || it.x0 - last.x1 < DYN_GESTURE)) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else spans.push({ x1: it.x1, marks: [it], lowest: Infinity });
+      const next = it.row && items.slice(i).find((q) => q.g);
       if (it.g) down = !it.g.stop;
-    }
+      else if (next && next.g.stop) down = true;
+    });
     spans.forEach((span, i) => {
       // Level with the dynamics beside its signs and brackets, or lower.
       const beside = s.levelMarks.filter((it) => span.marks.some((q) => !q.row && q.x0 < it.x1 + DYN_GESTURE && q.x1 > it.x0 - DYN_GESTURE));
@@ -5197,7 +5238,7 @@ export class SystemDrawer {
 
   /**
    * Nearly equal gaps between the players of a family, or inside its
-   * instruments, become the widest of them; families stand farther apart.
+   * instruments, become equal; families stand farther apart.
    */
   evenGaps(gaps) {
     const alike = new Map();
@@ -5207,11 +5248,8 @@ export class SystemDrawer {
       else alike.set(g.kin + family, [...(alike.get(g.kin + family) || []), g]);
     }
     for (const list of alike.values()) {
-      let widest = Infinity;
-      for (const g of list.sort((p, q) => q.white - p.white)) {
-        if (widest - g.white < GAP_ALIKE) g.white = widest;
-        else widest = g.white;
-      }
+      const even = evenOut(list.map((g) => g.white));
+      list.forEach((g, i) => { g.white = even[i]; });
     }
     const inside = gaps.filter((g) => g.kin === 'family').map((g) => g.white).sort((p, q) => p - q);
     const usual = inside.length ? inside[inside.length >> 1] : this.options.staffGap;

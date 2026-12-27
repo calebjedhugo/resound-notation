@@ -147,6 +147,18 @@ describe('the row of pedalling', () => {
     same(oneLine([`${ped('start')}${plain}`, plain, plain, `${note('C1').repeat(3)}${ped('stop')}${note('C1')}`], 1000).signs.map((g) => g.y));
   });
 
+  test.each(WIDTHS)('has none between words that ask for a pedal and the release after them, at %i px', (width) => {
+    const row = (bar, end) => {
+      const { signs, texts } = oneLine([bar, plain, plain, end], width);
+      return [texts.find((t) => /pedal/.test(t.text)).y, ...signs.map((g) => g.y)];
+    };
+    const asked = `${words('Sostenuto pedal')}${note('C1')}${note('A3').repeat(3)}`;
+    same(row(asked, `${ped('stop')}${plain}`));
+    same(row(`${ped('stop')}${asked}`, `${ped('stop')}${plain}`));
+    const [text, sign] = row(asked, `${ped('start')}${plain}`); // the next pedal is another one
+    expect(text - sign).toBeGreaterThan(3 * SP);
+  });
+
   test.each(WIDTHS)('keeps a bracket whole at the height of its deepest note, others stand by theirs, at %i px', (width) => {
     const s = oneLine([deepest, plain, plain, deepest.replace('C</step><octave>1', 'A</step><octave>3')], width);
     expect(s.rules).toHaveLength(2);
