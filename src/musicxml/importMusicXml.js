@@ -72,6 +72,7 @@ const NOTE_KNOWN = new Set([
 ]);
 const MEASURE_SKIPPED = new Set(['sound', 'bookmark', 'link', 'grouping']);
 const EPS = 1e-6;
+const LEFTOVER = 1 / 64; // beats, a 256th: Finale fills up a bar with rests too short to be written by anyone
 const ROUNDING = 1e-3; // beats: how far rounded tuplet durations stray from the written ones
 // Finale writes an <offset> as a signed 22-bit number of divisions; a longer one wraps round.
 const OFFSET_RANGE = 2 ** 22;
@@ -605,7 +606,7 @@ function readPart(partEl, partId, report, grid, distances, lead) {
           const u = child(el, 'unpitched');
           note.unpitched = `${childText(u, 'display-step') || 'B'}${childText(u, 'display-octave') || '4'}`;
         } else if (restEl && childText(restEl, 'display-step')) note.restAt = `${childText(restEl, 'display-step')}${childText(restEl, 'display-octave')}`;
-        const wholeMeasure = restEl && (restEl.attrs.measure === 'yes' || !typeName);
+        const wholeMeasure = restEl && (restEl.attrs.measure === 'yes' || (!typeName && pos < EPS));
         note.length = wholeMeasure ? beatsToLength(dur) : LENGTHS[typeName];
         if (!note.length) {
           note.length = beatsToLength(dur || 0.5);
@@ -630,7 +631,7 @@ function readPart(partEl, partId, report, grid, distances, lead) {
           else if (acc.attrs.cautionary === 'yes' || acc.attrs.editorial === 'yes') note.accidental = 'courtesy';
           else note.accidental = 'show';
         }
-        if (el.attrs['print-object'] === 'no') note.hidden = true;
+        if (el.attrs['print-object'] === 'no' || (restEl && dur <= LEFTOVER)) note.hidden = true;
         const join = isChord && last && last.isGrace === isGrace;
         const entry = join ? last : {
           beat: pos, dur, staff, voice, notes: [], props: {}, isGrace, ratio: [1, 1], tuplets: [], where, beams: [],
