@@ -89,6 +89,7 @@ const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
 const dotApart = (e) => Boolean(e.el.dotApart) && ['marcato', 'staccato'].every((a) => e.articulations.includes(a));
 const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
 const MARK_LOST = 4 * SP; // a mark so far from its note, past a note another voice holds, would be read as that note's
+const MARK_FAR = { space: 3.5 * SP, out: 4.5 * SP }; // from the staff's edge to a head in its far space, and to one wholly beyond the staff
 const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
 const MARK_GAP = 0.4 * SP; // from a note or the staff to a stack with an accent
 const BETWEEN = 0.15 * SP; // between the marks of such a stack
@@ -2026,7 +2027,7 @@ export class SystemDrawer {
    * all its marks in the bar, or where the mark would be lost among another voice's
    * notes (markLost).
    * A note without a stem keeps its voice's side. Two notes of one beat never
-   * share a side.
+   * share a side. `marksNear`: see nearMarks.
    */
   sideMarks(s) {
     for (const b of this.bars) {
@@ -2041,6 +2042,7 @@ export class SystemDrawer {
         const marcato = e.articulations.includes('marcato') && !dotApart(e);
         e.marksUp = Boolean(e.stemDown) || (marcato && !cross);
         e.marksBetween = false;
+        e.marksNear = false;
         if (cross || !e.forced || (e.alone && e.rank < 2) || !stackOf(e).length) continue; // eslint-disable-line no-continue
         const place = this.markPlace(e, all, this.staffEdges(s, e.x));
         const follows = Boolean(e.value.stem) && !marcato;
@@ -2069,6 +2071,33 @@ export class SystemDrawer {
         e.marksUp = e.stemDown === o.stemDown ? e.notes[0].pos > o.notes[0].pos : o.stemDown;
         o.marksUp = !e.marksUp;
       }));
+      this.nearMarks(all);
+    }
+  }
+
+  /**
+   * Under a beam between two staves accents stand at the heads (`marksNear`), not
+   * outside the staff, where that would leave most of the staff between them and
+   * their notes: if at least half of those in the bar, on one staff and side, belong
+   * to notes in its far space or beyond, or one to a note wholly beyond the staff.
+   * Else they stay outside, in one row; also if one of them stands with a tenuto over
+   * the start of a slur, for at the head there is no room for all three.
+   */
+  nearMarks(all) {
+    const rows = new Map();
+    for (const e of all) {
+      const list = stackOf(e);
+      if (e.rest || !(e.beam && e.beam.cross) || e.harmonic || !list.includes('accent')) continue; // eslint-disable-line no-continue
+      const { pos, staff } = e.notes[e.marksUp ? e.notes.length - 1 : 0];
+      const [top, bottom] = this.staffEdges(this.staves[staff.index], e.x);
+      const inner = e.marksUp ? yOf(pos) - top : bottom - yOf(pos);
+      const key = `${staff.index} ${e.marksUp}`;
+      const stays = list.length > 1 && this.slursAt(e, e.marksUp).some((q) => q.from.e === e);
+      if (inner > SP) rows.set(key, [...(rows.get(key) || []), { e, inner, stays }]);
+    }
+    for (const row of rows.values()) {
+      const far = row.filter(({ inner }) => inner >= MARK_FAR.space).length;
+      if (!row.some(({ stays }) => stays) && (far * 2 >= row.length || row.some(({ inner }) => inner >= MARK_FAR.out))) row.forEach(({ e }) => { e.marksNear = true; });
     }
   }
 
@@ -2141,7 +2170,7 @@ export class SystemDrawer {
    * Dots and lines alone may sit in a space of the staff; a stack with an
    * accent or a harmonic's diamond stands wholly outside it. The diamond goes
    * over dots and lines, under an accent. It steps over a tie only as far as that
-   * would cross it.
+   * would cross it. An accent that is `marksNear` stands at the head all the same.
    * A dot that is no part of its marcato (dotApart) sits as if it were alone.
    * A slur that ends on the note stays there, under a stack with an accent. With
    * two spaces free in the staff the stack is drawn after it (`afterSlurs`); with
@@ -2168,7 +2197,7 @@ export class SystemDrawer {
       const t = e.crossStaff ? this.staves[e.notes[above ? e.notes.length - 1 : 0].staff.index] : s;
       const mx = harmonic ? harmonic.cx : e.x + e.axis;
       const [top, bottom] = this.staffEdges(t, mx);
-      const room = stemSide || (!dotAtHead && (above ? e.top - top : bottom - e.bottom) >= 2 * SP);
+      const room = stemSide || (!dotAtHead && !e.marksNear && (above ? e.top - top : bottom - e.bottom) >= 2 * SP);
       if (strong || dotted) e.accented = above ? 'above' : 'below';
       const slurs = (strong || (dotted && !stemSide)) && !harmonic ? this.slursAt(e, above) : [];
       const small = slurs.length > 0 && slurs.every((q) => this.graceSlur(q));
@@ -2190,12 +2219,17 @@ export class SystemDrawer {
         // A diamond is pointed: what is beside its point is not under it.
         const half = Math.max(...list.map((a) => (a === 'harmonic' ? width(HARMONIC) / 4 : (width(`${a}Above`) / 2) * e.scale - 1)));
         const [from, ink] = [above ? Math.min(y, top) : Math.max(y, bottom), [mx - half, mx + half, above, e]];
-        if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
+        if (e.marksNear) {
+          // Past the ledger lines, but for the one the note itself stands on or over.
+          const ledger = (above ? bottom : top) - dir * (SP + MARK_GAP - BETWEEN);
+          y = t.sky.slot(...ink, dir * Math.max(dir * y, dir * ledger), stackRoom(list) + (list.length > 1 ? SP / 2 : 0));
+        } else if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
         else y = above ? Math.min(from, t.sky.reach(...ink)) : Math.max(from, t.sky.reach(...ink));
       };
       if (strong && !dotAtHead) stepOut();
       const tied = above ? e.tieAbove : e.tieBelow;
-      let gap = (strong && !dotAtHead) || dotted ? MARK_GAP : SP / 4;
+      const lone = (i) => !i && (dotAtHead || (e.marksNear && list.length > 1)); // a dot or tenuto as if it were alone
+      let gap = (strong && !lone(0)) || dotted ? MARK_GAP : SP / 4;
       const marks = list.map((a, i) => {
         if (a === 'harmonic') {
           const b = box(HARMONIC);
@@ -2222,7 +2256,7 @@ export class SystemDrawer {
         else if (dotted && a === 'marcato') at = y - (dir * e.scale * (box('staccatoAbove').y1 - box('staccatoAbove').y0)) / 2;
         // Small marks between the note and the far side of the staff sit in a space, never on
         // a line of the staff or a ledger line: from C4 up in the space over the lowest line.
-        else if (!strong || (dotAtHead && !i)) {
+        else if (!strong || lone(i)) {
           const inside = at > top - 4 && at < bottom + 4;
           if (inside || (above ? at >= bottom + 4 : at <= top - 4)) {
             let c = at + dir * (h / 2);
