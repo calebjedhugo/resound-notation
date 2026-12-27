@@ -143,6 +143,8 @@ const WORD_RISE = 1.5 * SP; // from the staff to the baseline of words above it,
 const WORD_DROP = SP; // and to the top of those below
 const WORD_END = 0.5 * SP; // from words to the barline at the end of the line
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
+const RULE_CRUMB = 2.5 * SP; // what a line break leaves of a rule, without its word, is at least so long
+export const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
@@ -4544,7 +4546,8 @@ export class SystemDrawer {
       }
       const joined = rows.filter((row) => row.includes(word) || row.includes(next) || row.some((t) => t.l && t.l.head === r.l.head));
       joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
-      rows.push([...joined.flat(), ...(r.x1 - r.x >= SP || r.l.begin || r.l.end ? [r] : [])]);
+      const crumb = !word && !(r.opens && r.closes) && (r.x1 - r.x < RULE_CRUMB || (!next && !r.opens && r.l.to - this.start <= LINE_LEAST));
+      rows.push([...joined.flat(), ...((r.x1 - r.x >= SP && !crumb) || r.l.begin || r.l.end ? [r] : [])]);
       r.x1 = Math.max(r.x1, r.x + 12);
     }
     return rows.filter((row) => row.length);
@@ -4606,7 +4609,8 @@ export class SystemDrawer {
     // "In time" is a word of the tempo beside a metronome mark, otherwise one of how to play.
     const returns = (row) => row.length === 1 && Boolean(row[0].item) && isReturn(row[0].m.el) && rows.some((q) => marked(q) && q.some((t) => t.item && Math.abs(t.m.at - row[0].m.at) < ON_MARK));
     const ofTempo = (row) => above && ([LAYER.tempo, LAYER.heading].includes(this.layer(row)) || returns(row)) && !named(row);
-    const free = (row) => ![LAYER.sign, LAYER.boxed, LAYER.letter].includes(this.layer(row)) && !rows.some((q) => q !== row && this.layer(q) <= this.layer(row) && meet(q, row));
+    const bend = (row) => row.every(({ l }) => l && l.dash === 'solid' && !l.begin && !l.end); // a plain line without a word goes with its notes, not with a text
+    const free = (row) => !bend(row) && ![LAYER.sign, LAYER.boxed, LAYER.letter].includes(this.layer(row)) && !rows.some((q) => q !== row && this.layer(q) <= this.layer(row) && meet(q, row));
     const alone = new Map(rows.filter(free).map((row) => [row, this.placeRow(s, row)]));
     const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= (ofTempo(p) && ofTempo(q) && nextBars(p, q) ? LEVEL_TEMPO : LEVEL);
     const lines = [];
@@ -4705,11 +4709,13 @@ export class SystemDrawer {
         wants.push(baseline(t.item, most([ink(x0, x1) + pad * out, ...edges(notes.filter((b) => b.x0 < x1 && b.x1 > x0))])));
         wants.push(above ? -WORD_RISE : baseline(t.item, 80 + WORD_DROP));
       } else {
-        const far = (x0, x1, reach) => (above ? Math.min(0, ink(x0, x1)) - reach : Math.max(80, ink(x0, x1)) + reach) + RULE_RISE;
+        const far = (x0, x1, reach) => most([above ? 0 : 80, ink(x0, x1), ...s.dots.filter((b) => b.x0 < x1 && b.x1 > x0).map((b) => (above ? b.y0 : b.y1))]) + reach * out + RULE_RISE;
         wants.push(far(t.x, t.x1, RULE_CLEAR), ...this.hooks(t).filter((h) => h[1] === above).map((h) => far(h[0] - 4, h[0] + 4, RULE_CLEAR + HOOK)));
       }
     }
     if (above) wants.push(this.layer(row) >= LAYER.tempo ? -23 : -15);
+    // Dashes alone stand where they would with their word: any nearer they look like one more line of the staff.
+    if (row.every((t) => t.l && t.l.dash !== 'solid')) wants.push(above ? -WORD_RISE : 80 + WORD_DROP + 0.72 * textSize());
     const base = most(wants);
     // Words that would run right into the ink of the next note stand clear over it (or under it).
     const beside = row.filter((t) => t.item).flatMap(({ x1, item }) => edges(s.sky.boxes

@@ -199,3 +199,49 @@ describe('words beside the next note', () => {
     expect(over).toEqual(new Set([true, false]));
   });
 });
+
+describe('a plain solid line', () => {
+  const plain = (type, options) => bracket(type, 'none', options);
+
+  test.each(WIDTHS)('that begins at a later note than the text is no part of it, nor of the next text, at %i px', (width) => {
+    const [{ text, rules }] = draw(song([`${words('move the keys')}${note('C5')}${note('C5')}${plain('start', { at: 0.1 })}${note('C5')}${note('C5')}${plain('stop')}${words('Pensive')}`, four('C5')]), width, { lineBreaks: [0] });
+    const [line] = rules.filter((r) => !r.dashed);
+    expect(line.x0).toBeGreaterThan(text('move').x + 4 * SP);
+    expect(line.y).not.toBeCloseTo(text('move').y - RISE, 1);
+    expect(line.y).not.toBeCloseTo(text('Pensive').y - RISE, 1);
+  });
+
+  test('that begins while the note of the text lasts goes on with it', () => {
+    const [{ text, rules }] = draw(song([`${words('flutter')}${plain('start', { at: 0.6 })}${four('C5')}`, `${four('C5')}${plain('stop')}`]), 1000, { lineBreaks: [0] });
+    expect(rules[0].y).toBeCloseTo(text('flutter').y - RISE, 1);
+  });
+
+  test('keeps clear of the dot of its note, too', () => {
+    const line = (type) => ({ line: type, id: 'b', dash: 'solid', placement: 'above' });
+    const [{ rules }] = draw({ timeSignature: [3, 4], voices: [{ id: 'a', clef: 'treble', notes: [line('start'), { pitch: 'A5', length: '3/4' }, line('stop')] }] }, 1000);
+    // The dot stands in the space over the ledger line of the note, 1.5 spaces over the staff.
+    expect(rules[0].y).toBeLessThanOrEqual(-1.5 * SP - 0.6 * SP);
+  });
+});
+
+describe('a rule that goes on in the next line of music', () => {
+  test.each([['above', (y) => -y], ['below', (y) => y - 80]])('stands as far %s the staff as with its word, if it is dashed', (placement, distance) => {
+    const line = (type) => ({ line: type, id: 'd', dash: 'dashed', placement });
+    const bar = { pitch: 'D3', length: '1/1' };
+    const music = { timeSignature: [4, 4], voices: [{ id: 'a', clef: 'bass', notes: [{ text: 'growl', placement }, line('start'), bar, bar, bar, line('stop')] }] };
+    WIDTHS.forEach((width) => {
+      const [, { rules }] = draw(music, width, { lineBreaks: [0, 1] });
+      expect(rules).toHaveLength(1);
+      expect(distance(rules[0].y)).toBeGreaterThan(1.7 * SP);
+    });
+  });
+
+  test.each([['dashes', `${words('rit.')}${dashes('start')}`, 0], ['dashes', `${words('rit.')}${dashes('start')}`, 0.2], ['bracket', bracket('start', 'none'), 0.1]])('leaves no crumb there (%s, %#)', (kind, start, late) => {
+    const stop = kind === 'dashes' ? dashes('stop', { at: late }) : bracket('stop', 'none', { at: late });
+    WIDTHS.forEach((width) => {
+      const [first, second] = draw(song([`${start}${four('C5')}`, `${stop}${four('C5')}`]), width, { lineBreaks: [0, 1] });
+      expect(first.rules).toHaveLength(1);
+      expect(second.rules).toHaveLength(0);
+    });
+  });
+});

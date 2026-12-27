@@ -9,7 +9,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, SAME_BEAT, COPY_APART, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
+  SystemDrawer, SAME_BEAT, COPY_APART, LINE_LEAST, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
   LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
@@ -34,7 +34,6 @@ const STAFF_FEE = 8;
 
 // Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
 const SNAP = 0.15;
-const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
 const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
 // Two lines of dashes on two staves are one tempo change if they end together, within so many beats; they start with less care,
@@ -292,7 +291,8 @@ export class ScoreRenderer {
    * text near the start of the line, then the last text there, and of several on
    * one beat the one about playing, "sul G". A line without a word of its own that
    * starts soon after the last one goes on with it (`head`). A bracket that opens
-   * with a hook stands for itself. What touches a mark of the whole system is
+   * with a hook stands for itself, and so does a plain solid line that begins at a
+   * later note than the text: a bend there. What touches a mark of the whole system is
    * printed with it, and what touches a tempo mark of one staff with that one.
    * Dashes without any word, right after a dynamic, lie on its line.
    */
@@ -311,7 +311,12 @@ export class ScoreRenderer {
     for (const m of all.flat()) if (m.el.text !== undefined && !m.el.system && !levelWord(m.el) && whole.some((o) => copies(m, o))) m.el = { ...m.el, directive: true };
     // Over the top staff the mark of the system stands for both.
     all[0] = all[0].filter((m) => m.el.system || !m.el.directive || !whole.some((o) => copies(m, o)));
-    const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || !l.begin);
+    // Whether a plain solid line begins while the note of a text lasts.
+    const goesOn = (l) => {
+      const word = all[l.staff.index].findLast((m) => m.at <= l.from + EPS && !isHeading(m.el) && wordsAbove(m.el) === l.above);
+      return word && !l.staff.bars.some((b) => b.entries.some((e) => !e.rest && !e.hidden && e.at > word.at + EPS && e.at <= l.from + EPS));
+    };
+    const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || (!l.begin && (l.end || goesOn(l))));
     // A tempo mark written under a staff stands over it, and takes along its dashes, which are over the next staff.
     for (const l of joined.filter((q) => q.above && q.staff.index)) {
       const leads = (list, pick) => list.some((m) => pick(m.el) && m.at <= l.from + EPS && m.at >= l.from - NEAR_WORD);
