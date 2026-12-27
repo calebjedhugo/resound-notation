@@ -41,6 +41,15 @@ describe('large time signatures', () => {
     expect(held[0].times).toEqual([expect.objectContaining({ middle: 40, scale: 2 })]);
   });
 
+  test.each([2, 3])('is %i times the normal size if the file enlarges its spacer so much', (size) => {
+    const attributes = (time, more = '') => `<attributes><divisions>4</divisions><time${time}><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef>${more}</attributes>`;
+    const part = (id, attrs) => `<part id="${id}"><measure number="1">${attrs}<note><rest measure="yes"/><duration>16</duration><voice>1</voice></note></measure></part>`;
+    const spacer = `<staff-details><staff-lines>0</staff-lines><staff-size scaling="${size}00">${size}00</staff-size></staff-details>`;
+    const { song } = importMusicXml(`<score-partwise version="4.0"><part-list>${['P1', 'P2'].map((id) => `<score-part id="${id}"><part-name>${id}</part-name></score-part>`).join('')}</part-list>${part('P1', attributes('', spacer))}${part('P2', attributes(' print-object="no"'))}</score-partwise>`);
+    const [{ times }] = staves(draw(song));
+    expect(times).toEqual([expect.objectContaining({ middle: 40, scale: size })]);
+  });
+
   test('a song that names no staff gets one on the first staff of each family', () => {
     const song = score(['a', 'b', 'c', 'd'].map((id) => voice(id, rests(2))), { staffGroups: [family('a', 'b'), family('c', 'd')] });
     expect(holders(draw(song))).toEqual(['a', 'c']);

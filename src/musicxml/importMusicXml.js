@@ -1115,7 +1115,7 @@ export function importMusicXml(xml) {
 
   const voices = [];
   const voiceIdsByPart = new Map();
-  let largeTime = false;
+  let largeTime = 0; // times the normal size
   let carrier = false; // the next printed staff carries a large meter
   for (const part of parts) {
     const ids = [];
@@ -1123,7 +1123,8 @@ export function importMusicXml(xml) {
     const first = part.measures[0] || {};
     if (isSpacer(part)) {
       const showsTime = part.measures.some((m) => m.times.some((t) => t.print !== 'no'));
-      if (showsTime && (first.staffSizes || []).some((z) => z.size > 1.2)) { largeTime = true; carrier = true; }
+      const size = Math.max(...(first.staffSizes || []).map((z) => z.size));
+      if (showsTime && size > 1.2) { largeTime = Math.max(largeTime, size); carrier = true; }
       report.add('empty spacer staff left out', first.where);
       continue;
     }
@@ -1264,7 +1265,7 @@ export function importMusicXml(xml) {
     ...(creator('composer') ? { composer: creator('composer') } : {}),
     ...(creator('arranger') ? { arranger: creator('arranger') } : {}),
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
-    ...(largeTime ? { timeDisplay: 'large' } : {}),
+    ...(largeTime ? { timeDisplay: 'large', timeSize: largeTime } : {}),
     ...(Object.keys(lineWidths).length ? { lineWidths } : {}),
     ...(lyricSize ? { lyricSize } : {}),
     ...(measureNumbers ? { measureNumbers } : {}),

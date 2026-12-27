@@ -15,7 +15,8 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 | `measures[]` | the bar grid, when bars are not all one length |
 | `voices[]` | as before, plus the fields below |
 | `staffGroups[]` | `{ type: 'brace' \| 'bracket' \| 'square' \| 'none', barlines, voiceIds, name?, abbreviation? }`, nestable |
-| `timeDisplay: 'large'` | one double-size meter per bracketed family |
+| `timeDisplay: 'large'` | one large meter per bracketed family |
+| `timeSize` | how many times the normal size such a meter has, 2 without it |
 | `lyricSize` | type size of the lyrics in staff spaces, 2 without it |
 | `keyCancel: 'empty'` | naturals at a key change only where the new key has no signs; see Key changes. No file says so: set it after the import |
 | `measureNumbers: 'above' \| 'below'` | a number for every bar, outside the system; without it, one at every line start |
