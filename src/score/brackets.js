@@ -35,11 +35,13 @@ export function barlinesJoin(groups, staves) {
  * that joins players, who then have a name each, shares nothing.
  */
 export function pedalStaves({ groups, staves }, staff) {
+  if (staff.pedalStaves) return staff.pedalStaves;
   const on = (g) => staves.filter((s) => s.voices.some((v) => g.voiceIds.includes(v.id)));
   const named = (list) => list.filter((s) => s.name).length;
   const shared = groups.filter((g) => g.instrument || g.name).map((g) => ({ g, list: on(g) }))
     .find(({ g, list }) => list.includes(staff) && list.length > 1 && named(list) <= (g.instrument ? 1 : 0));
-  return shared ? shared.list : [staff];
+  staff.pedalStaves = shared ? shared.list : [staff];
+  return staff.pedalStaves;
 }
 
 /**

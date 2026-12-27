@@ -89,6 +89,14 @@ const matchSlurs = (starts, stops) => {
   return starts.filter((o) => !free(o)).map((o) => [o, mate.get(o)]);
 };
 
+/** The index of the first in a list that passes a test which all after it pass too. */
+const firstWhere = (list, passes) => {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if (passes(list[mid])) hi = mid; else lo = mid + 1; }
+  return lo;
+};
+
 export class ScoreRenderer {
   /**
    * @param {Object} [options]
@@ -466,13 +474,13 @@ export class ScoreRenderer {
     }
     this.hairpins = withoutOverlaps(found);
     for (const h of this.hairpins) reachNiente(h, this.hairpins);
-    for (const h of this.hairpins) h.staff.bars.find(({ bar }) => h.from < bar.start + bar.beats - EPS).hairpins.push(h);
+    for (const h of this.hairpins) h.staff.bars[firstWhere(model.bars, (bar) => h.from < bar.start + bar.beats - EPS)].hairpins.push(h);
     // One that leads to a dynamic behind grace notes runs on under these, but not over a barline after its stop.
     const together = (a, b) => Math.abs(a - b) < EPS;
     for (const h of this.hairpins) {
       const at = nextDynamic(h, h.to - EPS);
-      const inBar = (h.over && together(at, h.to)) || !model.bars.some((b) => together(b.start, at));
-      h.underGraces = inBar && at < h.to + 0.25 && h.staff.bars.some((b) => b.entries.some((e) => together(e.at, at) && e.graces.some((g) => !g.after && !g.hidden)));
+      const inBar = () => (h.over && together(at, h.to)) || !model.bars.some((b) => together(b.start, at));
+      h.underGraces = at < h.to + 0.25 && inBar() && h.staff.bars.some((b) => b.entries.some((e) => together(e.at, at) && e.graces.some((g) => !g.after && !g.hidden)));
       if (h.underGraces) Object.assign(h, { to: at, over: true });
     }
   }
@@ -566,7 +574,7 @@ export class ScoreRenderer {
     for (const h of this.hairpins) Object.assign(h, { shownFrom: h.from, shownTo: h.to });
     lines.slice(1).forEach((line, i) => {
       const at = line.start;
-      const crossing = this.hairpins.filter((h) => h.from < at - EPS && (h.to > at + EPS || (h.underGraces && h.to > at - EPS)));
+      const crossing = [...line.spanners.hairpins.values()].flat().filter((h) => h.from < at - EPS && (h.to > at + EPS || (h.underGraces && h.to > at - EPS)));
       for (const h of crossing) {
         const marks = dynamicsBeside(h);
         const before = this.hairpins.findLast((o) => o.staff === h.staff && o.above === h.above && o.from < h.from - EPS);
@@ -582,9 +590,7 @@ export class ScoreRenderer {
     const share = (list, from, to, add) => {
       for (const q of list) {
         const [start, end] = [from(q), to(q)];
-        let [i, last] = [0, lines.length]; // the first line that ends after its start
-        while (i < last) { const mid = (i + last) >> 1; if (start >= lines[mid].end - EPS) i = mid + 1; else last = mid; } // eslint-disable-line no-bitwise
-        for (; i < lines.length && end >= lines[i].start - EPS; i += 1) add(lines[i].spanners, q);
+        for (let i = firstWhere(lines, (l) => start < l.end - EPS); i < lines.length && end >= lines[i].start - EPS; i += 1) add(lines[i].spanners, q);
       }
     };
     const byStaff = (name, list, staffOf, from, to) => {
@@ -800,11 +806,8 @@ export class ScoreRenderer {
     else {
       // Above unless every stem under it points up.
       const { events } = e.voice;
-      let lo = 0;
-      let hi = events.length;
-      while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if (events[mid].at < e.at - EPS) lo = mid + 1; else hi = mid; }
       up = false;
-      for (let i = lo; i < events.length && events[i].at <= to.e.at + EPS && !up; i += 1) { const o = events[i].entry; up = !o.rest && !o.hidden && o.stemDown; }
+      for (let i = firstWhere(events, (ev) => ev.at >= e.at - EPS); i < events.length && events[i].at <= to.e.at + EPS && !up; i += 1) { const o = events[i].entry; up = !o.rest && !o.hidden && o.stemDown; }
       if (from.g && !from.g.after && from.e === to.e) up = false;
     }
     // The same slur listed twice is drawn once; the slur shapes would set the two apart.
@@ -850,8 +853,8 @@ export class ScoreRenderer {
     const parts = [];
     if (this.options.title && (this.song.title || this.song.composer)) y = this.drawTitle(parts, width);
     const lines = systems.map((range) => new SystemDrawer(this, range, this.options).prepare(usable));
-    this.breakHairpins(lines);
     this.shareSpanners(lines);
+    this.breakHairpins(lines);
     const placed = systems.map((range, i) => {
       const drawer = lines[i];
       const sys = { ...drawer.draw(usable), ...this.songBars(range) };

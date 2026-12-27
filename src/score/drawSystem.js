@@ -4940,10 +4940,7 @@ export class SystemDrawer {
     return s.instrument;
   }
 
-  pedalStaves(s) {
-    s.pedalStaves = s.pedalStaves || pedalStaves(this.model, s.staff).map((t) => this.staves[t.index]);
-    return s.pedalStaves;
-  }
+  pedalStaves(s) { return pedalStaves(this.model, s.staff).map((t) => this.staves[t.index]); }
 
   /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
   isPedal(s, l) {
