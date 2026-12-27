@@ -3164,8 +3164,9 @@ export class SystemDrawer {
       const beam = lead.beam && vis.every((e) => e.beam === lead.beam) ? lead.beam : null;
       const cross = beam && this.crossBeams.find((c) => c.beam === beam && !c.split);
       const ups = notes.filter((e) => !e.stemDown).length * 2 - notes.length;
-      let above = lead.forced && !lead.alone && !lead.stemSide ? lead.forced === 'up' : ups >= 0;
-      if (!ups && el.side && notes.some((e) => e.beam && e.beam.cross)) above = el.side === 'above';
+      const ofVoice = lead.forced && !lead.alone && !lead.stemSide && (ups || !notes.some((e) => e.beam && e.beam.cross));
+      // Most stems decide; if as many go up as down, the song, else the first of them.
+      const above = ofVoice ? lead.forced === 'up' : ups ? ups > 0 : el.side ? el.side === 'above' : !lead.stemDown;
       const scale = notes.length && notes.every((e) => e.cue) ? CUE : 1;
       const text = String(el.tuplet[0]) + (el.number === 'both' ? `:${el.tuplet[1]}` : '');
       const last = vis[vis.length - 1];

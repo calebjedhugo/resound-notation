@@ -108,6 +108,19 @@ describe('the bracket of a tuplet', () => {
     expect(over).toHaveLength(2);
     over.forEach((m) => expect(line.y1).toBeLessThan(m.y0));
   });
+
+  test('with as many stems up as down stands where the song says, else on the side of the first', () => {
+    const below = (pitches, side) => {
+      const [a, b] = pitches;
+      const d = draw(song([triplet([quarter(a), n(b)], side && { side }), ...pad]), 375);
+      return d.brackets[0].y0 > d.tops[0] + 2 * SP;
+    };
+    expect(below(['D5', 'E4'], 'below')).toBe(true);
+    expect(below(['D5', 'E4'], 'above')).toBe(false);
+    expect(below(['E4', 'D5'], 'below')).toBe(true);
+    expect(below(['D5', 'E4'])).toBe(true);
+    expect(below(['E4', 'D5'])).toBe(false);
+  });
 });
 
 describe('a tuplet beamed between two staves', () => {
