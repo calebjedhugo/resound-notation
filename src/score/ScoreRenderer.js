@@ -9,7 +9,7 @@ import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
 } from './spacing.js';
 import {
-  SystemDrawer, SAME_BEAT, COPY_APART, LINE_LEAST, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
+  SystemDrawer, SAME_BEAT, COPY_APART, LINE_LEAST, SNAP, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
   LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
@@ -32,8 +32,6 @@ const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
 const VOICE_FEE = 4;
 const STAFF_FEE = 8;
 
-// Boxes and heavy lines are set by hand: their ends miss each other, and their notes, by up to so many beats.
-const SNAP = 0.15;
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
 const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
 // Two lines of dashes on two staves are one tempo change if they end together, within so many beats; they start with less care,

@@ -169,3 +169,59 @@ describe('any other solid bracket without hooks', () => {
     expect([thin.length, heavy.length]).toEqual([0, 0]);
   });
 });
+
+describe('the mode to improvise in', () => {
+  const name = (text = 'B Ionian', place = 'below') => direction(`<words>${text}</words>`, place);
+  const mp = direction('<dynamics><mp/></dynamics>', 'below');
+  const bare = lines(0);
+  const start = (offset) => bracket('start', 1, 'above', offset);
+  const stop = bracket('stop', 1, 'above');
+  const textsOf = (music, width) => {
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [0] }).toSvg(music, width);
+    return [...div.querySelectorAll('.text')].map((el) => { const [x, y] = el.getAttribute('transform').match(/-?[\d.]+/g).map(Number); return { text: el.textContent, x, y }; });
+  };
+  const look = (bars, width) => {
+    const music = score(bars);
+    const [{ heavy }] = draw(music, width, { lineBreaks: [0] });
+    return { heavy, names: textsOf(music, width).filter((t) => /Ionian/.test(t.text)) };
+  };
+  /** Its small letters are crossed by the middle line of the staff, where the heavy line is. */
+  const level = ({ y }) => expect(Math.abs(y - 40 - 0.6 * SP)).toBeLessThan(0.3 * SP);
+
+  test.each(WIDTHS)('stands before its line and level with it, not beside a dynamic, at %i px', (width) => {
+    const { heavy: [line], names: [text] } = look([four, `${bare}${start()}${mp}${name()}${unseen(4)}`, `${unseen(4)}${stop}`], width);
+    level(text);
+    expect(line.x0).toBeGreaterThan(text.x + 5 * SP);
+    expect(line.x0).toBeLessThan(text.x + 9 * SP);
+  });
+
+  test.each(WIDTHS)('also where the line begins later in the bar, at %i px', (width) => {
+    const { heavy: [line], names: [text] } = look([four, `${bare}${name()}${start(24)}${unseen(4)}`, unseen(4), `${unseen(4)}${stop}`], width);
+    level(text);
+    expect(line.x0).toBeGreaterThan(text.x + 5 * SP);
+  });
+
+  test('stands in a gap of a line that runs on, and behind one that ends there', () => {
+    const inside = look([four, `${bare}${start()}${unseen(4)}`, `${name()}${unseen(4)}`, unseen(4), `${unseen(4)}${stop}`], 1000);
+    level(inside.names[0]);
+    const pieces = inside.heavy[0].strokes;
+    expect(pieces).toHaveLength(2);
+    expect(pieces[0][1]).toBeLessThan(inside.names[0].x - 0.5 * SP);
+    expect(pieces[1][0]).toBeGreaterThan(inside.names[0].x + 5 * SP);
+    const after = look([four, `${bare}${start()}${unseen(4)}`, `${stop}${name()}${unseen(4)}`, unseen(4)], 1000);
+    level(after.names[0]);
+    expect(after.heavy[0].x1).toBeLessThan(after.names[0].x);
+  });
+
+  test('written over and under the staff it is printed once', () => {
+    expect(look([four, `${bare}${name('B Ionian', 'above')}${name()}${start()}${unseen(4)}`, `${unseen(4)}${stop}`], 1000).names).toHaveLength(1);
+  });
+
+  test('stays in the row of the texts where there are staff lines, and so do other words', () => {
+    const [text] = look([`${name()}${four}`, `${bare}${start()}${unseen(4)}`, `${unseen(4)}${stop}`], 1000).names;
+    expect(text.y).toBeGreaterThan(80 + SP);
+    const [slowly] = textsOf(score([four, `${bare}${start()}${mp}${name('very slowly')}${unseen(4)}`, `${unseen(4)}${stop}`]), 1000);
+    expect(slowly.y).toBeGreaterThan(80 + SP);
+  });
+});

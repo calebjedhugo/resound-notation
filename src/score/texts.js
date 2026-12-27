@@ -19,6 +19,8 @@ export const PLAYING = /\b(sul|ricochet|spicc|pizz|arco|col legno|(con|senza) so
 export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.text || '').join('') : String(el.text ?? el.expression ?? el.tempoChange ?? '')).replace(/\s+/g, ' ').trim();
 /** A length of time and nothing else: 6" - 10". */
 export const isSeconds = (el) => /^[a-z. ]*\d+["″]( ?[-–] ?\d+["″])?$/i.test(wordsOf(el));
+/** The name of a scale and nothing else: "B Ionian". */
+export const isMode = (el) => /^[A-G][#b♯♭]? ?(ionian|dorian|phrygian|lydian|mixolydian|aeolian|locrian|major|minor)$/i.test(wordsOf(el));
 /** The runs a text mark is printed with. */
 export function runsOf(el) {
   if (Array.isArray(el.text)) return el.text;

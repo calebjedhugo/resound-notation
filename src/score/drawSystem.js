@@ -5,7 +5,7 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
@@ -80,7 +80,7 @@ const HAIRPIN = 0.75 * SP; // half of a hairpin's full opening
 const HAIRPIN_WIDEST = 2.4 * SP; // and of one with a word or a dynamic in its opening
 const INSIDE = { clear: 0.5 * SP, least: 0.3 * SP, end: 0.1 * SP }; // from these to its lines at the open end, and anywhere; how far it runs past a dynamic
 const HAIRPIN_STEPS = 6; // the pieces in which the ink of such a one is counted
-const HAIRPIN_SOON = 0.1; // in beats: a dynamic so soon after the start is where a crescendo starts
+const HAIRPIN_SNAP = 0.1; // in beats: a dynamic so soon after the start is where a crescendo starts
 const HAIRPIN_CRUMB = 0.8 * SP; // what is drawn of one that has no room at all
 export { HAIRPIN_LEAST };
 const HARMONIC = 'noteheadDiamondWhite';
@@ -144,6 +144,7 @@ const WORD_DROP = SP; // and to the top of those below
 const WORD_END = 0.5 * SP; // from words to the barline at the end of the line
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CRUMB = 2.5 * SP; // what a line break leaves of a rule, without its word, is at least so long
+export const SNAP = 0.15; // boxes and heavy lines are set by hand: their ends miss each other, their notes and names by up to so many beats
 export const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
@@ -186,6 +187,7 @@ const HEAVY = 7;
 const BOX_PAST = 2 * SP; // from the staff to the box, at least
 const BOX_AIR = 2.5 * SP; // from its notes to its side, at most, beyond the least room
 const LINE_GAP = 0.5 * SP; // from such a line to other ink
+const LINE_NAMED = 2.5 * SP; // what a name leaves of the line before it is at least so long
 const STAFF_BACK = SP; // staff lines that come back start so far before the note
 const PEDAL = 0.8; // size of the pedal signs
 export const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
@@ -3773,6 +3775,39 @@ export class SystemDrawer {
     this.drawStaffLines(s);
   }
 
+  /**
+   * The mode to improvise in is the name of a heavy line: of the one that it is written over,
+   * else of one that begins later in its bar, else of one that ends where it is written.
+   */
+  namesOf(s, l) {
+    const lines = this.spanners.durations.get(s.staff) || [];
+    const lineOf = ({ at, bar }) => lines.find((q) => q.from < at + EPS && q.to > at + SNAP)
+      || lines.find((q) => q.from > at && q.from < this.model.bars[bar].start + this.model.bars[bar].beats - EPS && !this.shownEntries(s).some((e) => e.at > at - EPS && e.at < q.from + EPS))
+      || lines.find((q) => Math.abs(q.to - at) < SNAP);
+    return this.markers(s, isMode).filter((m) => lineOf(m) === l).sort((p, q) => p.at - q.at);
+  }
+
+  /** Print these names level with their line, where there is neither staff nor ink. Gives back where each of them stands. */
+  nameLine(s, l, x0, y) {
+    const placed = [];
+    for (const m of this.namesOf(s, l)) {
+      const { w, svg, h, low } = this.textItem(runsOf(m.el));
+      const x = m.at > l.from - EPS ? Math.max(x0, this.xAt(m.at)) : this.xAt(m.at);
+      const ink = { x0: x, x1: x + w, y0: y - (h + low) / 2, y1: y + (h + low) / 2 };
+      const hits = (q) => q.x0 < ink.x1 + LINE_GAP && q.x1 > ink.x0 - LINE_GAP;
+      // Written both over and under the staff it is one name all the same.
+      const twice = placed.some((p) => p.words === wordsOf(m.el) && hits(p));
+      if (!twice && (ink.x1 > this.wordEnd || s.runs.some((r) => r.lines && hits(r)) || [...s.sky.boxes, ...s.times].some((b) => hits(b) && b.y0 < ink.y1 && b.y1 > ink.y0))) continue; // eslint-disable-line no-continue
+      s.attached.add(m);
+      if (twice) continue; // eslint-disable-line no-continue
+      s.out.push(`<g class="text" transform="translate(${r1(x)} ${r1(y + (h - low) / 2)})">${svg}</g>`);
+      const air = RULE_GAP - LINE_GAP; // the line opens so much farther for a name than for other ink
+      s.sky.add(ink.x0 - air, ink.x1 + air, ink.y0, ink.y1);
+      placed.push({ ...ink, words: wordsOf(m.el) });
+    }
+    return placed;
+  }
+
   /** Texts that say how many seconds a heavy line lasts share it evenly, each in the middle of its part. */
   placeSeconds(s, l, x0, x1) {
     const from = l.box ? l.box.from : l.from;
@@ -3814,6 +3849,12 @@ export class SystemDrawer {
     if (x1 - x0 < LINE_GAP) return;
     staves.forEach((t) => this.setLines(t, cell ? x0 : x0 - LINE_GAP, back, 0));
     const y = 40 + (staves.length > 1 ? this.floorBetween(s, staves[staves.length - 1]) / 2 / this.k : 0);
+    // The line goes on after a name near its start, and ends before one near its end.
+    for (const name of this.nameLine(s, l, x0, y)) {
+      if (name.x0 < x0 + LINE_NAMED) x0 = name.x1 + RULE_GAP;
+      else if (name.x1 + LINE_NAMED > x1) x1 = Math.min(x1, name.x0 - RULE_GAP);
+    }
+    if (x1 - x0 < LINE_GAP) return;
     let d = `M${r1(x0)} ${r1(y)}`;
     for (const b of [...s.sky.boxes, ...s.times].filter((q) => q.y0 < y + HEAVY / 2 && q.y1 > y - HEAVY / 2 && q.x0 > x0 && q.x1 < x1).sort((p, q) => p.x0 - q.x0)) {
       d += `H${r1(b.x0 - LINE_GAP)}M${r1(b.x1 + LINE_GAP)} ${r1(y)}`;
@@ -3852,7 +3893,7 @@ export class SystemDrawer {
     for (const { m, above, at } of s.staff.words.filter((w) => !w.leads)) {
       const same = points.filter((p) => p.above === above);
       const own = same.findLast((p) => p.size && Math.abs(p.at - at) < EPS);
-      if (!own || own.held) continue; // eslint-disable-line no-continue
+      if (!own || own.held || s.attached.has(m)) continue; // eslint-disable-line no-continue
       const word = this.textItem(runsOf(m.el));
       const x0 = Math.max(this.xAt(m.at), own.x1 + own.size.lean + WORD_GAP);
       const it = { x0, x1: x0 + word.w, word, above };
@@ -4078,7 +4119,7 @@ export class SystemDrawer {
     const span = { x0, x1 };
     const near = nearEnd(hairpin);
     // A dynamic that comes only a moment after the start is where a crescendo starts, too.
-    const soon = hairpin.type === 'diminuendo' ? near : HAIRPIN_SOON;
+    const soon = hairpin.type === 'diminuendo' ? near : HAIRPIN_SNAP;
     for (const p of marks) {
       const early = p.at <= hairpin.from + near;
       const late = !early && p.at > hairpin.to - near;
