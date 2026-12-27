@@ -190,6 +190,41 @@ describe('a dynamic steps aside for a low note that it only grazes', () => {
   });
 });
 
+describe('beside a note', () => {
+  const chord = (type, duration, dots = 0) => `<note>${pitch('F3')}<duration>${duration}</duration><voice>1</voice><type>${type}</type>${'<dot/>'.repeat(dots)}</note>`;
+
+  test('an f that steps aside leaves white before a sharp at every width', () => {
+    const s16 = (p, alter) => `<note><pitch><step>${p[0]}</step>${alter ? `<alter>${alter}</alter>` : ''}<octave>${p[1]}</octave></pitch><duration>16</duration><voice>1</voice><type>16th</type>${alter ? '<accidental>sharp</accidental>' : ''}</note>`;
+    const music = song(bar(dyn('f'), s16('A4'), s16('A3', 1), s16('A4'), s16('A4'), ...high.slice(1)), bar(...high));
+    for (let width = 380; width <= 780; width += 20) {
+      const div = document.createElement('div');
+      div.innerHTML = new ScoreRenderer().toSvg(music, width);
+      const sharp = div.querySelector('.accidental');
+      const [f] = draw(music, width)[0].dynamics;
+      expect(f.mid).toBeCloseTo(80 + 2.5 * SP);
+      expect(num(sharp, 'x') + box(sharp.getAttribute('href').replace('#rs-', '')).x0 - f.x1).toBeGreaterThan(0.2 * SP);
+    }
+  });
+
+  test('a hairpin right after a low dotted note lies under it, not beside its dot', () => {
+    for (let offset = 8; offset <= 48; offset += 4) {
+      const late = wedge('diminuendo').replace('</direction>', `<offset>${offset}</offset></direction>`);
+      const [s] = draw(song(bar(late, chord('half', 192, 1), wedge('stop'), note('A4'))), 700);
+      const [h] = s.hairpins;
+      const head = s.ink.reduce((a, b) => (b.y1 > a.y1 ? b : a));
+      if (h.x0 - head.x1 < 1.5 * SP) expect(h.y0).toBeGreaterThan(head.y1);
+    }
+  });
+
+  test.each([['quarter', 64], ['whole', 256], ['breve', 512]])('a dynamic stands under the middle of the head of a %s', (type, duration) => {
+    const music = song(bar(dyn('p'), chord(type, duration))); // a bar of its own length
+    const [s] = draw(music, 1000);
+    const [p] = s.dynamics;
+    const head = s.ink.reduce((a, b) => (b.y1 > a.y1 ? b : a));
+    expect(Math.abs((p.x0 + p.x1) / 2 - (head.x0 + head.x1) / 2)).toBeLessThan(0.15 * SP);
+  });
+});
+
 describe('gestures', () => {
   const LINE = 80 + 2.5 * SP;
   const quiet = bar(...high);

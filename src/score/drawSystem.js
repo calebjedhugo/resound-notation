@@ -68,6 +68,7 @@ const DYN_SHARE = 1.5 * SP; // a gesture goes this much farther out than it has 
 const DYN_NEAR = { gap: 12 * SP, share: 3 * SP }; // or this much, with one in the same bar or closer than the gap
 const DYN_DROP = 2.5 * SP; // a dynamic steps aside to be spared more than this
 const DYN_ASIDE = SP; // and by so much at most
+const BESIDE_INK = 0.4 * SP; // and this much more, to leave some white beside that ink
 const DYN_JOIN = 3; // between two dynamics on one beat
 const BESIDE = 4 * SP; // a dynamic goes this far to the left, at most, to stand before a beam between two staves
 const PAST_STEM = 2 * SP; // and this far to the right, if nothing else helps, to stand after a stem of it
@@ -3898,8 +3899,9 @@ export class SystemDrawer {
       const last = gestures[gestures.length - 1];
       if (last && it.x0 - last.x1 < DYN_GESTURE) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else gestures.push({ x1: it.x1, marks: [it] });
     }
-    // A hairpin must not reach in between two notes either, so the ink beside it counts.
-    const reach = (it) => (it.hairpin ? { ...it, x0: it.x0 - SP, x1: it.x1 + SP } : it);
+    // A hairpin must not reach in between two notes either: the ink beside it counts, and the head before a dot there.
+    const start = (x) => Math.min(x - SP, ...s.dots.filter((k) => k.x0 < x && k.x1 > x - SP).map((k) => k.x0 - SP));
+    const reach = (it) => (it.hairpin ? { ...it, x0: start(it.x0), x1: it.x1 + SP } : it);
     const rest = above ? -Infinity : 80 + DYN_LINE;
     const deepest = (g, gap) => Math.max(rest, ...g.marks.map((it) => (it.held ? it.held.mid : d * this.dynamicLevel(s, reach(it), gap))));
     // Marks at a beam between two staves have a lowest place too. A gesture that has to go below it is level without them.
@@ -3931,13 +3933,15 @@ export class SystemDrawer {
   /**
    * A dynamic that only grazes deep ink beside its note, above all the
    * accidental of a low note after it, steps aside by the little it takes to
-   * stand next to it, if that saves it and its gesture a drop of DYN_DROP. So does
+   * stand next to it, if that saves it and its gesture a drop of DYN_DROP, and then
+   * by a little more so as not to touch it, where there is room. So does
    * the end of a hairpin that runs on over a barline to a note, on its way there.
    */
   stepAside(s, row) {
     const { above } = row[0];
     const d = above ? -1 : 1;
     const tries = Array.from({ length: DYN_ASIDE }, (_, i) => i + 1).flatMap((n) => [-n, n]);
+    const airs = Array.from({ length: BESIDE_INK + 1 }, (_, i) => BESIDE_INK - i);
     const waves = this.waves.map((w) => w.x / s.k);
     const move = (it, by) => { if (!it.hairpin) it.x0 += by; it.x1 += by; };
     const steps = [];
@@ -3964,8 +3968,9 @@ export class SystemDrawer {
       const here = level(0);
       const [top, bottom] = this.levelInk(it);
       const least = DYN_CLEAR + (above ? bottom : 80 - top); // with no ink at all
-      const by = here - least > DYN_DROP && tries.find((n) => here - level(n) > DYN_DROP && fits(n));
-      if (by) steps.push({ it, by, here });
+      const helps = (n) => here - level(n) > DYN_DROP && fits(n);
+      const by = here - least > DYN_DROP && tries.find(helps);
+      if (by) steps.push({ it, by: airs.map((air) => by + Math.sign(by) * air).find(helps), here });
     }
     if (!steps.length) return;
     steps.forEach(({ it, by }) => move(it, by));
@@ -4005,12 +4010,18 @@ export class SystemDrawer {
     return i < 0 ? this.bars.length - 1 : i;
   }
 
+  /** From a beat to the middle of the head there, which for a whole note or a breve is wider than others. */
+  headMiddle(s, at, scale = 1) {
+    const e = s.staff.bars[this.bars[this.barOf(at)].bi].entries.find((q) => q.axis && !q.dx && !q.hidden && Math.abs(q.at - at) < EPS);
+    return e ? e.axis : (HEAD_W * scale) / 2;
+  }
+
   /** The dynamics of a staff in this system, each centred on its note. One without a side (`loose`) belongs between the staves, if there is another over this one. */
   dynamicsOf(s) {
     const items = [];
     const add = (mark, at, x, el, above, loose) => {
       const size = dynamicSize(String(el.dynamic), el, mark.scale);
-      const cx = x + (HEAD_W * (mark.scale || 1)) / 2;
+      const cx = x + this.headMiddle(s, at, mark.scale);
       items.push({ mark, home: cx + size.w / 2, x0: cx - size.w / 2, x1: cx + size.w / 2, size, el, at, above, loose, bar: this.barOf(at) });
     };
     const inner = this.instrument(s).indexOf(s) > 0;
@@ -4056,7 +4067,7 @@ export class SystemDrawer {
     this.useStaff(this.staves[hairpin.staff.index]);
     const row = marks.filter((m) => m.at > this.start - EPS && m.at < this.end - EPS).sort((a, b) => a.at - b.at).map((m) => {
       const size = dynamicSize([].concat(m.el.dynamic ?? m.el.dynamics).join(''), m.el, m.scale);
-      const cx = this.xAt(m.at) + (HEAD_W * (m.scale || 1)) / 2;
+      const cx = this.xAt(m.at) + this.headMiddle(this.staves[hairpin.staff.index], m.at, m.scale);
       return { at: m.at, bar: this.barOf(m.at), size, home: cx + size.w / 2, x0: cx - size.w / 2, x1: cx + size.w / 2 };
     });
     const { x0, x1, head, tail } = this.betweenMarks({ hairpin, ...this.hairpinSpan(hairpin) }, row);
