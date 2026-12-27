@@ -790,19 +790,23 @@ function levelNeeds(dynamics, hairpins, beats) {
   return needs;
 }
 
-/** The notes under the beam between this staff and another that starts at a beat. */
-const crossAt = (model, staff, at) => model.voices.flatMap((v) => v.beams).filter((b) => b.cross).map((b) => b.entries.filter((e) => !e.rest))
-  .find((notes) => notes.length > 0 && Math.abs(notes[0].at - at) < EPS && notes.some((e) => e.notes.some((n) => n.staff === staff)));
+/** Whether a beam between this staff and another starts at a beat. */
+const startsCross = (model, staff, at) => model.voices.some((v) => v.beams.some((b) => {
+  const notes = b.cross ? b.entries.filter((e) => !e.rest) : [];
+  return notes.length > 0 && Math.abs(notes[0].at - at) < EPS && notes.some((e) => e.notes.some((n) => n.staff === staff));
+}));
 
-/** Whether each hand has a dynamic on the first beat of a bar, where a beam between them starts from the lower one: only before its stem there is room for the upper one's. */
+/**
+ * Whether each hand has a dynamic on the first beat of a bar, where a beam between
+ * them starts from the lower one: only before its stem there is room for the upper one's.
+ */
 const twoHands = (model, staff, bi) => {
-  const at = model.bars[bi].start;
-  const [first] = crossAt(model, staff, at) || [];
-  const low = first && first.notes[0].staff;
-  if (!low || low.index !== staff.index + 1) return false;
-  const bar = low.bars[bi];
-  return bar.markers.some((m) => m.el.dynamic !== undefined && m.el.placement === 'below' && Math.abs(m.at - at) < EPS)
-    || bar.entries.some((e) => e.el.dynamics && Math.abs(e.at - at) < EPS);
+  const low = model.staves[staff.index + 1];
+  if (!low) return false;
+  const { entries, markers } = low.bars[bi];
+  const first = entries.filter((e) => e.beat < EPS && !e.rest);
+  return first.some((e) => e.beam && e.beam.cross && e.beam.entries.find((o) => !o.rest) === e && e.beam.entries.some((o) => !o.rest && o.notes.some((n) => n.staff === staff)))
+    && (first.some((e) => e.el.dynamics) || markers.some((m) => m.el.dynamic !== undefined && m.el.placement === 'below' && m.at - model.bars[bi].start < EPS));
 };
 
 /** How far a bar's closing barline reaches back into the bar. */
@@ -1128,7 +1132,7 @@ export function measureBar(model, bi) {
       const leading = staff.words.filter((q) => q.leads && q.above === d.above && Math.abs(q.at - bar.start - d.beat) < EPS);
       const size = dynamicSize(String(d.text), d.font, d.scale);
       // Over a beam's first note, with the beam between this staff and the one above, both stand before its stem.
-      let past = leading.length && d.above && crossAt(model, staff, bar.start + d.beat) ? (HEAD_W + size.w) / 2 + size.lean + STEM_CLEAR : 0;
+      let past = leading.length && d.above && startsCross(model, staff, bar.start + d.beat) ? (HEAD_W + size.w) / 2 + size.lean + STEM_CLEAR : 0;
       if (!d.above && d.beat < EPS && twoHands(model, staff, bi)) past = (size.w - HEAD_W) / 2 + size.lean + STEM_CLEAR;
       return { ...d, size, before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) + past, past };
     });
