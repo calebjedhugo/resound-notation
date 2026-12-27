@@ -45,6 +45,14 @@ describe('what belongs to a cue is as small as its notes', () => {
     expect(sizes('[href="#rs-dot"]')).toEqual([CUE]);
   });
 
+  test('a cue beside a rest of the staff has its own fermata, on the other side', () => {
+    const held = { articulation: 'fermata' };
+    const { div, sizes } = draw(song([{ rest: true, length: '1/1', ...held, fermataSide: 'above' }], [cue('C5', { length: '1/1', stem: 'down', ...held })]));
+    expect(sizes('[href="#rs-fermataAbove"]')).toEqual([1]);
+    expect(sizes('[href="#rs-fermataBelow"]')).toEqual([CUE]);
+    expect(div.querySelectorAll('[href*="fermata"]')).toHaveLength(2);
+  });
+
   test('its grace notes are smaller still', () => {
     const grace = [{ pitch: 'A4', length: '1/8', type: 'acciaccatura' }];
     const { div, sizes } = draw(song([cue('G4', { grace }), n('G4', { grace }), n('A4'), n('A4')]));

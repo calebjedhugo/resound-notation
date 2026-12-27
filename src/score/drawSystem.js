@@ -78,6 +78,7 @@ export { HAIRPIN_LEAST };
 const HARMONIC = 'noteheadDiamondWhite';
 const TRILL = 'ornamentTrill';
 const TRILL_NOTE = 0.65; // size of the accidental beside it
+const HELD_AIR = 0.9 * SP; // between a fermata or trill sign and the head or stem of its own note
 const NAME_GAP = 0.6 * SP; // between a string's letter or a finger's number and the ink next to it
 const BREATH_RISE = 0.45 * SP; // from the staff up to a breath mark
 const BREATH_CLEAR = 0.3 * SP; // white over and under it, beneath a slur
@@ -3233,17 +3234,25 @@ export class SystemDrawer {
     const all = [...entries];
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
     const held = new Set();
+    // How far off the staff a mark stands clear of the heads and the stem that sound with it.
+    const clear = (e, above) => Math.max(6, HELD_AIR + Math.max(...entries.filter((o) => Math.abs(o.at - e.at) < EPS).flatMap((o) => {
+      const ys = o.heads.filter((h) => h.note.staff === s.staff).map((h) => h.y + (above ? -10 : 10) * o.scale);
+      const stem = o.stemTip !== undefined && above !== o.stemDown && !(o.beam && o.beam.cross) ? [o.stemTip] : [];
+      return [...ys, ...stem].map((y) => (above ? -y : y - 80));
+    })));
+    const holdsBelow = (e) => (e.el.fermataSide ? e.el.fermataSide === 'below' : e.forced === 'down' && !e.alone);
     for (const e of all) {
       const cx = e.harmonic ? e.harmonic.cx : e.x + (e.rest ? 12 * e.scale : e.axis);
-      const below = e.forced === 'down' && !e.alone;
-      const put = (name, above = !below) => this.putOrnament(s, name, cx, above, { scale: e.scale });
-      for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name, true);
-      for (const o of e.ornaments) if (o !== 'trill') put({ turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o], true);
+      const put = (name) => this.putOrnament(s, name, cx, true, { scale: e.scale });
+      for (const [a, name] of STRING_MARKS) if (e.articulations.includes(a)) put(name);
+      for (const o of e.ornaments) if (o !== 'trill') put({ turn: 'ornamentTurn', mordent: 'ornamentMordent', invertedMordent: 'ornamentShortTrill', invertedTurn: 'ornamentTurnInverted' }[o]);
       if (!e.ornaments.includes('trill')) this.drawOrnamentAccidental(s, e, cx);
       if (e.articulations.includes('fermata')) {
-        const under = e.el.fermataSide ? e.el.fermataSide === 'below' : below;
+        // A cue does not share the fermata of the staff's own note or rest: its own goes on the other side.
+        const main = e.scale < 1 && all.find((o) => o.scale === 1 && Math.abs(o.at - e.at) < EPS && o.articulations.includes('fermata'));
+        const under = main ? !holdsBelow(main) : holdsBelow(e);
         const spot = `${under}|${Math.round(e.at * 1000)}`;
-        if (!held.has(spot)) this.putOrnament(s, `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2 });
+        if (!held.has(spot)) this.putOrnament(s, `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2, off: clear(e, !under) });
         held.add(spot); // two voices may share one fermata
       }
     }
@@ -3256,9 +3265,10 @@ export class SystemDrawer {
       const x1 = line_ ? this.trillLine(all, line_, x0) : null;
       const sign = trillAccidental(e, cx);
       const base = this.putOrnament(s, TRILL, cx, true, {
-        floor: Math.min(
-          x1 ? s.sky.topIn(x0 + 8, x1) - 4 : Infinity,
-          sign ? Math.min(-6, s.sky.topIn(sign.x0, sign.x1) - 4) - sign.y1 : Infinity,
+        off: Math.max(
+          clear(e, true),
+          x1 ? 4 - s.sky.topIn(x0 + 8, x1) - box(TRILL).y1 : 0,
+          sign ? Math.max(6, 4 - s.sky.topIn(sign.x0, sign.x1)) + sign.y1 - box(TRILL).y1 : 0,
         ),
       });
       if (sign) {
@@ -3276,11 +3286,11 @@ export class SystemDrawer {
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
   }
 
-  /** An ornament or the like centred on cx; its baseline is no lower than `floor`; `air` as in `outside`. Returns the baseline. */
-  putOrnament(s, name, cx, above, { floor = Infinity, air = null, scale = 1 } = {}) {
+  /** An ornament or the like centred on cx, at least `off` from the staff; `air` as in `outside`. Returns the baseline. */
+  putOrnament(s, name, cx, above, { off = 6, air = null, scale = 1 } = {}) {
     const b = box(name, scale);
     const w = b.x1 - b.x0;
-    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, Math.max(6, -floor - b.y1), air);
+    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, off, air);
     s.out.push(this.glyph(name, cx - w / 2 - b.x0, y0 - b.y0, scale, ' class="ornament"'));
     return y0 - b.y0;
   }
