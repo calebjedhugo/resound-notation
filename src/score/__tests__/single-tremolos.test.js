@@ -137,6 +137,14 @@ describe('on a note without a stem', () => {
     expect(num(div.querySelector('.articulation'), 'y')).toBeGreaterThan(h.y1);
   });
 
+  test('but below there on a held note, so that all its ties lie above', () => {
+    const drum = (length, extra) => ({ unpitched: 'B4', length, ...extra });
+    const { div, signs: [s], heads: [h] } = draw(treble([drum('1/1', { tremolo: 3, tie: 'start' }), drum('1/2', { tie: 'continue' }), drum('1/2', { tie: 'stop' })], { clef: 'percussion', lines: 1 }));
+    expect(s.y0).toBeGreaterThan(h.y1);
+    const ties = [...div.querySelectorAll('.tie')].map((el) => el.getAttribute('d').match(/-?[\d.]+/g).map(Number));
+    expect(ties.map((v) => v[3] < v[1])).toEqual([true, true]);
+  });
+
   test('a tremolo between two notes puts no strokes on either', () => {
     const { signs } = draw(treble([note('G4', '1/2', { tremolo: { strokes: 3, type: 'start' } }), note('B4', '1/2', { tremolo: { strokes: 3, type: 'stop' } })]));
     expect(signs).toHaveLength(0);

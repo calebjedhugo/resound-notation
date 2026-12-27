@@ -795,10 +795,10 @@ function assignStems(voices) {
       notes.forEach((e) => { e.stemDown = b.cross && !b.split ? hangs(e) : b.stemDown; });
     }
     // Stemless notes still need a side for ties, articulations and tremolos.
-    // On a staff of one line the strokes stand above.
+    // On a staff of one line the strokes stand above, but for a held note: all its ties go on one side.
     for (const { entry: e } of voice.events) {
       if (e.stemDown !== undefined || e.rest) continue; // eslint-disable-line no-continue
-      const side = voiceSide(e) || (e.el.tremolo && !e.el.tremolo.type && linesOf(e.staff, e.at) === 1 ? 'up' : null);
+      const side = voiceSide(e) || (e.el.tremolo && !e.el.tremolo.type && linesOf(e.staff, e.at) === 1 && !e.notes.some((n) => n.tie) ? 'up' : null);
       e.stemDown = side ? side === 'down' : stemDownFor(outerPositions(e));
     }
   }
