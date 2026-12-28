@@ -12,7 +12,7 @@ const song = (bars, extra = {}) => ({
 });
 
 /** jsdom lays nothing out: this stands in for a window of 600 px with the container 100 px below the top of the page. */
-const page = { width: 500, scroll: 0, most: Infinity };
+const page = { width: 500, above: 0 }; // `above`: how much higher something over the container has become
 const HEADER = 100;
 const scroller = () => document.scrollingElement || document.documentElement;
 const rects = jest.spyOn(Element.prototype, 'getBoundingClientRect');
@@ -44,12 +44,12 @@ const glyphs = (svg) => [...svg.querySelectorAll('defs path')].map((p) => p.id).
 beforeEach(() => {
   jest.useFakeTimers();
   window.innerHeight = 600;
-  Object.assign(page, { width: 500 });
+  Object.assign(page, { width: 500, above: 0 });
   scroller().scrollTop = 0;
   rects.mockImplementation(function rect() {
     if (!this.matches('svg.score')) return { top: 0, bottom: 0, left: 0, width: 0 };
-    const [, , w, h] = this.getAttribute('viewBox').split(' ').map(Number);
-    const top = HEADER - scroller().scrollTop;
+    const [w, h] = ['width', 'height'].map((name) => Number(this.getAttribute(name)));
+    const top = HEADER + page.above - scroller().scrollTop;
     return { top, bottom: top + (h * page.width) / w, left: 0, width: page.width };
   });
 });
@@ -155,6 +155,69 @@ describe('a score with only the lines near the window in the page', () => {
     renderer.destroy();
   });
 
+  test('a reader in the text under the score stays there while it is drawn, changes its width or its song', () => {
+    const { renderer, container } = mount();
+    const end = () => container.firstElementChild.getBoundingClientRect().bottom;
+    renderer.render(song(300));
+    scrollTo(scroller().scrollTop + end() + 900);
+    const stays = (act) => { const at = end(); act(); expect(Math.abs(end() - at)).toBeLessThan(1); };
+    stays(() => jest.runAllTimers());
+    for (const width of [400, 900]) {
+      // The browser keeps the text in place when the music gets lower or higher with the window.
+      const [at, { scrollTop }] = [end(), scroller()];
+      page.width = width;
+      window.dispatchEvent(new Event('resize'));
+      expect(scroller().scrollTop).toBe(scrollTop);
+      scrollTo(scrollTop + end() - at);
+      stays(() => { renderer.render(); jest.runAllTimers(); });
+    }
+    stays(() => { renderer.render(song(200)); jest.runAllTimers(); });
+    renderer.destroy();
+  });
+
+  test('a hidden score does not scroll the page, and is there when it shows again', () => {
+    const { renderer, lines } = mount();
+    renderer.render(song(300));
+    scrollTo(9000);
+    page.width = 0;
+    window.dispatchEvent(new Event('resize'));
+    scrollTo(700);
+    jest.runAllTimers();
+    window.dispatchEvent(new Event('beforeprint'));
+    window.dispatchEvent(new Event('afterprint'));
+    expect(renderer.showBar(150)).not.toBeNull();
+    expect(scroller().scrollTop).toBe(700);
+    page.width = 400;
+    window.dispatchEvent(new Event('resize'));
+    expect(scroller().scrollTop).toBe(700);
+    const shown = lines().map(placeOf).filter((at) => at > -200 && at < 700);
+    expect(Math.min(...shown)).toBeLessThan(60);
+    expect(Math.max(...shown)).toBeGreaterThan(400);
+    renderer.destroy();
+  });
+
+  test('the bar at the top stays there too when a score above has another height', () => {
+    const { renderer, lines } = mount();
+    renderer.render(song(300));
+    scrollTo(9000);
+    jest.runAllTimers();
+    const top = () => Number(lines().filter((l) => placeOf(l) < 200).pop().dataset.startMeasure);
+    const bar = top();
+    page.width = 400;
+    window.dispatchEvent(new Event('resize'));
+    page.above = -1500; // the one above is broken anew first
+    window.dispatchEvent(new Event('resize'));
+    renderer.render();
+    jest.runAllTimers();
+    page.width = 500;
+    window.dispatchEvent(new Event('resize'));
+    page.above = 0;
+    window.dispatchEvent(new Event('resize'));
+    renderer.render();
+    expect(top()).toBe(bar);
+    renderer.destroy();
+  });
+
   test('scrolls in an element around it too', () => {
     const box = document.body.appendChild(document.createElement('div'));
     box.style.overflowY = 'auto';
@@ -199,7 +262,10 @@ describe('a score with only the lines near the window in the page', () => {
     expect(texts(container.firstElementChild)).toEqual(texts(whole(theSong, 500).svg));
     window.dispatchEvent(new Event('afterprint'));
     renderer.render(song(80));
+    const drawn = jest.spyOn(renderer, 'drawLine');
     renderer.setSong(song(3)); // not shown yet
+    expect(drawn).not.toHaveBeenCalled();
+    expect(renderer.toSvg(null, 800)).toBe(new ScoreRenderer().toSvg(song(3), 800));
     window.dispatchEvent(new Event('beforeprint'));
     expect(texts(container.firstElementChild)).toEqual(texts(whole(song(80), 500).svg));
     renderer.destroy();

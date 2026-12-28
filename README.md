@@ -66,7 +66,7 @@ score.destroy();
 
 ### Large scores
 
-A score of more than 4000 notes and rests, which would take about half a second to redraw, keeps only the lines near the window in the page. The others are drawn when the browser has time and come in as the reader scrolls (the window or an element around the container). A change of width keeps the bar at the top of the window in place, and printing gets the whole score. `virtualize: true` or `false` decides it yourself; `layout()` and `toSvg()` are always complete.
+A score of more than 4000 notes and rests, which would take about half a second to redraw, keeps only the lines near the window in the page. The others are drawn when the browser has time and come in as the reader scrolls (the window or an element around the container). A change of width keeps the bar at the top of the window in place, and printing gets the whole score. `virtualize: true` or `false` decides it yourself; `layout()` and `toSvg()` are always complete; right after `render()` they take about twice as long, as they first draw the lines that still wait.
 
 ```js
 const score = new ScoreRenderer({

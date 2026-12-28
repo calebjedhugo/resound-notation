@@ -139,7 +139,7 @@ export class ScoreRenderer {
   }
 
   setSong(song) {
-    if (this.view) this.view.fill();
+    if (this.view) this.view.leave();
     this.song = song;
     this.model = buildModel(song);
     gatherRests(this.model, this.options.multiMeasureRests);
@@ -836,11 +836,12 @@ export class ScoreRenderer {
   }
 
   /**
+   * The whole score. Lines that `render()` has not drawn yet are drawn first: right after it this takes about twice as long.
    * @param {number} cssWidth
    * @returns {{ width:number, height:number, viewBox:string, body:string, systems:Array }}
    */
   layout(cssWidth) {
-    if (this.view) this.view.fill(); // its lines share their notes with the new ones
+    if (this.view && this.view.score === this) this.view.fill(); // its lines share their notes with the new ones
     return this.layoutAt(...this.fit(cssWidth));
   }
 

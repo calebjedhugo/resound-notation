@@ -39,19 +39,22 @@ function clippers(container) {
 
 const topOf = (line) => line.y + line.top;
 const heightOf = (line) => line.foot - topOf(line);
+const pageOf = () => document.scrollingElement || document.documentElement;
 const shows = (line, top, bottom) => topOf(line) < bottom && line.foot > top;
 
 export class ScoreView {
   /**
    * @param {import('./ScoreRenderer.js').ScoreRenderer} score
    * @param {Object} plan - its lines, not drawn yet
-   * @param {Object} [place] - the `place` of the view before: which bar stands at the top of the window
+   * @param {Object|null} [place] - the `place` of the view before (see `placeNow()`)
    */
   constructor(score, plan, place) {
     Object.assign(this, { score, plan, lines: plan.lines });
     this.lines.forEach((line, i) => Object.assign(line, { i, top: 0, notes: [], staves: line.drawer.shown().length }));
     this.stack();
     const { container } = score;
+    this.svg = score.svg; // the one before
+    const foot = this.svg ? this.footNow() : null;
     container.innerHTML = `${openSvg(this.size())}<defs></defs>${plan.heading}</svg>`;
     this.svg = container.firstElementChild;
     this.svg.style.cssText = 'display:block;width:100%;height:auto';
@@ -64,7 +67,7 @@ export class ScoreView {
     this.on('addEventListener');
     // Lines also come and go without a scroll: something above the score grows, a panel opens.
     if (typeof IntersectionObserver !== 'undefined') this.seen = new IntersectionObserver(this.update);
-    this.show(place);
+    this.show(place, { foot });
     this.place = place || this.placeNow();
     this.ready = true;
   }
@@ -104,7 +107,7 @@ export class ScoreView {
     this.height = this.score.stack(this.plan);
   }
 
-  /** What the reader can see of the SVG, in its own units, and where that begins on the screen. */
+  /** What the reader can see of the SVG, in its own units, and where that begins on the screen. Of one that is hidden, without a `width`, the top. */
   pane() {
     const { width, top: origin } = this.svg.getBoundingClientRect();
     const px = width / Math.ceil(this.plan.right) || this.plan.k;
@@ -121,9 +124,15 @@ export class ScoreView {
     return { bar: line.firstBar, part, gap: top - topOf(line) - part * heightOf(line) };
   }
 
-  /** The place to return to after a change of width: on the first line of which at least half shows, or which fills half the window. */
+  /**
+   * The place to return to after a change of width: on the first line of which at least half shows, or which
+   * fills half the window. Null if the top of the window is over the score or under it, as the page is not this
+   * view's to move then; undefined while the score is hidden.
+   */
   placeNow() {
-    const { top, height } = this.pane();
+    const { top, height, width } = this.pane();
+    if (!width) return undefined;
+    if (top >= this.height) return null;
     const line = this.lines.find((l) => (topOf(l) + l.foot) / 2 > top || l.foot > top + height / 2);
     return this.placeOn(line || this.lines[this.lines.length - 1], top);
   }
@@ -134,23 +143,36 @@ export class ScoreView {
     return this.placeOn(seen.find((l) => l.nodes) || seen[0] || this.lines.findLast((l) => l.foot <= top), top);
   }
 
+  /** Where the page goes on under a score that is all above the window: the reader is there. Null for any other. */
+  footNow() {
+    const { width, bottom } = this.svg.getBoundingClientRect();
+    return width && bottom <= this.pane().y ? bottom : null;
+  }
+
   lineOf(bar) { return this.lines.find((l) => l.lastBar >= bar); }
 
   /**
    * Puts the lines that show in the page and moves the window with the music, so that `place` stays at its top.
+   * A reader under the score stays where he is too; after a change of width the browser sees to that.
    * @param {Object} [place] - by default what is there now, or the kept one while the music has another
    *   size on the screen, until it is broken anew
    * @param {Object} [more] - `line` to put in the page too; `ahead`, so much more music, in px, above (< 0) or
-   *   below the window; `settle` to give all lines their exact places
+   *   below the window; `settle` to give all lines their exact places; `foot`, see `footNow()`
    */
-  show(place, { line: extra, ahead = 0, settle } = {}) {
-    let kept = place || (this.isResized() && this.place);
+  show(place, { line: extra, ahead = 0, settle, foot: before = null } = {}) {
+    const { width } = this.pane();
+    const resized = this.isResized();
+    let kept = width ? place || (resized && this.place) : null;
+    const foot = kept || resized ? null : before ?? this.footNow();
     let added = [];
     for (let pass = 0; pass < 4; pass += 1) {
       const win = this.pane();
-      const hold = kept || this.holdNow(win);
+      const hold = kept || (foot === null && this.place !== null && this.holdNow(win));
       const on = hold && this.lineOf(hold.bar);
-      const windowTop = () => (on ? topOf(on) + hold.part * heightOf(on) + hold.gap : win.top);
+      const windowTop = () => {
+        if (foot !== null) return this.height + (win.y - foot) / win.px;
+        return on ? topOf(on) + hold.part * heightOf(on) + hold.gap : win.top;
+      };
       const due = () => {
         const from = windowTop() + Math.min(0, ahead / win.px);
         const to = windowTop() + win.height + Math.max(0, ahead / win.px);
@@ -168,42 +190,54 @@ export class ScoreView {
       if (moved) this.moveLines();
       added = added.concat(this.mount(due()));
       const top = windowTop();
-      const off = this.svg.getBoundingClientRect().top - (win.y - top * win.px);
+      const { top: origin, bottom } = this.svg.getBoundingClientRect();
+      const off = foot === null ? origin - (win.y - top * win.px) : bottom - foot;
       kept = null;
       if (Math.abs(off) < 0.5) break;
       this.scrollBy(off);
       if (Math.abs(this.pane().top - top) * win.px < 2) break; // else the page ends before
     }
     const win = this.pane();
-    Object.assign(this, { shownAt: win.origin, shownWidth: win.width });
+    if (width) Object.assign(this, { shownAt: win.origin, shownWidth: width, shownScroll: this.scrollNow() });
     if (this.wanted && shows(this.wanted, win.top, win.top + win.height)) this.wanted = null;
-    const removed = this.unmount(win);
-    if (this.lines.some((l) => !l.sys || (!l.nodes && this.isNear(l, win, NEAR)))) this.later();
+    const removed = width ? this.unmount(win) : [];
+    if (this.lines.some((l) => !l.exact || (!l.nodes && this.isNear(l, win, NEAR)))) this.later();
     if (this.ready) this.score.tellLines(added, removed);
   }
 
   scrollBy(px) {
     const moves = (el) => el.scrollHeight > el.clientHeight && !/hidden|clip/.test(getComputedStyle(el).overflowY);
-    const scroller = clippers(this.score.container).find(moves) || document.scrollingElement || document.documentElement;
+    const scroller = clippers(this.score.container).find(moves) || pageOf();
     if (scroller.scrollBy) scroller.scrollBy({ top: px, behavior: 'instant' }); // also where the page says `scroll-behavior: smooth`
     else scroller.scrollTop += px;
   }
 
-  isResized() { return Math.abs(this.svg.getBoundingClientRect().width - this.shownWidth) >= 0.5; }
+  /** How far everything around the score is scrolled, all together. */
+  scrollNow() { return clippers(this.score.container).reduce((sum, el) => sum + el.scrollTop, pageOf().scrollTop); }
+
+  isResized() {
+    const { width } = this.svg.getBoundingClientRect();
+    return width > 0 && Math.abs(width - this.shownWidth) >= 0.5;
+  }
 
   /** Something moved: the page, the window, or both. */
   update() {
     const { top, width } = this.svg.getBoundingClientRect();
-    if (this.stopped || !width) return; // no width: the container is hidden
-    const moved = !this.isResized() && Math.abs(top - this.shownAt) >= 1; // not by this view itself
+    if (this.stopped) return;
+    if (!width) { // hidden: the reader may be anywhere when it comes back
+      Object.assign(this, { place: undefined, shownWidth: undefined });
+      return;
+    }
+    // Scrolled by the reader: not by this view, nor by what is above the score getting higher, nor by both at once.
+    const moved = !this.isResized() && Math.abs(top - this.shownAt) >= 1 && Math.abs(this.scrollNow() - this.shownScroll) >= 1;
     const by = this.shownAt - top;
     const now = performance.now();
     const page = window.innerHeight;
     const reach = (by / Math.max(16, now - this.scrolledAt)) * AHEAD;
     const ahead = moved && Math.abs(by) < page ? Math.max(-MOST * page, Math.min(MOST * page, reach)) : 0; // farther is a jump
-    if (moved) this.scrolledAt = now;
+    if (moved) Object.assign(this, { scrolledAt: now, place: undefined });
     this.show(null, { ahead });
-    if (moved) this.place = this.placeNow();
+    if (this.place === undefined) this.place = this.placeNow();
   }
 
   // ---- lines in the page -------------------------------------------------------
@@ -257,6 +291,7 @@ export class ScoreView {
   work(deadline) {
     this.cancel = null;
     const win = this.pane();
+    if (!this.place) this.place = this.placeNow(); // something above the score may have got lower
     const middle = win.top + win.height / 2;
     const away = (l) => Math.max(topOf(l) - middle, middle - l.foot);
     const nearest = (lines) => lines.reduce((a, b) => (a && away(a) <= away(b) ? a : b), null);
@@ -264,7 +299,10 @@ export class ScoreView {
       const near = nearest(this.lines.filter((l) => !l.nodes && this.isNear(l, win, NEAR)));
       if (near) { this.show(null, { line: near }); break; }
       const next = nearest(this.lines.filter((l) => !l.sys));
-      if (!next) { this.settle(); return; }
+      if (!next) {
+        if (win.width) this.settle(); // else when it shows again
+        return;
+      }
       this.score.drawLine(this.plan, next);
     } while (deadline.timeRemaining() > SPARE);
     this.later();
@@ -277,7 +315,14 @@ export class ScoreView {
     else this.show(null, { settle: true });
   }
 
-  /** Draws what is not drawn yet, before the renderer turns to another song or width. */
+  /** The renderer turns to another song: this view goes on with a copy of it as it is now. */
+  leave() {
+    const { score } = this;
+    this.score = Object.assign(Object.create(Object.getPrototypeOf(score)), score);
+    for (const { drawer } of this.lines) drawer.score = this.score;
+  }
+
+  /** Draws what is not drawn yet, before the renderer lays the same song out anew. */
   fill() {
     for (const line of this.lines) if (!line.sys) this.score.drawLine(this.plan, line);
   }
