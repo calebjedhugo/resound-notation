@@ -48,15 +48,15 @@ test('marks on small notes are as small as these, over the middle of their heads
   }
 });
 
-test('the dot inside a marcato stands clear of its legs', () => {
+test('a marcato grows round its dot, which is small and stands inside, clear of its legs', () => {
   for (const [pitch, stem] of [['A5', 'down'], ['B4', 'down']]) {
     const marks = draw(song([n(pitch, '1/2', { stem, articulation: ['marcato', 'staccato'] }), n('B4', '1/2')]))('.articulation');
     const dot = marks.find((m) => /^staccato/.test(m.name));
     const wedge = marks.find((m) => /^marcato/.test(m.name));
-    // The opening is 0.49 wide at its foot.
-    expect(wide(dot)).toBeLessThan(0.36);
-    expect(Math.abs(middle(dot) - middle(wedge)) / SP).toBeLessThan(0.15);
-    expect((dot.y0 + dot.y1) / 2).toBeCloseTo(wedge.y1, 0);
+    expect(wide(dot)).toBeCloseTo(0.27, 1);
+    expect(wide(wedge)).toBeCloseTo(1.14, 1);
+    expect((middle(wedge) - middle(dot)) / SP).toBeCloseTo(0.16, 1);
+    expect(dot.y1).toBeCloseTo(wedge.y1, 0);
   }
 });
 

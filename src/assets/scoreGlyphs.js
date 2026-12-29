@@ -83,8 +83,12 @@ function tremolo(strokes) {
   return { d: Array.from({ length: strokes }, stroke).join(''), bbox: { xMin: -right, yMin: -top, xMax: right, yMax: top } };
 }
 
-/** Drawn for the score layout, in the same units: Bravura's circled x is no wider than an ordinary head, its tremolo strokes are nearly level. */
+/**
+ * Drawn for the score layout, in the same units: Bravura's circled x is no wider than an ordinary head, its tremolo
+ * strokes are nearly level, and its plain x is flat. The strokes of both x heads are no paler than a staff line beside them.
+ */
 export const DRAWN_GLYPHS = {
   ...Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`tremolo${n}`, tremolo(n)])),
-  noteheadCircleX: { d: 'M0 0A192 192 0 1 1 384 0A192 192 0 1 1 0 0ZM20 0A172 172 0 1 0 364 0A172 172 0 1 0 20 0ZM56 -122L70 -136L328 122L314 136ZM56 122L314 -136L328 -122L70 136Z', bbox: { xMin: 0, yMin: -192, xMax: 384, yMax: 192 } },
+  noteheadCircleX: { d: 'M0 0A192 192 0 1 1 384 0A192 192 0 1 1 0 0ZM30 0A162 162 0 1 0 354 0A162 162 0 1 0 30 0ZM55 -116L76 -137L329 116L308 137ZM55 116L308 -137L329 -116L76 137Z', bbox: { xMin: 0, yMin: -192, xMax: 384, yMax: 192 } },
+  noteheadX: { d: 'M0 -155V-103L105 0L0 103V155L134.5 26L269 155V103L164 0L269 -103V-155L134.5 -26Z', bbox: { xMin: 0, yMin: -155, xMax: 269, yMax: 155 } },
 };

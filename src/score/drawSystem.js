@@ -115,10 +115,10 @@ const LONE_GAP = {
 };
 const LONE_TIED = 0.2 * SP; // more, where a tie begins under a tenuto
 const LATE = 1e-3; // tuplets leave tiny gaps between voices
-const NEST = 2.7; // a marcato's open end lies this far off its middle
-const NESTED = 0.8; // size of the dot in it, which stands clear of its legs
-/** Draws a glyph smaller, about its middle at x, y. */
-const shrunk = (x, y, k) => ` transform="translate(${r1(x * (1 - k))} ${r1(y * (1 - k))}) scale(${k})"`;
+/** A marcato with a dot in it is larger, the dot smaller than alone; the open end lies `off` its middle. */
+const NESTED = { marcato: 1.21, staccato: 0.65, off: 3.2 };
+/** Draws a glyph in another size, about its middle at x, y. */
+const resizedAt = (x, y, k) => ` transform="translate(${r1(x * (1 - k))} ${r1(y * (1 - k))}) scale(${k})"`;
 const SLUR_ROOM = 10 * SP; // ink so far beyond the ends of a slur cannot be in its way
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
@@ -2396,6 +2396,7 @@ export class SystemDrawer {
       const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : e.marksUp;
       const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
       const dotted = marcato && !harmonic && list.includes('staccato') && !dotApart(e);
+      const sizeOf = (a) => e.scale * ((dotted && NESTED[a]) || 1); // marks are as small as their note
       const dotAtHead = dotApart(e) && !harmonic && !stemSide;
       const strong = list.some((a) => a === 'harmonic' || a === 'accent' || a === 'marcato' || a === 'staccatissimo') && !(dotted && above && !stemSide);
       // A chord on two staves carries its marks on the staff at that end.
@@ -2422,7 +2423,7 @@ export class SystemDrawer {
       const stepOut = () => {
         // Clear of the staff and of what stands right over the note, not of what is beside it, even if a sign's tip just touches that.
         // A diamond is pointed: what is beside its point is not under it.
-        const half = Math.max(...list.map((a) => (a === 'harmonic' ? width(HARMONIC) / 4 : (width(`${a}Above`) / 2) * e.scale - 1)));
+        const half = Math.max(...list.map((a) => (a === 'harmonic' ? width(HARMONIC) / 4 : (width(`${a}Above`) / 2) * sizeOf(a) - 1)));
         const [from, ink] = [above ? Math.min(y, top) : Math.max(y, bottom), [mx - half, mx + half, above, e]];
         if (e.marksNear) {
           // Past the ledger lines, but for the one the note itself stands on or over.
@@ -2444,12 +2445,12 @@ export class SystemDrawer {
           y = mid + dir * b.y1;
           gap = MARK_GAP;
           // A little narrower than it is: ties start right beside it.
-          return { name: a, foot, glyph: HARMONIC, x: mx - w, y: mid, ink: [mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1] };
+          return { name: a, foot, glyph: HARMONIC, size: 1, x: mx - w, y: mid, ink: [mx - w + 4, mx + w - 4, mid + b.y0, mid + b.y1] };
         }
         const glyph = `${a}${above ? 'Above' : 'Below'}`;
         const b = box(glyph);
-        const h = (b.y1 - b.y0) * e.scale;
-        const nested = dotted && a === 'staccato';
+        const size = sizeOf(a);
+        const h = (b.y1 - b.y0) * size;
         if (dotAtHead && i === 1) {
           y -= dir * (MARK_GAP - BETWEEN);
           stepOut();
@@ -2457,8 +2458,8 @@ export class SystemDrawer {
         }
         let at = y + dir * gap;
         let cx = mx;
-        if (nested) { at -= dir * (h / 2); cx += dir * NEST * e.scale; } // the dot sits in the marcato's open end
-        else if (dotted && a === 'marcato') at = y - (dir * e.scale * (box('staccatoAbove').y1 - box('staccatoAbove').y0)) / 2;
+        if (dotted && a === 'staccato') cx += dir * NESTED.off * e.scale; // it sits in the marcato's open end
+        else if (dotted && a === 'marcato') at = y - dir * (box('staccatoAbove').y1 - box('staccatoAbove').y0) * sizeOf('staccato');
         // Small marks between the note and the far side of the staff sit in a space, never on
         // a line of the staff or a ledger line: from C4 up in the space over the lowest line.
         else if (!strong || lone(i)) {
@@ -2475,9 +2476,8 @@ export class SystemDrawer {
         }
         y = at + dir * h;
         if (strong) gap = BETWEEN;
-        const half = ((b.x1 - b.x0) / 2) * e.scale;
-        // Marks are as small as their note.
-        return { name: a, glyph, size: e.scale * (nested ? NESTED : 1), x: cx - (b.x0 + b.x1) / 2, y: (at + y - b.y0 - b.y1) / 2, ink: [mx - half, mx + half, Math.min(at, y), Math.max(at, y)] };
+        const half = ((b.x1 - b.x0) / 2) * size;
+        return { name: a, glyph, size, x: cx - (b.x0 + b.x1) / 2, y: (at + y - b.y0 - b.y1) / 2, ink: [mx - half, mx + half, Math.min(at, y), Math.max(at, y)] };
       });
       const ties = strong || !(y > top - 4 && y < bottom + 4) ? t.ties.filter((k) => k.x0 < mx + SP && k.x1 > mx - SP) : [];
       const out = ties.length ? dir * this.wayOut(ties.flatMap((k) => k.points()), { above, marks }) : 0;
@@ -2502,7 +2502,7 @@ export class SystemDrawer {
   showStack(t, e, marks) {
     for (const m of marks) {
       const b = box(m.glyph);
-      const look = m.size < 1 ? shrunk(m.x + (b.x0 + b.x1) / 2, m.y + (b.y0 + b.y1) / 2, m.size) : '';
+      const look = m.size !== 1 ? resizedAt(m.x + (b.x0 + b.x1) / 2, m.y + (b.y0 + b.y1) / 2, m.size) : '';
       t.late.push(this.glyph(m.glyph, m.x, m.y, 1, ` class="${m.name === 'harmonic' ? 'harmonic' : 'articulation'}"${look}`));
       t.sky.add(...m.ink, { markOf: e });
     }

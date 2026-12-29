@@ -265,7 +265,9 @@ describe('marcato', () => {
       const dot = marks.find((m) => /^staccato/.test(m.name));
       expect(dot.x0).toBeGreaterThan(wedge.x0);
       expect(dot.x1).toBeLessThan(wedge.x1);
-      expect((dot.y0 + dot.y1) / 2).toBeCloseTo(wedge.y1, 0);
+      const middle = (m) => (m.y0 + m.y1) / 2;
+      expect(middle(dot)).toBeGreaterThan(middle(wedge));
+      expect(middle(dot)).toBeLessThan(wedge.y1);
     }
   });
 

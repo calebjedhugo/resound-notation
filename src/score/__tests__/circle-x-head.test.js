@@ -53,3 +53,14 @@ test('a dot stands right of the circle, and a tie outside it', () => {
   const [, y] = /class="tie" d="M[-\d.]+ ([-\d.]+)/.exec(t.all(/<path class="tie"[^>]*>/g)[0]);
   expect(Number(y)).toBeGreaterThan(t.bottom + 2);
 });
+
+test('a plain x is taller than wide, and ring and strokes are not thinner than those of a printed page', () => {
+  const { x0, x1, top, bottom } = draw({ pitch: 'B4', length: '1/4', notehead: 'x' });
+  expect((x1 - x0) / SP).toBeCloseTo(1.08, 1);
+  expect((bottom - top) / SP).toBeCloseTo(1.24, 1);
+  const outline = (notehead) => new RegExp(`id="rs-${draw({ pitch: 'B4', length: '1/4', notehead }).name}"[^>]* d="([^"]+)"`).exec(new ScoreRenderer().toSvg({ timeSignature: [1, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: [{ pitch: 'B4', length: '1/4', notehead }] }] }, 400))[1];
+  const [, outer, inner] = /A(\d+) .*?ZM\S+ \S+A(\d+) /.exec(outline('circle-x')).map(Number);
+  expect((outer - inner) / 250).toBeCloseTo(0.12, 2);
+  const [, from, to] = /^M0 -([\d.]+)V-([\d.]+)L/.exec(outline('x')).map(Number);
+  expect((from - to) / Math.SQRT2 / 250).toBeCloseTo(0.146, 2); // a stroke at 45 degrees, cut upright
+});
