@@ -222,6 +222,17 @@ describe('slurs of graces to high and low notes', () => {
   });
 });
 
+describe('slur of the notes round a group of graces', () => {
+  test.each([['A5', 'A5', 'G5', 'F5'], ['G5', 'A5', 'G5', 'F5'], ['F5', 'G5', 'F5', 'F5']])('over their beam and past its corner there is white (%s, %s %s to %s)', (before, first, second, main) => {
+    for (const width of [375, 500, 700]) {
+      const { slurs: [s], beams: [[xa, ya, xz, yz]] } = draw(song(note(before, { slurs: slur('start', 'above') }), note(main, { grace: [g(first), g(second)], ...stop })), width);
+      const over = s.inner.filter(([x]) => x > xa && x < xz + 2);
+      expect(over.length).toBeGreaterThan(3);
+      for (const [x, y] of over) expect(ya + ((yz - ya) * (Math.min(x, xz) - xa)) / (xz - xa) - y).toBeGreaterThan(4);
+    }
+  });
+});
+
 describe('grace note printed on the other staff', () => {
   const xml = (graceStaff) => {
     const n = (step, octave, staff, beam) => `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><stem>${staff === 1 ? 'down' : 'up'}</stem><staff>${staff}</staff><beam number="1">${beam}</beam>`;

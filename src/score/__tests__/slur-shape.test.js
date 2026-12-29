@@ -270,6 +270,14 @@ describe('slur shape', () => {
       }
     });
 
+    test.each([['F4', 'G3', 'F4'], ['D4', 'D3', 'D4'], ['A4', 'B3', 'A4']])('under a low note in the middle there is white between it and the slur (%s %s %s)', (...pitches) => {
+      for (const width of [300, 375, 500, 700]) {
+        const { heads, slurs: [slur] } = draw(bar('below', pitches), width);
+        const { x, y } = heads[1];
+        expect(Math.min(...slur.points.filter((p) => Math.abs(p[0] - x) < 6).map((p) => p[1]))).toBeGreaterThan(y + 9 + 6.5);
+      }
+    });
+
     test('two slurs that end on one note meet there, so the outer one stays shallow', () => {
       const both = { slurs: [{ id: 1, type: 'stop' }, { id: 2, type: 'stop' }] };
       const inner = { slurs: { id: 2, type: 'start', side: 'below' } };

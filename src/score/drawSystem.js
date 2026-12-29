@@ -3002,8 +3002,8 @@ export class SystemDrawer {
         if (g.absX === undefined) continue; // eslint-disable-line no-continue
         graces.push(g);
         ink.add(g.absX, g.absX + HEAD_W * GRACE, g.top, g.bottom);
-        const beam = g.beam && this.graceSlur(q) ? 3 : 0; // over their beam the inner edge of a small slur too keeps its distance
-        if (g.tip !== undefined) ink.add(g.stemX, g.stemX, Math.min(g.top, g.tip - beam), Math.max(g.bottom, g.tip + beam));
+        const air = up !== Boolean(g.stemDown) && (g.beam || !this.graceSlur(q)) ? 3 : 0; // over their beam or stem the inner edge of a slur too keeps its distance, and beside its corner
+        if (g.tip !== undefined) ink.add(g.stemX - air, g.stemX + air, Math.min(g.top, g.tip - air), Math.max(g.bottom, g.tip + air));
         for (const h of g.heads) if (h.accidental) signInk(h.accidental.glyph, g.absX + h.accidental.dx, h.y, GRACE).forEach((b) => ink.add(...b));
       }
     }
@@ -3350,7 +3350,7 @@ export class SystemDrawer {
         const atStem = [A, Z].map((end) => Boolean(end && end.atStem));
         const plain = (one, other, tied) => this.plainBow(one, other, up, { small: grace, half, tied, atStem });
         // Under a run of small heads the slur's inner edge too keeps its distance.
-        const pads = !grace ? [16, 10, 6] : q.to.g ? [10, 7] : [6, 4];
+        const pads = !grace ? [16, 10, 9] : q.to.g ? [10, 7] : [6, 4];
         const fit = (one, other, ink, how) => this.fitSlur(place(one, A, ink), place(other, Z, ink), up, ink, { pads, top, ends, plain, ease, ...how });
         // Between two hands an end stays by its note, even if the arc then meets another voice.
         // On one staff the slur's own notes come first if there is no way round all voices.
@@ -3361,7 +3361,7 @@ export class SystemDrawer {
           for (const others of wait ? [undefined, 2] : cross ? [undefined] : [...(large ? ['all'] : []), !(Z && Z.under), false]) {
             const ink = cross ? this.crossInk(q, wait ? null : s, others, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
             for (const m of round) if (m) ink.add(m.x - m.w, m.x + m.w, Math.min(m.foot, m.edge), Math.max(m.foot, m.edge));
-            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : { tight: !grace && !stacks.length, ...(others && { limit: 2 * SP }), ...(others === 'all' && { limit: 0, top: Math.min(top, mean(plain(one, other)) * MODEST + 6) }) });
+            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : { tight: !grace && !stacks.length, ...(!grace && stacks.length && { pads: [16, 10, 6] }), ...(others && { limit: 2 * SP }), ...(others === 'all' && { limit: 0, top: Math.min(top, mean(plain(one, other)) * MODEST + 6) }) });
             if (shape) return { shape, ink: cross || others || (Z && Z.under) ? ink : null };
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
