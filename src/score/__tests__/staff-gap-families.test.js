@@ -42,6 +42,20 @@ describe('the space beside a family of players', () => {
     }
   });
 
+  test.each(WIDTHS)('a piano written as two unnamed parts under one name is no family either, at %i px', (width) => {
+    const music = (staves, change = () => {}) => {
+      const m = song(Array(staves).fill(plain), [['bracket', 0, 0], ['bracket', 1, staves - 1]], false);
+      m.staffGroups[1].name = 'Piano';
+      change(m);
+      return m;
+    };
+    for (const line of gaps(music(3), width)) expect(line).toEqual([6, 4.4].map((v) => expect.closeTo(v)));
+    // Players: without that name, with names of their own, or more than two.
+    for (const players of [
+      music(3, (m) => { delete m.staffGroups[1].name; }), music(3, (m) => { m.voices[2].name = 'Cello'; }), music(4),
+    ]) for (const [beside, ...inside] of gaps(players, width)) { expect(beside).toBeCloseTo(9); inside.forEach((v) => expect(v).toBeCloseTo(6)); }
+  });
+
   test('grows with the usual gap of the system', () => {
     const music = song([marked('G3'), marked('G3'), marked('G3'), plain, plain], [['bracket', 0, 2], ['bracket', 3, 4]]);
     for (const [a, b, between] of gaps(music)) {

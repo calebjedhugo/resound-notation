@@ -5327,6 +5327,15 @@ export class SystemDrawer {
     return s.instrument;
   }
 
+  /**
+   * Are two neighbours the staves of one instrument, for the space between them?
+   * So are two unnamed parts that are all there is under one name.
+   */
+  areHands(up, s) {
+    const row = this.pedalStaves(up);
+    return this.instrument(up).includes(s) || (row.length === 2 && row.includes(s));
+  }
+
   pedalStaves(s) { return pedalStaves(this.model, s.staff).map((t) => this.staves[t.index]); }
 
   /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
@@ -5586,17 +5595,17 @@ export class SystemDrawer {
 
   /** What two neighbours are to each other: parts of one 'instrument', players of one 'family', or 'strangers'; else just 'players'. */
   kinship(up, s) {
-    if (this.instrument(up).includes(s)) return 'instrument';
+    if (this.areHands(up, s)) return 'instrument';
     const holds = ({ a, z }, t) => a <= t.staff.index && t.staff.index <= z;
     const groups = this.score.groupSpans.filter((g) => holds(g, up) || holds(g, s));
     if (groups.some((g) => holds(g, up) && holds(g, s))) return 'family';
     // A piano or a single bracketed staff is no family.
-    return groups.some(({ a, z }) => !this.instrument(this.staves[a]).includes(this.staves[z])) ? 'strangers' : 'players';
+    return groups.some(({ a, z }) => !this.areHands(this.staves[a], this.staves[z])) ? 'strangers' : 'players';
   }
 
   /** The least distance from one staff to the next. */
   floorBetween(up, s) {
-    return 80 * up.k + (this.instrument(up).includes(s) ? this.options.braceGap : this.options.staffGap);
+    return 80 * up.k + (this.areHands(up, s) ? this.options.braceGap : this.options.staffGap);
   }
 
   /** The distance that two neighbours and their ink ask for. */
@@ -5628,7 +5637,7 @@ export class SystemDrawer {
     // A mark that stands far from its own ink must not come nearer to that of the next staff.
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     // Between two hands a mark may be for both, but it must not seem to belong to another player.
-    if (this.instrument(up).includes(s)) return need;
+    if (this.areHands(up, s)) return need;
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.y0 - 80 * up.k, NEXT_LINES), a.y1 + NEXT_INK - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     for (const b of under) {
       const [lines, ink] = b.heading ? [NEXT_LINES, MARK_CLEAR] : [Math.min(-b.y1, NEXT_LINES), NEXT_INK];
