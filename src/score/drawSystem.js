@@ -124,6 +124,7 @@ const SLUR_ROOM = 10 * SP; // ink so far beyond the ends of a slur cannot be in 
 const SLUR_GAP = 11; // from a note's ink to the tip of its slur
 const STACK_CLEAR = 0.15 * SP; // between a slur and the marks its end stands under
 const END_NEAR = 1.75 * SP; // so near its end a slur may pass closer to ink, rather than bow deeply for it
+const BOW_INNER = 0.28 * SP; // the most that a slur between notes far apart bows out more at the end nearer the staff
 const MODEST = 1.5; // a bow so many times its plain height, and 6 more, still looks at ease
 const STACK_SLOPE = 0.7; // the steepest way out from under them
 const STACK_LEFT = 1.5 * SP; // what must be left of a slur that makes way for such marks
@@ -317,6 +318,7 @@ const inTurn = (hairpins) => {
 /** Without the copies of a dynamic on its own beat and side. */
 const onceEach = (items) => items.filter((it, i) => !items.slice(0, i).some((o) => o.above === it.above && o.el.dynamic === it.el.dynamic && Math.abs(o.at - it.at) < EPS));
 const numberOf = ({ bar, bi }) => bar.number || String((bar.songBar ?? bi) + 1);
+const mean = ([a, b]) => (a + b) / 2;
 const r1 = (v) => Math.round(v * 100) / 100;
 const SIGNED = new RegExp(`([${Object.keys(SIGNS).join('')}])`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -2588,12 +2590,12 @@ export class SystemDrawer {
     return Boolean(from.g && !to.g && to.e.heads && to.e.at < from.e.at + from.e.dur + EPS);
   }
 
-  /** Where a slur meets a note, on the given side; `under` a harmonic's diamond or over it. */
+  /** Where a slur meets a note, on the given side, `atStem` or at its head; `under` a harmonic's diamond or over it. */
   slurAnchor(end, up, isStart, under) {
     const { e, g } = end;
     // Into a grace: before its stem, under the flag.
-    if (g && !isStart && graceFlag(g, up)) return { x: g.stemX - GRACE_FLAG.left, y: g.tip + (up ? 1 : -1) * GRACE_FLAG.down };
-    if (g && g.tip !== undefined && up !== Boolean(g.stemDown)) return { x: g.stemX + (isStart ? 5 : -2), y: g.tip + (up ? -7 : 7) };
+    if (g && !isStart && graceFlag(g, up)) return { x: g.stemX - GRACE_FLAG.left, y: g.tip + (up ? 1 : -1) * GRACE_FLAG.down, atStem: true };
+    if (g && g.tip !== undefined && up !== Boolean(g.stemDown)) return { x: g.stemX + (isStart ? 5 : -2), y: g.tip + (up ? -7 : 7), atStem: true };
     if (g) return { x: g.absX + (HEAD_W * graceScale(g)) / 2, y: this.offLine(up ? g.top - 9 : g.bottom + 9, up) };
     if (e.rest || !e.heads) return { x: e.x + 10, y: up ? (e.top || 0) - 6 : (e.bottom || 80) + 6 };
     const stemTip = e.split ? e.outerTip : e.stemTip;
@@ -2609,15 +2611,15 @@ export class SystemDrawer {
       const over = beam.length > 1 && e !== beam[isStart ? beam.length - 1 : 0];
       // Over a beam; else beside the stem and its flag, on the side the slur goes.
       if (over && outside) return outside;
-      if (e.beam && e.beam.cross) return { x: e.stemX + (isStart ? 2 : -2), y: stemTip + d * 7 };
+      if (e.beam && e.beam.cross) return { x: e.stemX + (isStart ? 2 : -2), y: stemTip + d * 7, atStem: true };
       const head = diamond ? d * Math.max(...e.heads.map((h) => d * h.y + h.r)) : e.split ? this.noteEdge(e, up) : up ? e.top : e.bottom;
       const marked = d * head > d * stemTip;
-      const overTip = { x: marked ? e.x + e.axis : e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * stemTip + SLUR_GAP, d * head + OVER_MARK) };
+      const overTip = { x: marked ? e.x + e.axis : e.stemX + (isStart ? 2 : -2), y: d * Math.max(d * stemTip + SLUR_GAP, d * head + OVER_MARK), atStem: true };
       const y = d * Math.max(d * head + SLUR_GAP, d * stemTip - 18);
       const flagged = isStart && !e.beam && e.value.flags;
       if (over || (flagged && d * y > d * stemTip)) return overTip;
       const strokes = e.tremoloInk ? e.tremoloInk[1] - e.stemX + 4 : 0;
-      return { x: e.stemX + (isStart ? Math.max(12, strokes, flagged ? PAST_FLAG * e.scale : 0) : -Math.max(up ? 9 : 13, strokes)), y, beside: true, under: diamond, ...(flagged && { overTip, tip: stemTip }) };
+      return { x: e.stemX + (isStart ? Math.max(12, strokes, flagged ? PAST_FLAG * e.scale : 0) : -Math.max(up ? 9 : 13, strokes)), y, atStem: true, beside: true, under: diamond, ...(flagged && { overTip, tip: stemTip }) };
     }
     return { x: e.x + e.axis, y: this.offLine(this.noteEdge(e, up) + d * SLUR_GAP, up), stack: this.stackAt(e, up) };
   }
@@ -2647,7 +2649,7 @@ export class SystemDrawer {
    * note it goes outside them. The small slur of a grace note either clears them so
    * or leaves it to them to go outside. Null: no such marks, or left to them.
    */
-  underStacks(q, { s, from: start, to: stop, A, Z, off, bend, ease, climbs, stub, wait }) {
+  underStacks(q, { s, from: start, to: stop, A, Z, off, plain, bend, ease, climbs, stub, wait }) {
     const { up } = q;
     const d = up ? -1 : 1;
     const ends = [q.from, q.to];
@@ -2700,7 +2702,7 @@ export class SystemDrawer {
         const points = this.slurPoints(...shape, 1);
         const hit = stacks.map((stack, i) => Boolean(stack) && ((!i && own[0]) || this.meets(points, stack, off(ends[i]))));
         if (!hit.includes(true)) {
-          if (!this.slurClean(shape, ink, one, other, this.plainBow(from, to)) || meetsHead(shape) || own[1]) break;
+          if (!this.slurClean(shape, ink, one, other, Math.max(mean(plain(from, to)), mean(plain(shape[0], shape[1], ink && ink.ties)))) || meetsHead(shape) || own[1]) break;
           if (cleared) cleared.add(q);
           return shape;
         }
@@ -2710,10 +2712,10 @@ export class SystemDrawer {
     return cleared ? null : bend(outside(start, 0), outside(stop, 1), []).shape;
   }
 
-  /** Did a slur find its way with a modest bow, round all voices, its ends by their notes? `plain`: its bow from note to note with nothing in the way. */
+  /** Did a slur find its way with a modest bow, round all voices, its ends by their notes? `plain`: how high it is with nothing in the way. */
   slurClean([a, z, up, h1, h2], ink, from, to, plain) {
     const d = up ? -1 : 1;
-    if (!ink || Math.max(h1, h2) > Math.max(plain, this.plainBow(a, z, { tied: ink.ties })) * MODEST + 6) return false;
+    if (!ink || mean([h1, h2]) > plain * MODEST + 6) return false;
     if (d * (a[1] - from[1]) > 12 || d * (z[1] - to[1]) > 12) return false;
     return !this.slurPoints(a, z, up, h1, h2).some(([x, y]) => {
       const edge = up ? ink.topIn(x - 3, x + 3) : ink.bottomIn(x - 3, x + 3);
@@ -2956,7 +2958,7 @@ export class SystemDrawer {
       }
       return true;
     };
-    const least = 0.6 * Math.min(h1, h2, this.plainBow(a, z));
+    const least = 0.6 * Math.min(h1, h2, ...this.plainBow(a, z, up));
     const bows = (by) => {
       const steps = Array.from({ length: Math.floor((top - least) / by) + 1 }, (_, i) => least + by * i);
       return steps.flatMap((k1) => steps.filter((k2) => Math.min(k1, k2) >= 0.35 * Math.max(k1, k2)).map((k2) => [k1, k2]));
@@ -3031,11 +3033,22 @@ export class SystemDrawer {
     return bezier(Math.max(12, Math.ceil((xz - xa) / step))).map((k) => [k[0] * xa + k[1] * x1 + k[2] * x2 + k[3] * xz, k[0] * ya + k[1] * y1 + k[2] * y2 + k[3] * yz, k[4]]);
   }
 
-  /** Height of the control points of a slur that has nothing in its way, or only ties (`tied`). */
-  plainBow([xa, ya], [xz, yz], { small, half, tied } = {}) {
+  /**
+   * Heights of the two control points of a slur that has nothing in its way, or only
+   * ties (`tied`). Between notes far apart in pitch it bows out more, most of all at
+   * the end farther out: it leaves that note at a clear angle and climbs straight on
+   * to the other. Not if that end is at a stem (`atStem`, for both ends): it is far out
+   * for that alone. Half a slur, and the small one of a grace note, stay even.
+   */
+  plainBow([xa, ya], [xz, yz], up, { small, half, tied, atStem = [] } = {}) {
     const rise = Math.abs(yz - ya);
     const len = Math.hypot(xz - xa, rise);
-    return Math.min(56 + (tied ? Math.min(2 * SP, Math.max(0, len - LONG_SLUR) * 0.04) : 0), small ? 7 + len * 0.19 : Math.max(13 + len * 0.08, 6 + len * 0.185) + (half ? 0 : Math.max(0, rise - (xz - xa) * 0.25) * 0.25));
+    const top = 56 + (tied ? Math.min(2 * SP, Math.max(0, len - LONG_SLUR) * 0.04) : 0);
+    const outerFirst = up === ya < yz;
+    const more = half || (!small && atStem[outerFirst ? 0 : 1]) ? 0 : Math.max(0, rise - (xz - xa) * 0.25) * 0.25;
+    const even = small ? 7 + len * 0.19 : Math.max(13 + len * 0.08, 6 + len * 0.185);
+    const [inner, outer] = small ? [more, more] : [Math.min(more, BOW_INNER), more && Math.max(more, (rise - (xz - xa) * 0.3) * 0.5)];
+    return (outerFirst ? [outer, inner] : [inner, outer]).map((by) => Math.min(top, even + by));
   }
 
   /**
@@ -3048,12 +3061,13 @@ export class SystemDrawer {
    * Null: an end would have to go beyond `limit`. If no more than `spare` is wanting it stays there.
    * An end at the tip of a stem (`tips`) may go beyond it until it is level with the other end.
    */
-  fitSlur(start, stop, up, ink, { pads, top, ends, small, half, ease, tight = false, limit = Infinity, spare = 0, tips = [] }) {
+  fitSlur(start, stop, up, ink, { pads, top, ends, plain, ease, tight = false, limit = Infinity, spare = 0, tips = [] }) {
     const d = up ? -1 : 1;
     const [from, to] = ease(start, stop);
-    const base = Math.min(top, this.plainBow(from, to, { small, half, tied: ink.ties }));
-    const modest = Math.min(top, base * MODEST + 6) - base; // so much more leaves the bow at ease
-    let [a, z, h1, h2] = [from, to, base, base];
+    const base = plain(from, to, ink.ties).map((h) => Math.min(top, h));
+    const highest = Math.max(...base);
+    const modest = Math.min(top, Math.max(highest, mean(base) * MODEST + 6)); // so high a bow is still at ease
+    let [a, z, h1, h2] = [from, to, ...base];
     let p = 0;
     const worst = (c1, c2, back) => {
       let [hit, at] = [0, 0];
@@ -3079,10 +3093,11 @@ export class SystemDrawer {
       const [hit, at] = worst(h1, h2);
       if (hit < 0.5) {
         // Something near an end lifts the bow in great steps: take back what is more than it needs.
-        const bow = (part) => [h1, h2].map((h) => base + (h - base) * part);
-        let [least, most] = [0, h1 > base || h2 > base ? 1 : 0];
+        const lift = [h1 - base[0], h2 - base[1]];
+        const bow = (part) => base.map((h, i) => h + lift[i] * part);
+        let [least, most] = [0, Math.max(...lift) > 0 ? 1 : 0];
         if (tight && most) { // then a modest bow may do after all, and keep the good distance
-          const [last, part] = [p, Math.min(1, modest / (Math.max(h1, h2) - base))];
+          const [last, part] = [p, Math.min(1, (modest - highest) / Math.max(...lift))];
           for (p = 0; p < last && worst(...bow(part), true)[0] >= 0.5;) p += 1;
           if (p < last) most = part;
         }
@@ -3094,8 +3109,8 @@ export class SystemDrawer {
         break;
       }
       const last = p === pads.length - 1;
-      const cap = last ? top : base + modest;
-      const fresh = h1 === base && h2 === base && cap > base + 0.5;
+      const cap = last ? top : modest;
+      const fresh = h1 === base[0] && h2 === base[1] && cap > highest + 0.5;
       if (fresh && worst(cap, cap)[0] >= 0.5) { // no lower bow will do either
         if (last) [h1, h2] = [cap, cap]; else p += 1;
       } else if (Math.max(h1, h2) < cap - 0.5) {
@@ -3104,7 +3119,7 @@ export class SystemDrawer {
         [h1, h2] = [h1 + by * k1, h2 + by * k2];
         [h1, h2] = [Math.min(cap, Math.max(h1, h2 * 0.6)), Math.min(cap, Math.max(h2, h1 * 0.6))];
       } else if (Math.min(h1, h2) < cap - 0.5) [h1, h2] = [cap, cap];
-      else if (!last) { p += 1; [h1, h2] = [base, base]; }
+      else if (!last) { p += 1; [h1, h2] = base; }
       else {
         const [first, second] = ends(at, d * (z[1] - a[1]));
         const by = d * Math.min(12, hit);
@@ -3223,9 +3238,11 @@ export class SystemDrawer {
           if (cross || !end || !end.beside) return [x, y];
           return [x, up ? Math.min(y, ink.topIn(x - 6, x + 6) - 6) : Math.max(y, ink.bottomIn(x - 6, x + 6) + 6)];
         };
+        const atStem = [A, Z].map((end) => Boolean(end && end.atStem));
+        const plain = (one, other, tied) => this.plainBow(one, other, up, { small: grace, half, tied, atStem });
         // Under a run of small heads the slur's inner edge too keeps its distance.
         const pads = !grace ? [16, 10, 6] : q.to.g ? [10, 7] : [6, 4];
-        const fit = (one, other, ink, how) => this.fitSlur(place(one, A, ink), place(other, Z, ink), up, ink, { pads, top, ends, small: grace, half, ease, ...how });
+        const fit = (one, other, ink, how) => this.fitSlur(place(one, A, ink), place(other, Z, ink), up, ink, { pads, top, ends, plain, ease, ...how });
         // Between two hands an end stays by its note, even if the arc then meets another voice.
         // On one staff the slur's own notes come first if there is no way round all voices.
         const bend = (one, other, stacks) => {
@@ -3238,7 +3255,7 @@ export class SystemDrawer {
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };
         };
-        const under = this.underStacks(q, { s, from, to, A, Z, off, bend, ease, climbs: small, stub: !A && short && ((y) => open(y, xa, xz)), wait });
+        const under = this.underStacks(q, { s, from, to, A, Z, off, plain, bend, ease, climbs: small, stub: !A && short && ((y) => open(y, xa, xz)), wait });
         const shape = under || this.passBy(q, s, bend(from, to, [A, Z].flatMap((end) => (end && end.under) || [])).shape, from, to, cross ? 0 : top);
         // Steeper than a slur may be, or through a head of another voice: it goes under the
         // diamond to the note itself, if it does not meet more there.

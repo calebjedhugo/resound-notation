@@ -63,6 +63,32 @@ describe('slur shape', () => {
     expect(slur.x1).toBeLessThanOrEqual(slur.xz);
   });
 
+  describe('between two notes far apart it is no hook', () => {
+    const run = (pitches, side) => draw(one(pitches.map((pitch, i) => ({ pitch, length: '1/8', ...(i === 0 ? start(side) : i === 1 ? stop : {}) }))), 600).slurs[0];
+
+    test.each([
+      ['up from a low note', ['C4', 'C5', 'C4', 'C5', 'C4', 'C5', 'C4', 'C5'], 'below', false],
+      ['down to a low note', ['C5', 'C4', 'C5', 'C4', 'C5', 'C4', 'C5', 'C4'], 'below', true],
+      ['down from a high note', ['A5', 'A4', 'A5', 'A4', 'A5', 'A4', 'A5', 'A4'], 'above', false],
+    ])('%s it leaves the outer one at a clear angle', (_, pitches, side, late) => {
+      const slur = run(pitches, side);
+      const d = side === 'above' ? -1 : 1;
+      const [x, y] = late ? [slur.xz - slur.x2, slur.y2 - slur.yz] : [slur.x1 - slur.xa, slur.y1 - slur.ya];
+      expect((d * y) / x).toBeGreaterThan(0.4);
+      // And stays shallow at the other.
+      const rise = Math.abs(slur.yz - slur.ya);
+      const far = late ? slur.y1 - slur.ya : slur.y2 - slur.yz;
+      expect(d * far).toBeLessThan(rise * 0.75);
+    });
+
+    test('but from the end of a stem down to a head it is even', () => {
+      const { slurs: [slur] } = draw(one([q('A4', start('above')), q('E4', { ...stop, stem: 'down' }), q('B4'), q('B4')]), 500);
+      expect(slur.yz - slur.ya).toBeGreaterThan(50);
+      const over = ([x, y]) => (y - slur.ya) - ((slur.yz - slur.ya) * (x - slur.xa)) / (slur.xz - slur.xa);
+      expect(Math.abs(over([slur.x1, slur.y1]) - over([slur.x2, slur.y2]))).toBeLessThan(1);
+    });
+  });
+
   test('on the stem side an end stands beside the stem, short of its tip', () => {
     const { stems, slurs: [slur] } = draw(one([q('G4', start('above')), q('G4', stop), q('G4'), q('G4')]));
     expect(slur.xa).toBeGreaterThan(stems[0].x);
