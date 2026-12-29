@@ -772,16 +772,32 @@ export class ScoreRenderer {
   /**
    * What heads the music on one staff does so on every staff that has the words there, also where the
    * song does not say so: at about that beat, or with a metronome mark of their own anywhere in that bar.
+   * Words on just the staves that have the metronome mark of their bar are such a heading as well, and so
+   * are bold words written below the staff, other than those that lead to a dynamic.
    */
   pairHeadings() {
     const all = this.model.staves.flatMap((s) => s.bars.flatMap((b) => b.markers));
+    const lead = (m) => { m.el = { ...m.el, directive: true }; };
+    const isMark = (m) => layerOf(m.el) === LAYER.tempo && overTime(m.el);
+    const plain = (m) => !isHeading(m.el) && !isMark(m) && !PLAYING.test(wordsOf(m.el)) && [LAYER.words, LAYER.heading].includes(layerOf(m.el));
+    all.filter((m) => plain(m) && layerOf(m.el) === LAYER.heading && !wordsAbove(m.el) && !LEADING.test(wordsOf(m.el))).forEach(lead);
+    for (const bar of this.model.bars) {
+      const here = this.model.staves.flatMap((s) => s.bars[bar.index].markers);
+      const marked = [...new Set(here.filter(isMark).map((m) => m.staff))];
+      const others = marked.length > 1 ? here.filter((m) => plain(m) && wordsAbove(m.el)) : [];
+      for (const words of new Set(others.map((m) => wordsOf(m.el)))) {
+        const copies = others.filter((m) => wordsOf(m.el) === words);
+        const staves = new Set(copies.map((m) => m.staff));
+        if (staves.size === marked.length && marked.every((s) => staves.has(s))) copies.forEach(lead);
+      }
+    }
     const heads = all.filter((m) => isHeading(m.el) && layerOf(m.el) === LAYER.heading);
-    const marked = (m) => m.staff.bars[m.bar].markers.some((o) => layerOf(o.el) === LAYER.tempo && overTime(o.el));
+    const marked = (m) => m.staff.bars[m.bar].markers.some(isMark);
     const near = (m, q) => Math.abs(q.at - m.at) < COPY_APART || (q.bar === m.bar && marked(m) && marked(q));
     for (const m of all) {
       const words = !isHeading(m.el) && wordsOf(m.el);
       if (!words || !wordsAbove(m.el) || PLAYING.test(words) || layerOf(m.el) === LAYER.boxed) continue; // eslint-disable-line no-continue
-      if (heads.some((q) => q.staff !== m.staff && wordsOf(q.el) === words && near(m, q))) m.el = { ...m.el, directive: true };
+      if (heads.some((q) => q.staff !== m.staff && wordsOf(q.el) === words && near(m, q))) lead(m);
     }
   }
 

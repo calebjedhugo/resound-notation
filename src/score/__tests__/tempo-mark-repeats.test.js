@@ -58,6 +58,30 @@ describe('a tempo mark', () => {
   });
 });
 
+describe('words that head the music though the file does not say so', () => {
+  // A high note under the metronome mark lifts it over the words, unless they belong to it.
+  const both = [quarter(), { pitch: 'E6', length: '1/4' }, { text: [{ text: 'With growing intensity' }], placement: 'above' }, ...NOTES.slice(1), ...NOTES];
+  const levels = ({ texts }) => [...new Set(texts.map((t) => Math.round(t.y)))];
+
+  test.each(WIDTHS)('stand beside the metronome mark if they are on just the staves that have one, at %i px', (width) => {
+    const staves = draw(song(both, [...NOTES, ...NOTES], both), width);
+    expect(staves[0].texts).toHaveLength(2);
+    expect(levels(staves[0])).toHaveLength(1);
+    expect(levels(staves[2])).toHaveLength(1);
+  });
+
+  test.each(WIDTHS)('are words for the player where another staff with the mark is without them, at %i px', (width) => {
+    expect(levels(draw(song(both, both, [quarter(), ...NOTES, ...NOTES]), width)[0])).toHaveLength(2);
+  });
+
+  test.each(WIDTHS)('stand over the staff if they are bold, also where the file has them below, at %i px', (width) => {
+    const bold = (text) => ({ text: [{ text, bold: true }], placement: 'below' });
+    const [{ texts }] = draw(song([bold('Majestically'), ...NOTES, bold('sub.'), ...NOTES]), width);
+    expect(texts.find((t) => t.text === 'Majestically').y).toBeLessThan(0);
+    expect(texts.find((t) => t.text === 'sub.').y).toBeGreaterThan(80);
+  });
+});
+
 describe('the dashes of a tempo mark', () => {
   const run = (word, more = {}) => [...(word ? [word] : []), dashes('start', more), ...NOTES, dashes('stop', more), directive('a tempo'), ...NOTES];
   const level = (staff, text) => expect(staff.dashes[0].y).toBeCloseTo(staff.texts.find((t) => t.text === text).y - 9, 0);
