@@ -1099,8 +1099,8 @@ export function measureBar(model, bi) {
     const z = from.n === to.n ? stacks.find((s) => s.staff === from.e.staff && s.key > key(from))
       : from.e.bar === to.e.bar && stacks.find((s) => s.staff === to.e.staff && s.key === key(to));
     if (a && z) needs.push([index.get(a.key), index.get(z.key), a.right * a.size - z.left * z.size + GLISS_GAP + Math.max(GLISS_MIN, words) + GLISS_GAP, 0]);
-    // Past the end of the bar the next one adds its own lead.
-    else if (a) needs.push([index.get(a.key), Math.min(n, index.get(a.key) + 1), a.right * a.size + room, 0]);
+    // It runs on to the end of the bar over the notes of other staves; past that the next bar adds its own lead.
+    else if (a) needs.push([index.get(a.key), n, a.right * a.size + room, 0]);
   }
   for (const staff of model.staves) {
     for (const e of staff.bars[bi].entries) {

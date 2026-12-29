@@ -272,6 +272,19 @@ test.each([250, 1000])('a glissando past a tied note shows on both sides of it (
   expect(last.x - tied.x - HEAD).toBeGreaterThan(29);
 });
 
+test.each([375, 1000])('one that leads into the next bar passes over the notes of another staff, which stay even (%i px)', (width) => {
+  const sixteenths = ['C4', 'E4', 'D4', 'F4', 'C4', 'E4', 'D4', 'F4'].map((pitch) => ({ pitch, length: '1/16' }));
+  const div = draw({
+    timeSignature: [2, 4],
+    voices: [[q('G4', { length: '1/2', ...start() }), q('C5', { length: '1/2', ...stop() })], [...sixteenths, ...sixteenths]]
+      .map((notes, i) => ({ id: `v${i}`, staff: `s${i}`, part: `P${i}`, clef: 'treble', keySignature: 'C', notes })),
+  }, width);
+  const heads = ink(div, 'note-head').filter(({ y }) => y > 120).slice(0, 8);
+  const gaps = heads.slice(1).map(({ x }, i) => x - heads[i].x);
+  expect(Math.max(...gaps) / Math.min(...gaps)).toBeLessThan(1.05);
+  expect(lines(div)[0].x1 - lines(div)[0].x0).toBeGreaterThan(30);
+});
+
 test('the notes of a written-out glissando keep their even spacing', () => {
   const run = (first, last) => oneStaff([{ pitch: 'E5', length: '1/16', ...first }, ...['D5', 'C5'].map((pitch) => ({ pitch, length: '1/16' })), { pitch: 'B4', length: '1/16', ...last }, rest('3/4')]);
   const places = (music) => ink(draw(music, 250), 'note-head').map((h) => h.x);
