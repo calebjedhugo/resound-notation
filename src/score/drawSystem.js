@@ -5,7 +5,7 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isGliss, isAsterisk, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isGliss, isAsterisk, isPauseLength, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
@@ -1089,14 +1089,18 @@ export class SystemDrawer {
     return this.glyph(glyph, x - ((b.x0 + b.x1) / 2) * scale, y - ((b.y0 + b.y1) / 2) * scale, scale, ` class="${buzz ? 'buzz-roll' : 'tremolo'}"`);
   }
 
-  /** The same without a stem: where it would stand on one, centred on the head, in a chord with seconds on the column of its marks. */
+  /**
+   * The same without a stem: where it would stand on one, but past the ledger lines between
+   * head and staff; centred on the head, in a chord with seconds on the column of its marks.
+   */
   drawTremoloAlone(s, parts, e) {
     const sign = tremoloSign(e);
     if (!sign) return;
     const dir = e.stemDown ? 1 : -1;
     const index = this.stavesOf([e])[e.stemDown ? 1 : 0];
     const outer = dir * Math.max(...e.heads.filter((h) => h.note.staff.index === index).map((h) => dir * h.y));
-    const svg = this.drawTremolo(e, sign, e.x + e.axis, outer + dir * tremoloAlone(e, sign));
+    const ledger = this.staves[index].staff.lines === 1 ? -Infinity : dir * ((dir > 0 ? -SP : 80 + SP) - outer);
+    const svg = this.drawTremolo(e, sign, e.x + e.axis, outer + dir * Math.max(tremoloAlone(e, sign), ledger + sign.air + sign.half));
     if (index === s.staff.index) { parts.push(svg); s.sky.add(...e.tremoloInk); } else this.onStaff(index, svg, ...e.tremoloInk);
   }
 
@@ -3280,7 +3284,9 @@ export class SystemDrawer {
     const length = (g) => g.to - g.from;
     const same = (g, o) => o.voice !== g.voice && o.text === g.text && Math.abs(length(o) - length(g)) < LATE
       && Math.min(o.to, g.to) - Math.max(o.from, g.from) > length(g) / 2;
-    s.tuplets = list.filter((g, i) => !list.some((o, k) => same(g, o) && (o.shows > g.shows || (o.shows === g.shows && k < i))));
+    // Two groups of one number over the very same notes, one inside the other, print it once.
+    const inside = (g, o) => o.voice === g.voice && o.depth < g.depth && o.text === g.text && o.vis.length === g.vis.length && o.vis.every((e, i) => e === g.vis[i]);
+    s.tuplets = list.filter((g, i) => !list.some((o, k) => inside(g, o) || (same(g, o) && (o.shows > g.shows || (o.shows === g.shows && k < i)))));
     s.tuplets.sort((a, b) => b.depth - a.depth);
     for (const g of s.tuplets) if (g.cross) g.cross.numbers.push(g);
   }
@@ -3530,8 +3536,9 @@ export class SystemDrawer {
    * under a slur that leaves it room.
    */
   drawBreaths(s) {
+    s.held = new Map(); // where the fermatas of the signs stand
     for (const b of this.bars) for (const e of b.bar.rests ? [] : s.staff.bars[b.bi].entries) for (const {
-      glyph, scale, absX, w, parens,
+      glyph, scale, absX, w, parens, held,
     } of e.signs) {
       const m = box(glyph, scale);
       const comma = glyph === 'breathMarkComma';
@@ -3550,7 +3557,16 @@ export class SystemDrawer {
       s.out.push(this.glyph(glyph, absX + (parens ? parens.room : 0) - m.x0, y, scale, ` class="${comma ? 'breath' : 'caesura'}"`));
       if (parens) s.out.push(this.parens({ ...parens, x0: 0, x1: w, y0: y + middle, y1: y + middle }, absX, 'mark'));
       s.sky.add(absX, absX + w, y + m.y0 - past, y + past);
+      if (held) this.holdSign(s, held, scale, absX + w / 2);
     }
+  }
+
+  /** The fermata over the breath mark or caesura of note `e`. How long to wait, and the sign of a footnote, belong to it and not to the note. */
+  holdSign(s, e, scale, cx) {
+    const b = box('fermataAbove', scale);
+    const y = this.putOrnament(s, 'fermataAbove', cx, true, { scale, air: FERMATA_AIR / 2 });
+    s.held.set(e, { x0: cx - (b.x1 - b.x0) / 2, y1: y + b.y1 });
+    for (const m of this.markers(s, (el) => el.text !== undefined && wordsAbove(el) && isPauseLength(el))) if (Math.abs(m.at - e.at) < EPS) s.centred.set(m, cx);
   }
 
   /** The foot of a comma that is to stand at y: lower under a slur in its way if that leaves room over the staff, else over the ink there. */
@@ -4950,7 +4966,8 @@ export class SystemDrawer {
     const h = (ASTERISK.top - ASTERISK.bottom) * px;
     const head = e.heads.reduce((p, q) => (q.y < p.y ? q : p));
     const left = e.x + head.dx;
-    const places = [[left + (head.w - item.w) / 2, head.y - head.r], [Math.max(...e.heads.map((q) => e.x + q.dx + q.w)) + ASTERISK_AIR, head.y]];
+    const over = s.held.get(e);
+    const places = over ? [[over.x0 - ASTERISK_AIR - item.w, over.y1]] : [[left + (head.w - item.w) / 2, head.y - head.r], [Math.max(...e.heads.map((q) => e.x + q.dx + q.w)) + ASTERISK_AIR, head.y]];
     const ink = [...s.sky.boxes, ...s.dots, ...s.ledgers.map(({ x0, x1, y }) => ({ x0, x1, y0: y, y1: y }))];
     const hits = (x, y) => x + item.w > b.x1 || ink.some((q) => q.x0 < x + item.w + ASTERISK_AIR && q.x1 > x - ASTERISK_AIR && q.y0 < y + ASTERISK_AIR && q.y1 > y - h - ASTERISK_AIR);
     for (let lift = ASTERISK_AIR; lift < ASTERISK_LIFT; lift += 0.1 * SP) {
@@ -5421,6 +5438,7 @@ export class SystemDrawer {
     const singleAtEnd = (s, bar) => this.linesAt(s.staff, bar.start + bar.beats - 2 * EPS) === 1;
     // Runs of staves whose barlines are drawn through.
     const joined = barlinesJoin(this.model.groups, staves.map((s) => s.staff));
+    const oneInstrument = barlinesJoin(this.model.groups.filter((g) => g.instrument), staves.map((s) => s.staff));
     const runs = [];
     for (let i = 0; i < n; i += 1) { const a = i; while (joined[i]) i += 1; runs.push([a, i]); }
     if (n > 1) out.push(line(this.x0 + thin / 2, span(staves[0], single(staves[0], this))[0], this.x0 + thin / 2, span(staves[n - 1], single(staves[n - 1], this))[1], thin, ' class="system-barline"'));
@@ -5429,7 +5447,7 @@ export class SystemDrawer {
       let kind = b.bar.barline || (b.bi === this.model.bars.length - 1 ? 'final' : 'single');
       if (kind === 'single' && next && next.barlineLeft) kind = next.barlineLeft;
       if (b.bar.repeatEnd) kind = 'final';
-      // A part may ask for a look of its own; it breaks the line drawn through.
+      // A part may ask for a look of its own; it breaks the line drawn through. A short one only joins staves of one instrument.
       const own = (!b.bar.repeatEnd && b.bar.staffBarlines) || {};
       // Where five lines go on after it the barline spans them all.
       const looks = staves.map((s) => {
@@ -5440,7 +5458,7 @@ export class SystemDrawer {
       for (const [a, z] of runs) {
         for (let i = a; i <= z; i += 1) {
           const from = i;
-          while (i < z && looks[i] !== 'short' && looks[i + 1] === looks[from]) i += 1;
+          while (i < z && (looks[i] !== 'short' || oneInstrument[i]) && looks[i + 1] === looks[from]) i += 1;
           out.push(this.barline(b.x1, looks[from], right(from)[0], right(i)[1]));
         }
         if (b.bar.repeatStart) {

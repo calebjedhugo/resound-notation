@@ -1001,7 +1001,9 @@ export function measureBar(model, bi) {
         // Voices that breathe together share one sign.
         if (closing.some((c) => c.list === list && c.sign === SIGNS[kind] && Math.abs(c.beat - beat) < EPS)) continue; // eslint-disable-line no-continue
         const { y0, y1 } = box(SIGNS[kind].glyph);
-        closing.push({ e: host, list, sign: SIGNS[kind], graces: [], beat, parens: e.el.signParens && markParens(y1 - y0) });
+        // Two fermatas at one note: the second is that of the pause after it.
+        const held = [].concat(e.el.articulation).filter((a) => a === 'fermata').length > 1 && e;
+        closing.push({ e: host, list, sign: SIGNS[kind], held, graces: [], beat, parens: e.el.signParens && markParens(y1 - y0) });
       }
       if (after.length) closing.push({ e, list, graces: after, beat: e.beat + e.dur });
     }
@@ -1018,7 +1020,7 @@ export function measureBar(model, bi) {
   // graces of what follows, then a breath, then the graces that close the note.
   const order = ({ sign, graces }) => (sign ? 1 : graces[0].after ? 2 : 0);
   closing.sort((a, b) => order(a) - order(b));
-  for (const { e, list, graces, beat, sign, parens } of closing) {
+  for (const { e, list, graces, beat, sign, held, parens } of closing) {
     const col = cols.findIndex((c) => c.beat * 4096 >= Math.round(beat * 4096) - 1);
     const key = col < 0 ? Infinity : Math.round(cols[col].beat * 4096);
     let next = list.find((s) => s.key === key);
@@ -1034,10 +1036,11 @@ export function measureBar(model, bi) {
       const atBarline = key === Infinity && !next.signed && !next.graced;
       const w = width(sign.glyph, e.scale) + (parens ? 2 * parens.room : 0);
       from = (atBarline ? -sign.bar : from - sign.next) - w;
-      const mark = { glyph: sign.glyph, scale: e.scale, x: from, w, parens, col: col < 0 ? n : col };
+      const mark = { glyph: sign.glyph, scale: e.scale, x: from, w, parens, held, col: col < 0 ? n : col };
       e.signs.push(mark);
       next.breath = sign === SIGNS.breath && !atBarline ? mark : null;
       next.signed = true;
+      if (held) from -= Math.max(0, width('fermataAbove', e.scale) - w) / 2;
     } else {
       from -= graceRun(graces, graceStemDown(e));
       graces.forEach((g) => { g.x += from; g.col = col < 0 ? n : col; });

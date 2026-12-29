@@ -23,6 +23,8 @@ export const isSeconds = (el) => /^[a-z. ]*\d+["″]( ?[-–] ?\d+["″])?$/i.te
 export const isMode = (el) => /^[A-G][#b♯♭]? ?(ionian|dorian|phrygian|lydian|mixolydian|aeolian|locrian|major|minor)$/i.test(wordsOf(el));
 /** The sign of a footnote at a note, and nothing else: not "8va *". */
 export const isAsterisk = (el) => /^\*+$/.test(wordsOf(el)) && !runsOf(el).some((r) => r.glyph);
+/** How long a fermata lasts, and nothing else. */
+export const isPauseLength = (el) => /^((very|molto) )?(long|lunga|lungo|short|breve|corta)\.?$/i.test(wordsOf(el));
 /** Words of a glissando that say no more than its line does. */
 export const isGliss = (words) => /^gliss(ando)?\.?$/i.test(words);
 /** The runs a text mark is printed with. */

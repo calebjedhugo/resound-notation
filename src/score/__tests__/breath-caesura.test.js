@@ -215,3 +215,23 @@ test('imported signs before a new key stay in their own bar', () => {
   expect(barlineAfter(line, s)).toBeGreaterThan(0.4);
   expect(barlineAfter(line, s)).toBeLessThan(1);
 });
+
+describe('two fermatas at a note with a caesura', () => {
+  const held = (articulation) => [{ text: 'long', placement: 'above' }, { text: '*', placement: 'above' }, caesura('A4', '1/2', { articulation }), n('A4', '1/2')];
+  test('the second stands over the caesura, clear of the first and of the next note', () => {
+    const { ink, s, heads } = sign(held(['fermata', 'fermata', 'caesura']));
+    const fermatas = ink.filter((i) => i.name === 'fermataAbove');
+    expect(fermatas).toHaveLength(2);
+    expect(fermatas[0].x1).toBeLessThan(fermatas[1].x0);
+    expect(fermatas[1].x0 + fermatas[1].x1).toBeCloseTo(s.x0 + s.x1, 0);
+    expect(fermatas[1].y1).toBeLessThan(s.y0);
+    expect(heads[1].x0).toBeGreaterThan(fermatas[1].x1);
+  });
+
+  test('one fermata stays with the note', () => {
+    const { ink, s } = sign(held(['fermata', 'caesura']));
+    const fermatas = ink.filter((i) => i.name === 'fermataAbove');
+    expect(fermatas).toHaveLength(1);
+    expect(fermatas[0].x1).toBeLessThan(s.x1);
+  });
+});

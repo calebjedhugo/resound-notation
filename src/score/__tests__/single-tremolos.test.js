@@ -117,6 +117,12 @@ describe('on a note without a stem', () => {
     expect((middle(s) - middle(h)) / SP).toBeCloseTo(2 * side, 1);
   });
 
+  test('beside a head far from the staff they stand past its ledger lines', () => {
+    const [high, low] = ['G6', 'E3'].map((p) => draw(treble([roll(p, '1/1')])).signs[0]);
+    expect(high.y0 / SP).toBeGreaterThan(-1 + AIR - 0.02);
+    expect(low.y1 / SP).toBeLessThan(5 - AIR + 0.02);
+  });
+
   test('they stand past the outermost head of a chord', () => {
     const { signs: [s], heads } = draw(treble([[roll('D5', '1/1'), note('G5', '1/1')]]));
     expect(Math.min(...heads.map((h) => between(s, h)))).toBeGreaterThan(AIR - 0.02);

@@ -158,6 +158,13 @@ test.each(['above', 'below'])('a number without beam or bracket stands at the sl
   expect(Math.min(Math.abs(three.y1 - y), Math.abs(three.y0 - y))).toBeLessThan(SP);
 });
 
+test('a tuplet that holds nothing but another of the same number prints it once', () => {
+  const inner = triplet([quarter('A4'), quarter('B4')]);
+  const drawn = (notes) => draw(song([triplet(notes), rest('1/2')]), 1000).numbers;
+  expect(drawn([inner])).toHaveLength(1);
+  expect(drawn([inner, quarter('C5')])).toHaveLength(2);
+});
+
 describe('a tuplet beamed between two staves', () => {
   const cross = (extra) => song(
     [triplet([n('G4', { beam: 'start' }), n('C3', { staffShift: 1, beam: 'continue' }), n('G4', { beam: 'end' })], extra), ...pad],

@@ -171,3 +171,12 @@ test('both come out of a MusicXML file', () => {
   expect(ornaments[0].y1).toBeLessThan(harmonics[0].y0);
   expect(text('D')[0].y1).toBeLessThan(dynamics[0].y0);
 });
+
+test('a harmonic circle named as another technical mark comes out of a MusicXML file', () => {
+  const { song: music, report } = importMusicXml(`<score-partwise><part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list><part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+    <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><notations><technical><other-technical smufl="stringsHarmonic"/></technical></notations></note>
+  </measure></part></score-partwise>`);
+  expect(music.voices[0].notes[0].articulation).toBe('harmonic');
+  expect(report.gaps).toHaveLength(0);
+});

@@ -121,6 +121,19 @@ describe('barlines of one part', () => {
     expect(barlines(draw(song)).map((b) => b[0])).toEqual([FULL, SHORT, FULL]);
   });
 
+  test('short barlines join the staves of one instrument', () => {
+    const bars = [open() + four + barline('short'), attributes(lines(1)) + silent + barline('short')];
+    const joined = (type) => {
+      const song = songOf(bars, bars);
+      song.staffGroups = [{ type, barlines: true, voiceIds: song.voices.map((v) => v.id) }];
+      const box = draw(song);
+      const [upper, lower] = staves(box).map(({ y }) => y);
+      return [...box.querySelectorAll('.barlines line:not(.system-barline)')].some((l) => num(l, 'y1') < upper + 60 && num(l, 'y2') > lower + 20);
+    };
+    expect(joined('brace')).toBe(true);
+    expect(joined('bracket')).toBe(false);
+  });
+
   test('bars on one line have barlines two spaces high, and five lines stop before a short one', () => {
     const box = draw(songOf([open() + four + barline('short'), attributes(lines(1)) + silent + barline('light-light'), silent, attributes(lines(5)) + four], [open() + four, four, four, four]));
     const [upper, lower] = barlines(box);

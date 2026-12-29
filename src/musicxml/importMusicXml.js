@@ -29,6 +29,7 @@ const ARTICULATIONS = {
 const TECHNICAL = {
   'up-bow': 'upBow', 'down-bow': 'downBow', 'snap-pizzicato': 'snapPizzicato',
   harmonic: 'harmonic', 'open-string': 'open', stopped: 'stopped',
+  stringsHarmonic: 'harmonic', // SMuFL names of an <other-technical>
 };
 const ORNAMENTS = {
   'trill-mark': 'trill', mordent: 'mordent', 'inverted-mordent': 'invertedMordent',
@@ -174,7 +175,8 @@ function readNotations(noteEl, target, ctx, report, where) {
           break;
         case 'technical':
           for (const a of n.children) {
-            if (TECHNICAL[a.name]) flag(target.entry, 'articulation', TECHNICAL[a.name]);
+            const mark = TECHNICAL[a.name] || TECHNICAL[a.attrs.smufl];
+            if (mark) flag(target.entry, 'articulation', mark);
             else if (a.name === 'fingering' || a.name === 'string') flag(target.note, a.name, a.text.trim());
             else report.add(`technical ${a.name}${a.text.trim() ? ` "${a.text.trim()}"` : ''}`, where);
           }

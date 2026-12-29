@@ -86,3 +86,15 @@ test('from MusicXML: a tie into the bar, then the note of the key', () => {
   const { song } = importMusicXml(`<score-partwise><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1"><measure number="1">${attributes}${note(-1, 'start')}</measure><measure number="2"><attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes>${note(-1, 'stop')}${note(0)}</measure></part></score-partwise>`);
   expect(read(song)).toBe('flat o o natural o');
 });
+
+describe('a note left to ring into the same note', () => {
+  const ring = { letRing: true };
+  test('is read as tied to it, so that one shows no sign', () => {
+    expect(read(line([n('D#4', '1/1', ring), n('D#4', '1/1')]))).toBe('sharp o o');
+  });
+
+  test('a rest between them, or a new key, brings the sign back', () => {
+    expect(read(line([n('D#4', '1/1', ring), { rest: true, length: '1/2' }, n('D#4', '1/2')]))).toBe('sharp o sharp o');
+    expect(read(line([n('Ab4', '1/1', ring), { keySignature: 'D' }, n('Ab4', '1/1')]))).toMatch(/flat o( \w+)* flat o$/);
+  });
+});

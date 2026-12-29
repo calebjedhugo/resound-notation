@@ -391,6 +391,7 @@ export function buildModel(input) {
 
   for (const voice of voices) { beamVoice(voice, bars); pairTremolos(voice); }
   const pitched = pitchedNotes(staves, bars);
+  staves.forEach(markRung);
   for (const staff of staves) resolveAccidentals(staff, pitched);
   voices.forEach(placeVisitors);
   followStemsOnOneLine(staves);
@@ -681,6 +682,31 @@ function pitchedNotes(staves, bars) {
 }
 
 /**
+ * Where a note left to ring runs into the same written note among those that start
+ * as it ends (`next`, its own voice first), with no other sign: it reads as tied
+ * to it. Of two voices on a staff each keeps to its own notes.
+ */
+export function rungInto(e, n, next) {
+  const own = !e.alone && next.some((o) => o.voice === e.voice);
+  for (const o of next) {
+    const toNote = (!own || o.voice === e.voice) && o.notes.find((q) => n.pitch && q.staff === n.staff && q.pos === n.pos && q.step === n.step && (q.pitch === n.pitch || !q.accidental));
+    if (toNote) return { to: o, toNote };
+  }
+  return { to: null };
+}
+
+/** Marks the notes that such a tie leads to at the same pitch, but not in a new key: they need no accidental. */
+function markRung(staff) {
+  const entries = staff.bars.flatMap((sb) => sb.entries).filter((e) => !e.hidden && !e.rest);
+  for (const e of entries) for (const n of e.notes) {
+    if (!n.src.letRing) continue; // eslint-disable-line no-continue
+    const next = entries.filter((o) => Math.abs(o.at - e.at - e.dur) < EPS).sort((a, b) => (b.voice === e.voice) - (a.voice === e.voice));
+    const { to, toNote } = rungInto(e, n, next);
+    if (to && toNote.pitch === n.pitch && !(to.bar !== e.bar && staff.bars[to.bar].keyChange)) toNote.rung = true;
+  }
+}
+
+/**
  * Which notes print an accidental: those whose alteration is not the only one
  * in force on their line. A line starts each bar with that of the key; struck
  * notes put their own in its place. A tied-in note prints none, but leaves its
@@ -693,7 +719,7 @@ function resolveAccidentals(staff, pitched) {
   const NAMES = {
     '': 'natural', '#': 'sharp', b: 'flat', '##': 'doubleSharp', bb: 'doubleFlat',
   };
-  const tiedIn = (n) => (n.tie === 'stop' || n.tie === 'continue') && !n.src.accidental;
+  const tiedIn = (n) => (n.tie === 'stop' || n.tie === 'continue' || n.rung) && !n.src.accidental;
   staff.bars.forEach((sb, bi) => {
     const key = getKeySignature(sb.key);
     const inKey = (step) => (key.accidentals.includes(step) ? (key.type === 'sharp' ? '#' : 'b') : '');
