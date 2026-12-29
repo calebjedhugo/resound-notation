@@ -66,6 +66,16 @@ describe('slur shape', () => {
   describe('between two notes far apart it is no hook', () => {
     const run = (pitches, side) => draw(one(pitches.map((pitch, i) => ({ pitch, length: '1/8', ...(i === 0 ? start(side) : i === 1 ? stop : {}) }))), 600).slurs[0];
 
+    test.each([['below', 'C5', 'C4'], ['above', 'A5', 'A4']])('%s its extra bow stands upright and does not push the curve along (%s, %s)', (side, first, last) => {
+      const slur = run([first, last, first, last, first, last, first, last], side);
+      const width = slur.xz - slur.xa;
+      expect(Math.abs(slur.yz - slur.ya)).toBeGreaterThan(0.95 * width);
+      // The arm at the note nearer the staff, and at the other one.
+      const [near, far] = side === 'below' ? [slur.x1 - slur.xa, slur.xz - slur.x2] : [slur.xz - slur.x2, slur.x1 - slur.xa];
+      expect(near).toBeGreaterThan(0.03 * width);
+      expect(far).toBeLessThan(0.57 * width);
+    });
+
     test.each([
       ['up from a low note', ['C4', 'C5', 'C4', 'C5', 'C4', 'C5', 'C4', 'C5'], 'below', false],
       ['down to a low note', ['C5', 'C4', 'C5', 'C4', 'C5', 'C4', 'C5', 'C4'], 'below', true],

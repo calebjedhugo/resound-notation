@@ -222,6 +222,34 @@ describe('accents, slurs and ties', () => {
     slurs[0].points.filter((p) => Math.abs(p.x - dots[0].x) < 6).forEach((p) => expect(p.y).toBeLessThan(dots[0].y - 6));
   });
 
+  describe('beside a tenuto and an accent, with an accidental before the next note', () => {
+    const pair = (length, stem, first, last) => {
+      const n = Number(length.slice(2));
+      const rest = Array.from({ length: n - 2 }, (_, i) => ({ pitch: 'B4', length, beam: i === 0 ? 'start' : i === n - 3 ? 'end' : 'continue' }));
+      return song(voice([{ pitch: first, length, stem, beam: 'start', articulation: ['accent', 'tenuto'], ...slur('start') }, { pitch: last, length, stem, beam: 'end', ...slur('stop') }, ...rest]));
+    };
+    const height = (s) => Math.max(...s.points.map((p) => Math.abs(p.y - s.ya - ((s.yz - s.ya) * (p.x - s.xa)) / (s.xz - s.xa))));
+
+    test.each(WIDTHS)('the slur starts over the accidental, still inside the accent, at %i px', (width) => {
+      for (const [first, last] of [['F5', 'Eb5'], ['E5', 'Db5'], ['A5', 'Gb5']]) {
+        const { marks, slurs } = draw(pair('1/16', 'down', first, last), width);
+        const accent = marks.find((m) => /^accent/.test(m.name));
+        marks.forEach((m) => expect(cuts(slurs[0], m)).toBe(false));
+        expect(slurs[0].ya).toBeGreaterThan(accent.y0);
+        expect(slurs[0].xa).toBeGreaterThan(middle(accent));
+        expect(height(slurs[0])).toBeLessThan(0.5 * (slurs[0].xz - slurs[0].xa));
+      }
+    });
+
+    test.each(WIDTHS)('below the staff it is a small arc outside the marks, not a dip round the accidental, at %i px', (width) => {
+      for (const [first, last] of [['G4', 'E#4'], ['F4', 'D#4'], ['E4', 'C#4']]) {
+        const { marks, slurs } = draw(pair('1/8', 'up', first, last), width);
+        expect(slurs[0].ya).toBeGreaterThan(Math.max(...marks.map((m) => m.y1)));
+        expect(height(slurs[0])).toBeLessThan(0.35 * (slurs[0].xz - slurs[0].xa));
+      }
+    });
+  });
+
   test('a slur whose end would have to stop at the note before the accented one goes over the accent instead', () => {
     const run = ['E5', 'F5', 'G5', 'E5', 'F5', 'G5', 'E5', 'F5'].map((pitch, i) => ({ pitch, length: '1/32', stem: 'down', beam: i === 0 ? 'start' : i === 7 ? 'end' : 'continue', ...(i === 0 ? slur('start') : {}), ...(i === 2 ? { articulation: 'accent', ...slur('stop') } : {}) }));
     const { marks, heads, slurs } = draw(song(voice([...run, q('B4'), q('B4'), q('B4')])), 500);
