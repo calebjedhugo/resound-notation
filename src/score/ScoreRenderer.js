@@ -44,6 +44,8 @@ const LARGE = 4000; // notes and rests; see `virtualize`
 
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
 const PEDAL_REACH = { word: 4, dashes: 2 }; // so many beats after a pedal sign they may start and still belong to it
+const HAIR = 0.1; // so little of a hairpin, in beats, before or after the end of a line counts for nothing
+const AT_ONCE = 0.5; // so many beats after the stop of a hairpin comes what it leads on to
 // Two lines of dashes on two staves are one tempo change if they end together, within so many beats; they start with less care,
 const TOGETHER = 0.5;
 const NEAR_WORD = 4; // but no farther apart than this, and no farther after their word
@@ -457,7 +459,8 @@ export class ScoreRenderer {
   /**
    * The hairpins, one at a time on each side of a staff. Runs before the bars are
    * measured, because they need room. One whose stop stands at the first note of a
-   * bar, not at the end of the bar before, runs on to that note, `over` the barline.
+   * bar, not at the end of the bar before, runs on to that note, `over` the barline;
+   * where that bar begins with silence, there is nothing to run on to.
    */
   pairHairpins() {
     const { model } = this;
@@ -493,11 +496,26 @@ export class ScoreRenderer {
     // One that leads to a dynamic behind grace notes runs on under these, but not over a barline after its stop.
     const together = (a, b) => Math.abs(a - b) < EPS;
     for (const h of this.hairpins) {
+      h.over = h.over && this.leadsOn(h);
       const at = nextDynamic(h, h.to - EPS);
       const inBar = () => (h.over && together(at, h.to)) || !model.bars.some((b) => together(b.start, at));
       h.underGraces = at < h.to + 0.25 && inBar() && h.staff.bars.some((b) => b.entries.some((e) => together(e.at, at) && e.graces.some((g) => !g.after && !g.hidden)));
       if (h.underGraces) Object.assign(h, { to: at, over: true });
     }
+  }
+
+  /** Whether a hairpin that stops at the start of a bar meets a note, a dynamic or another hairpin of its player there. */
+  leadsOn(h) {
+    const i = this.model.bars.findIndex((b) => Math.abs(b.start - h.to) < EPS);
+    const near = (at) => at > h.to - EPS && at < h.to + AT_ONCE + EPS;
+    const own = pedalStaves(this.model, h.staff);
+    return i < 0 || this.plays(h, i, near) || this.hairpins.some((o) => o !== h && own.includes(o.staff) && near(o.from))
+      || own.some((s) => s.bars[i].markers.some((m) => m.el.dynamic !== undefined && near(m.at)));
+  }
+
+  /** Whether the player of a hairpin has a note in a bar that begins at such a beat. */
+  plays({ staff }, i, near) {
+    return pedalStaves(this.model, staff).some((s) => s.bars[i].entries.some((e) => !e.rest && near(e.at)));
   }
 
   /**
@@ -583,7 +601,8 @@ export class ScoreRenderer {
   /**
    * Where a line of music ends, no piece of a hairpin is a mere crumb: a tail that
    * would be one is left out, so that the hairpin ends with the line, and one that
-   * would begin with one begins on the next line.
+   * would begin with one begins on the next line. So does one that starts a hair
+   * before the break. One that stops a hair after it, on a rest, ends with the line.
    */
   breakHairpins(lines) {
     for (const h of this.hairpins) Object.assign(h, { shownFrom: h.from, shownTo: h.to });
@@ -594,8 +613,9 @@ export class ScoreRenderer {
         const marks = dynamicsBeside(h);
         const before = this.hairpins.findLast((o) => o.staff === h.staff && o.above === h.above && o.from < h.from - EPS);
         const [head, tail] = [lines[i].hairpinRoom(h, marks, before), line.hairpinRoom(h, marks)];
-        if (tail < HAIRPIN_LEAST && tail <= head) h.shownTo = at;
-        else if (head < HAIRPIN_LEAST) h.shownFrom = at;
+        const [short, brief] = [head < HAIRPIN_LEAST, tail < HAIRPIN_LEAST];
+        if ((brief && tail <= head) || (!short && h.to < at + HAIR && !h.underGraces && !this.plays(h, line.first, (q) => q < h.to + EPS))) h.shownTo = at;
+        else if (short || (!brief && h.from > at - HAIR)) h.shownFrom = at;
       }
     });
   }

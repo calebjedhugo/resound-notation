@@ -68,6 +68,20 @@ test('one that stops at the first note of the next bar runs on to it, or to the 
   expect(pins(broken)).toHaveLength(1);
 });
 
+test('it ends before the barline if the next bar begins with silence, unless a dynamic or a hairpin comes at once', () => {
+  const past = (next, width) => {
+    const svg = draw([n(), n(), start('diminuendo'), n(), n(), { timeSignature: [2, 2] }, stop, ...next], width, { lineBreaks: [0] });
+    const [{ x0, x1 }] = pins(svg);
+    return x1 - barlines(svg).find((x) => x > x0);
+  };
+  const rest = (length) => ({ rest: true, length });
+  const again = [{ ...start('crescendo'), id: 'b' }, rest('1/1'), { ...stop, id: 'b', atEnd: true }];
+  for (const width of widths) {
+    for (const next of [[rest('1/1')], [rest('1/4'), { dynamic: 'f' }, n('1/2'), n()]]) expect(past(next, width)).toBeLessThan(-0.45 * SP);
+    for (const next of [[n('1/1')], [rest('1/8'), n('1/8'), n('1/2'), n()], [{ dynamic: 'p' }, rest('1/1')], again]) expect(past(next, width)).toBeGreaterThan(0.45 * SP);
+  }
+});
+
 test('one that runs on to a low note ends beside it where there is room, so that the row stays near the staff', () => {
   const middle = (svg) => Number(/class="hairpin" d="M[-\d.]+ ([-\d.]+)L/.exec(svg)[1]);
   for (const width of [500, 900]) {

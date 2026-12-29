@@ -4473,6 +4473,7 @@ export class SystemDrawer {
       it.right = tail || marks.find((p) => p !== head && p.x0 >= x1);
       return it;
     });
+    row.slice(1).forEach((it, i) => this.shareNote(row[i], it));
     // The earliest end and the latest start that leave every one its least length.
     const measure = () => {
       row.forEach((it, i) => {
@@ -4501,6 +4502,16 @@ export class SystemDrawer {
       it.x1 = Math.max(it.x0 + HAIRPIN_CRUMB, Math.min(it.high, Math.max(it.x1, it.x0 + it.least)));
     });
     return row;
+  }
+
+  /** Two hairpins that rise and fall on one held note share its room evenly, where one of them would be too short to read. */
+  shareNote(a, b) {
+    if (Math.min(a.x1 - a.x0, b.x1 - b.x0) >= HAIRPIN_LEAST || a.hairpin.type === b.hairpin.type || a.left !== b.left || !(a.opens && b.closes)) return;
+    const [from, to] = [a.hairpin.from + SNAP, b.hairpin.to - SNAP];
+    if (b.hairpin.from > a.hairpin.to + 0.25 || !b.hairpin.staff.bars.some((bar) => bar.entries.some((e) => !e.rest && e.at < from && e.at + e.dur > to))) return;
+    const middle = (a.x0 + b.x1) / 2;
+    a.x1 = middle - HAIRPIN_APART / 2;
+    b.x0 = middle + HAIRPIN_APART / 2;
   }
 
   /** How far (half) a hairpin has to open for ink at a..z that reaches `half` up and down. */

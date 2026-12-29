@@ -50,6 +50,38 @@ test('one that would begin with a crumb begins on the next line, with its point'
   expect(second[0].z).toBeCloseTo(15, 1);
 });
 
+test('a hair before or after the end of a line counts for nothing', () => {
+  const ends = (next, offset) => lines(layout([...quarters(2), start('diminuendo'), ...quarters(2), { timeSignature: [2, 2] }, stop('a', { offset }), ...next], 900, { lineBreaks: [1] }));
+  const rest = [{ rest: true, length: '1/4' }, ...quarters(3)];
+  const [first, second] = ends(rest, 0.04);
+  expect([first.length, second.length]).toEqual([1, 0]);
+  expect(first[0].z).toBeCloseTo(0, 1);
+  // Under a note that is held over, or later, there is something to see.
+  expect(ends(quarters(4), 0.04)[1]).toHaveLength(1);
+  expect(ends(rest, 0.5)[1]).toHaveLength(1);
+
+  const begins = (offset) => lines(layout([...quarters(3), { ...start('crescendo'), offset }, n(), ...quarters(3), stop(), n()], 900, { lineBreaks: [1] }));
+  const [before, after] = begins(0.99);
+  expect([before.length, after.length]).toEqual([0, 1]);
+  expect(after[0].a).toBeCloseTo(0, 1);
+  expect(begins(0.5).map((row) => row.length)).toEqual([1, 1]);
+});
+
+test('a swell on one held note divides its room evenly where one half would be a crumb', () => {
+  const swell = (turn, notes = [n('1/1')]) => {
+    const marks = [start('crescendo'), stop('a', { offset: turn }), { ...start('diminuendo', 'b'), offset: turn + 0.05 }, { ...stop('b'), offset: 3.8 }];
+    return lines(layout([{ dynamic: 'p' }, ...marks, ...notes], 600))[0];
+  };
+  const [up, down] = swell(0.5);
+  expect(Math.abs(up.length - down.length)).toBeLessThan(2);
+  expect(down.x0 - up.x1).toBeGreaterThan(11);
+  // Not over several notes, nor where there is room for both.
+  const [a, b] = swell(0.5, quarters(4));
+  expect(b.length).toBeGreaterThan(2 * a.length);
+  const [wide, narrow] = swell(2.6);
+  expect(wide.length).toBeGreaterThan(1.2 * narrow.length);
+});
+
 test('one that could begin here if it or its dynamic made way shows its start', () => {
   for (const offset of [0, 0.6]) {
     const notes = [...quarters(3), { dynamic: 'mp' }, { ...start('crescendo'), offset }, n(), ...quarters(3), stop(), n()];
