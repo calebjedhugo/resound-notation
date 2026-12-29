@@ -179,3 +179,40 @@ describe('lengths of time over a heavy line', () => {
     expect(xs[1] - xs[0]).toBeCloseTo((x1 - x0) / 2, 0);
   });
 });
+
+/** The asterisk belongs to its note: at the nearest free place over it or right beside it. */
+describe.each([375, 1000])('the asterisk of a footnote, at %i px', (width) => {
+  const place = (note, { more = [], before = {} } = {}) => {
+    const q = (extra) => ({ pitch: 'A5', length: '1/4', ...extra });
+    const l = new ScoreRenderer({ title: false }).setSong({ measures: [{ beats: 4 }], voices: [{ id: 'a', clef: 'treble', notes: [q(before), { text: '*', placement: 'above', size: 2 }, ...more, q(note), q(), q()] }] }).layout(width);
+    const [, x, y] = /<g class="text" transform="translate\(([\d.-]+) ([\d.-]+)\)"><text[^>]*>\*</.exec(l.body);
+    const [, headX, headY] = [...l.body.matchAll(/<\w+[^>]*class="note-head"[^>]*>/g)].map(([tag]) => [tag, ...['x', 'y'].map((name) => Number(new RegExp(` ${name}="([\\d.-]+)"`).exec(tag)[1]))])[1];
+    return { x: Number(x), y: Number(y), headX, headY, body: l.body };
+  };
+  const inkBottom = (y) => y - 0.26 * 2 * SP;
+
+  test('stands close over the head', () => {
+    const { x, y, headX, headY } = place({});
+    const gap = headY - 0.5 * SP - inkBottom(y);
+    expect(gap).toBeGreaterThanOrEqual(0.2 * SP);
+    expect(gap).toBeLessThan(0.6 * SP);
+    expect(Math.abs(x + 0.5 * SP - (headX + 0.59 * SP))).toBeLessThan(0.4 * SP);
+  });
+
+  test('never comes into the staff', () => {
+    expect(inkBottom(place({ pitch: 'E4' }).y)).toBeLessThanOrEqual(-0.2 * SP);
+  });
+
+  test('stands beside the head under the slur that ends there', () => {
+    const { x, y, headX, headY, body } = place({ slurs: { id: 1, type: 'stop' } }, { before: { slurs: { id: 1, type: 'start' } } });
+    expect(body).toContain('class="slur"');
+    expect(x).toBeGreaterThan(headX + 1.1 * SP);
+    expect(headY - inkBottom(y)).toBeLessThan(SP);
+  });
+
+  test('leaves the other texts of the beat over it', () => {
+    const { y, body } = place({}, { more: [{ text: 'loco', placement: 'above' }] });
+    const [, loco] = /translate\([\d.-]+ ([\d.-]+)\)"><text[^>]*>loco/.exec(body);
+    expect(Number(loco)).toBeLessThan(y - SP);
+  });
+});

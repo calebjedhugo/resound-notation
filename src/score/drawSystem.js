@@ -5,7 +5,7 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isGliss, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isGliss, isAsterisk, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
@@ -139,6 +139,9 @@ const TIE_MIN = 24; // a shorter tie comes nearer to its notes
 const TIE_PAST = 1.8; // a tie whose top would come so far over a staff line goes past it, else it stays short of it
 const TIE_NEAR = ARC_EDGE / 2 + 0.05 * SP; // from the middle of a tie's outline to a signature it would touch
 const TIE_CUT = SP / 2; // from its blunt end to the signature that interrupts it
+const ASTERISK = { top: 0.68, bottom: 0.26 }; // its ink over the baseline, in sizes of the type
+const ASTERISK_AIR = 0.25 * SP; // between it and any other ink
+const ASTERISK_LIFT = 8 * SP; // farther from its note it stands with the texts
 const WORD_AIR = 0.4 * SP; // from words to the ink after them
 const WORD_CLEAR = 0.8 * SP; // from words to the notes and marks under or over them
 const WORD_RISE = 1.5 * SP; // from the staff to the baseline of words above it, at least
@@ -4916,13 +4919,41 @@ export class SystemDrawer {
   }
 
   /**
+   * An asterisk belongs to a note. Over the staff it goes to the nearest free place
+   * straight over the head or right beside it, under a slur too. Says if there is one.
+   */
+  placeAsterisk(s, m) {
+    const { b, col } = this.columnFor(m.at);
+    const e = wordsAbove(m.el) && col !== undefined && this.staffEntries(s).find((q) => !q.rest && Math.abs(q.at - b.bar.start - b.size.cols[col].beat) < EPS);
+    if (!e) return false;
+    const item = this.textItem(runsOf(m.el));
+    const [{ px }] = measureRuns(runsOf(m.el));
+    const h = (ASTERISK.top - ASTERISK.bottom) * px;
+    const head = e.heads.reduce((p, q) => (q.y < p.y ? q : p));
+    const left = e.x + head.dx;
+    const places = [[left + (head.w - item.w) / 2, head.y - head.r], [Math.max(...e.heads.map((q) => e.x + q.dx + q.w)) + ASTERISK_AIR, head.y]];
+    const ink = [...s.sky.boxes, ...s.dots, ...s.ledgers.map(({ x0, x1, y }) => ({ x0, x1, y0: y, y1: y }))];
+    const hits = (x, y) => x + item.w > b.x1 || ink.some((q) => q.x0 < x + item.w + ASTERISK_AIR && q.x1 > x - ASTERISK_AIR && q.y0 < y + ASTERISK_AIR && q.y1 > y - h - ASTERISK_AIR);
+    for (let lift = ASTERISK_AIR; lift < ASTERISK_LIFT; lift += 0.1 * SP) {
+      for (const [x, from] of places) {
+        const y = Math.min(0, from) - lift;
+        if (hits(x, y)) continue; // eslint-disable-line no-continue
+        s.out.push(`<g class="text" transform="translate(${r1(x)} ${r1(y + ASTERISK.bottom * px)})">${item.svg}</g>`);
+        s.sky.add(x, x + item.w, y - h, y, ROW);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * The texts of a staff in rows. Those below and the inner ones above are drawn;
    * the marks of the tempo wait in `s.outerTexts` for what else stands over the staff.
    */
   drawTexts(s) {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !isHeading(el))) {
-      if (m.sign || s.attached.has(m) || s.level.has(m) || this.repeats(s, m)) continue; // eslint-disable-line no-continue
+      if (m.sign || s.attached.has(m) || s.level.has(m) || this.repeats(s, m) || (isAsterisk(m.el) && this.placeAsterisk(s, m))) continue; // eslint-disable-line no-continue
       items.push({ m, item: this.fitted(this.textItem(runsOf(m.el))), above: wordsAbove(m.el) });
     }
     const marks = items.map(({ m, item, above }) => {
