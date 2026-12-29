@@ -19,11 +19,13 @@ const piano = (...bars) => importMusicXml(`<?xml version="1.0"?><score-partwise 
   ${i ? '' : '<attributes><divisions>4</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'}
   ${events.join('')}</measure>`).join('')}</part></score-partwise>`).song;
 
-/** What is drawn, in the system's coordinates. */
-const draw = (song, width) => {
-  const div = document.createElement('div');
-  div.innerHTML = new ScoreRenderer().toSvg(song, width);
-  const staves = [...div.querySelectorAll('.system')[0].querySelectorAll('.staff')];
+/** What is drawn, in the system's coordinates; with `line` only that line of music, one bar to a line. */
+const draw = (song, width, line) => {
+  const page = document.createElement('div');
+  page.innerHTML = new ScoreRenderer(line === undefined ? {} : { lineBreaks: song.measures.map((_, i) => i) }).toSvg(song, width);
+  const systems = page.querySelectorAll('.system');
+  const div = line === undefined ? page : systems[line];
+  const staves = [...systems[line || 0].querySelectorAll('.staff')];
   const tops = staves.map((el) => Number(el.getAttribute('transform').match(/translate\(\S+ (-?[\d.]+)\)/)[1]));
   const down = (el) => tops[staves.indexOf(el.closest('.staff'))] || 0;
   const glyph = (el) => {
@@ -220,5 +222,40 @@ describe('marks of both hands', () => {
     expectBetween(d, d.hairpins[0]);
     expect(d.hairpins[0].y1).toBeLessThan(Math.min(...d.beams.map((b) => b.y0)) + 1);
     expectClear(d);
+  });
+
+  test.each(WIDTHS)('of two hairpins that meet, one that finds no room at a beam takes the other along at %i px', (width) => {
+    const pair = (staff, beam) => note(staff === 1 ? 'E4' : 'G2', staff, { voice: 1, beam });
+    const last = [note('A2', 2, { voice: 1, beam: 'begin' }), wedge('crescendo', 1, 'below'), note('E4', 1, { beam: 'continue' }), note('E4', 1, { beam: 'continue' }), note('E4', 1, { beam: 'end' }), wedge('stop', 1, 'below')];
+    const alone = draw(piano([...right.slice(2), ...last], plain), width);
+    expectBetween(alone, alone.hairpins[0]);
+    const d = draw(piano([...right.slice(2), ...last], [wedge('diminuendo', 1, 'below'), ...[0, 1, 2, 3].flatMap(() => [pair(2, 'begin'), pair(1, 'end')]), wedge('stop', 1, 'below')]), width);
+    expect(d.hairpins).toHaveLength(2);
+    d.hairpins.forEach((h) => expect(h.y0).toBeGreaterThan(d.tops[1] + 80));
+    expectLevel(...d.hairpins);
+    expectClear(d);
+  });
+});
+
+describe('at the start of a line marks at such a beam stand where they would without the line break', () => {
+  const e = (p, staff, beam) => note(p, staff, { voice: 1, beam });
+  const rising = [e('C3', 2, 'begin'), dyn('sfz', 2, 'above'), e('E4', 1, 'end')];
+  const next = [dyn('ff', 2, 'above'), ...falling, ...falling];
+
+  test.each(WIDTHS)('over the staff after marks over it at %i px', (width) => {
+    const over = draw(piano([...rising, ...rising, ...rising, ...rising], next), width, 1);
+    expect(over.dynamics[0].y1).toBeLessThan(over.tops[0]);
+    const swell = draw(piano([wedge('crescendo', 1, 'above'), ...right, wedge('stop', 1, 'above'), back, ...left], next), width, 1);
+    expect(swell.dynamics[0].y1).toBeLessThan(swell.tops[0]);
+    const none = draw(piano(plain, next), width, 1);
+    expectBetween(none, none.dynamics[0]);
+  });
+
+  test.each(WIDTHS)('below the lower staff after a hairpin there at %i px', (width) => {
+    const bars = (staff) => piano([...right, back, wedge('crescendo', staff, 'below'), ...left, wedge('stop', staff, 'below')], [dyn('mf', 1, 'below'), ...falling, ...falling]);
+    const under = draw(bars(2), width, 1);
+    expect(under.dynamics[0].y0).toBeGreaterThan(under.tops[1] + 80);
+    const between = draw(bars(1), width, 1);
+    expectBetween(between, between.dynamics[0]);
   });
 });

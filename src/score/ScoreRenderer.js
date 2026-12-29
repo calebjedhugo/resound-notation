@@ -622,7 +622,7 @@ export class ScoreRenderer {
     byStaff('ties', this.ties, (q) => q.from.staff, (q) => q.from.at, (q) => (q.to || q.from).at);
     byStaff('trills', this.trills, own, (q) => q.from.at, (q) => q.end);
     byStaff('glisses', this.model.glisses, (q) => q.from.e.staff, (q) => q.from.e.at, (q) => q.to.e.at);
-    byStaff('hairpins', this.hairpins, own, (q) => q.from, (q) => q.to);
+    byStaff('hairpins', this.hairpins, own, (q) => q.from - 1, (q) => q.to + 1); // see SystemDrawer.hairpinsBeside
     byStaff('lines', this.lines, own, (q) => q.from, (q) => q.to);
     byStaff('boxes', this.model.boxes, own, (q) => q.entries[0].at, (q) => q.entries[q.entries.length - 1].at);
     byStaff('durations', this.model.durations, own, (q) => q.from + SNAP, (q) => q.to - SNAP);

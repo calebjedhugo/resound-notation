@@ -1741,7 +1741,9 @@ export class SystemDrawer {
    * lower staff goes over the upper one, one below the upper staff goes under the
    * lower one, unless it finds room: a hairpin or a dynamic of the upper staff
    * beside or under the beam, a dynamic of the lower staff before its first stem.
-   * A dynamic goes along with the hairpin that it starts, ends or continues.
+   * A dynamic goes along with the hairpin that it starts, ends or continues, a
+   * hairpin with the one it meets. What hairpins of the lower staff and marks over
+   * the upper one ask for does not depend on where the line is broken.
    */
   leaveCrossBeams(up, low, beams) {
     this.left = this.left || new Set(); // of all passes, so that no mark goes to and fro
@@ -1761,12 +1763,12 @@ export class SystemDrawer {
     // Those with a place before the first stem come last: marks over the staff near it draw them to their line.
     for (const { it, place } of inside.sort((p, q) => Boolean(p.place) - Boolean(q.place))) {
       const near = place && [...up.dynamics, ...up.hairpins].some((o) => o.above && o.x0 < place.x1 + DYN_GESTURE && o.x1 > place.x0 - DYN_GESTURE);
-      if (place && !near) { it.before = true; continue; } // eslint-disable-line no-continue
+      if (place && !near && !this.marksOver(up, low, it.at)) { it.before = true; continue; } // eslint-disable-line no-continue
       if (it.loose) continue; // eslint-disable-line no-continue
       gone(low.dynamics, it);
       up.dynamics.push(it);
     }
-    const mine = low.hairpins.filter((h) => !h.above);
+    const mine = [...low.hairpins.filter((h) => !h.above), ...this.hairpinsBeside(low).filter((h) => !h.above)];
     const theirs = low.dynamics.filter((it) => !it.above);
     const leave = (list, to, it) => { gone(list, it); to.push(it); };
     const upper = up.dynamics.filter((it) => !it.above);
@@ -1777,6 +1779,8 @@ export class SystemDrawer {
     const without = new Set(upper.filter((it) => beamAt(it.at) && !room(it)));
     for (const h of hairpins) h.leads = h.to > this.end - EPS || upper.some((it) => !without.has(it) && ends(h, it));
     const outside = new Set(hairpins.filter((h) => (crosses(h) && !room(h)) || [...without].some((it) => starts(h, it))));
+    const meets = (h, o) => o.from > h.to - EPS && o.from < h.to + 0.5 + EPS && free([...theirs, ...upper], h.to, o.from);
+    for (const h of outside) for (const o of hairpins) if (meets(h, o) || meets(o, h)) outside.add(o); // also those added on the way
     for (const it of upper) {
       const c = beamAt(it.at);
       if (!c) continue; // eslint-disable-line no-continue
@@ -1790,6 +1794,25 @@ export class SystemDrawer {
       }
     }
     for (const h of outside) leave(up.hairpins, low.hairpins, h);
+  }
+
+  /** The hairpins of a staff that end just before this line or start just after it, at most a beat away. */
+  hairpinsBeside(s) {
+    return (this.spanners.hairpins.get(s.staff) || [])
+      .filter((h) => (h.shownTo > this.start - 1 && h.shownTo < this.start + EPS) || (h.shownFrom > this.end - EPS && h.shownFrom < this.end + 1))
+      .map((h) => ({ from: h.from, to: h.shownTo, above: h.above || Boolean(h.loose) }));
+  }
+
+  /** Whether marks stand over the upper of two staves at the end of the line before, less than a beat before `at`. */
+  marksOver(up, low, at) {
+    const bi = this.bars[0].bi - 1;
+    if (bi < 0 || at > this.start + 1) return false;
+    const near = (when) => when < this.start + EPS && when > at - 1 - EPS;
+    const beamed = [up, low].flatMap((s) => s.staff.bars[bi].entries).filter((e) => e.beam && e.beam.cross);
+    const inBeam = (when) => beamed.some(({ beam: { entries } }) => entries[0].at < when - EPS && entries[entries.length - 1].at > when - EPS);
+    const crosses = (h) => beamed.some((e) => e.at > h.from - EPS && e.at < h.to - EPS);
+    return [up, low].some((s) => s.staff.bars[bi].markers.some((m) => m.el.dynamic !== undefined && m.el.placement === 'above' && near(m.at) && (s === up || inBeam(m.at)))
+      || this.hairpinsBeside(s).some((h) => h.above && near(h.to) && (s === up || crosses(h))));
   }
 
   /**
