@@ -13,7 +13,7 @@ Published npm package: SVG music notation. Two independent renderers and a Music
 ## Commands
 
 ```bash
-npm test                                   # 3297 jest tests in 181 suites (jsdom), about 30 s. Keep them green
+npm test                                   # 3310 jest tests in 181 suites (jsdom), about 30 s. Keep them green
 npx jest src/score/__tests__/slur-shape    # one topic
 npm run build                              # empties dist/, babel per file (ESM), tsc for .d.ts
 cd dev && npm install && npm run dev       # playground; score.html opens MusicXML files

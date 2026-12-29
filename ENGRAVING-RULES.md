@@ -64,6 +64,9 @@ What `ScoreRenderer` does and by which numbers. For maintainers of `src/score/`;
 | a tempo mark or heading and the staff above it | 4.0 to its lines, 2.0 to its ink |
 | two systems | 1.1 x the widest gap between staves in either |
 
+- **Two parts under one name.** Two unnamed parts that are all there is under one named bracket stand as close as the staves of one instrument. (`areHands`)
+- **Octave line of a lower hand.** It is no nearer to the upper staff's lines than to its own, up to 4.0; the staves open for it, also where a beam joins them elsewhere in the line. (`inkBetween`)
+
 - A family is a group with more than one player. In one family, gaps that differ by less than 1.9 become equal, players and hands counted apart. In a longer chain of sizes the way with the fewest sizes and the smallest steps is taken. (`GAP_ALIKE`, `evenOut`)
 - Between the hands of one instrument a mark may be for both, so the rule about the next player's lines does not hold there.
 
@@ -230,7 +233,7 @@ What `ScoreRenderer` does and by which numbers. For maintainers of `src/score/`;
 - A grace note in parentheses at a trill names the other note and stands right after the trilled one.
 - **Breath mark**: 0.45 above the staff, at the end of the note's time: 0.6 before the next ink, 1.0 before a barline. With much room it stands midway, but no farther than 2.0 from the next ink.
 - **Caesura**: 0.6 before the next ink or barline.
-- **Harmonic diamonds, string letters, finger numbers**: centred on their note, 0.6 from its ink. Letters below stand in a row, 3.5 deeper than usual at most.
+- **Harmonic diamonds, string letters, finger numbers**: centred on their note, 0.6 from its ink. The diamond of a beamed note without a stem stands at its head, below the beam, if there is room; a slur there goes round the end of the beam. Letters below stand in a row, 3.5 deeper than usual at most.
 
 ## Dynamics and hairpins
 
