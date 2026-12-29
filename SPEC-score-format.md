@@ -4,13 +4,15 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 
 - `ScoreRenderer` draws all of it.
 - `NotationRenderer` skips the new markers and ignores the new fields.
-- `importMusicXml(xml)` returns `{ song, report }`; `report.gaps` lists what the file has that the format does not. Texts that the file puts on the page (`<credit>`) become footnotes, or texts of the staff and beat they are nearest to.
+- `importMusicXml(xml)` returns `{ song, report }`; `report.gaps` lists what the file has that the format does not. Texts that the file puts on the page (`<credit>`) become the title block, titles of movements, footnotes, or texts of the staff and beat they are nearest to. What page 1 prints as title, subtitle and names goes before what the file says about itself (`<work>`, `<identification>`).
 
 ## Song
 
 | Field | Meaning |
 | --- | --- |
-| `title`, `subtitle`, `composer`, `arranger` | printed above the first system |
+| `title`, `subtitle`, `composer`, `arranger`, `lyricist` | printed above the first system: title and subtitle in the middle, names at the right, the lyricist at the left. `\n` breaks a line |
+| `titleBold` | `false`: title and names are not bold |
+| `subtitleSize` | type size of the subtitle in staff spaces, 3.5 without it; the title has 4.7 |
 | `footnotes[]` | `{ text, mark?, from?, to? }`: `text` a string or runs as in a text marker, with its own line breaks where they fit; `mark` the asterisks it explains, those the text begins with by default. Printed below the last system with a text that has this mark in the bars `from` to `to` (0-based), or else below bar `to` |
 | `measures[]` | the bar grid, when bars are not all one length |
 | `voices[]` | as before, plus the fields below |
@@ -21,7 +23,7 @@ The song format shared by resound-notation, resound-sound and resound-harmony, e
 | `keyCancel: 'empty'` | naturals at a key change only where the new key has no signs; see Key changes. No file says so: set it after the import |
 | `measureNumbers: 'above' \| 'below'` | a number for every bar, outside the system; without it, one at every line start |
 
-`measures[i]`: `{ beats, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative.
+`measures[i]`: `{ beats, title?, number?, time?, timeText?, timeHidden?, timeSymbol?, barline?, barlineLeft?, repeatStart?, repeatEnd?, endings? }`. `beats` is in quarter notes and is authoritative. `title` is that of a movement: the bar begins a line, under its title.
 
 Voice: `keyMode` (`'minor'` where the opening key is one; without it, `'major'`), `name`, `abbreviation` (`\n` breaks a line), `lines` (staff lines), `size` (0.75 = cue-size staff), `transpose { diatonic, chromatic }`, `extraStaff` (a staff printed only in systems where it has notes, rests or words). Pitches are written pitches.
 

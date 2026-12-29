@@ -1404,8 +1404,9 @@ const HEAD_LOST = 2;
  * would squeeze its line below TIGHTEST goes to the next, even if one bar is left alone.
  * No line ends inside a beam that runs over the barline where another way is nearly as good,
  * nor so soon after a mark of the tempo that it has to begin over the bar before its own.
+ * A bar that `begins` a movement begins a line.
  */
-export function breakSystems(sizes, available) {
+export function breakSystems(sizes, available, begins) {
   const n = sizes.length;
   const fixed = (i, first) => sizes[i].lead + sizes[i].tail + (first ? 0 : sizes[i].head);
   const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
@@ -1440,7 +1441,7 @@ export function breakSystems(sizes, available) {
     let ideal = 0;
     let least = 0;
     let fix = 0;
-    for (let j = i; j < n; j += 1) {
+    for (let j = i; j < n && (j === i || !begins(j)); j += 1) {
       ideal += airy[j];
       least += tight[j];
       fix += fixed(j, j === i);

@@ -1110,8 +1110,9 @@ export function importMusicXml(xml) {
   }
   const shownParts = parts.filter((part) => !isSpacer(part));
   returnHairpins(shownParts, measures);
-  const { footnotes, texts } = readPageTexts(root, shownParts, report, (d, beside) => readRuns(d, beside, report, 'page'));
+  const { heading, movements, footnotes, texts } = readPageTexts(root, shownParts, report, (d, beside) => readRuns(d, beside, report, 'page'));
   for (const { part, mi, beat, staff, element } of texts) part.measures[mi].markers.push({ beat, staff, element });
+  for (const { mi, title } of movements) measures[mi].title = title;
 
   const voices = [];
   const voiceIdsByPart = new Map();
@@ -1256,14 +1257,17 @@ export function importMusicXml(xml) {
   const misc = ident && child(ident, 'miscellaneous');
   const subtitle = misc && childrenOf(misc, 'miscellaneous-field').find((f) => f.attrs.name === 'subtitle');
   const title = (work && childText(work, 'work-title')) || childText(root, 'movement-title');
+  // What the page prints goes before what the file says about itself; of names, if it prints any.
+  const named = heading.composer || heading.arranger || heading.lyricist;
+  const names = Object.fromEntries(['composer', 'arranger', 'lyricist'].map((type) => [type, creator(type)]).filter(([, name]) => name));
   const lineWidths = readLineWidths(defaults);
   const lyricSize = readLyricSize(defaults);
   const measureNumbers = readMeasureNumbers(childrenOf(root, 'part'));
   const song = {
     ...(title ? { title } : {}),
-    ...(subtitle && subtitle.text.trim() ? { subtitle: subtitle.text.trim() } : {}),
-    ...(creator('composer') ? { composer: creator('composer') } : {}),
-    ...(creator('arranger') ? { arranger: creator('arranger') } : {}),
+    ...(!heading.title && subtitle && subtitle.text.trim() ? { subtitle: subtitle.text.trim() } : {}),
+    ...(named ? {} : names),
+    ...heading,
     ...(measures[0] && measures[0].time ? { timeSignature: measures[0].time } : {}),
     ...(largeTime ? { timeDisplay: 'large', timeSize: largeTime } : {}),
     ...(Object.keys(lineWidths).length ? { lineWidths } : {}),

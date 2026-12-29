@@ -1,9 +1,10 @@
 /**
- * Texts that a file puts on the page and not at a note (<credit>): footnotes
- * and playing instructions. Titles, names and other page furniture stay out.
+ * Texts that a file puts on the page and not at a note (<credit>): titles and names,
+ * footnotes and playing instructions. Other page furniture stays out.
  */
 import { child, childrenOf, childText } from './xml.js';
 import { noteRoom } from '../lib/noteRoom.js';
+import { TITLE, isMovement, readTitleBlock } from './titleBlock.js';
 
 const FOOTNOTE = /^(\*{1,2})\s*[^\s*]/;
 const ASTERISK = /^\*{1,2}$/;
@@ -22,7 +23,6 @@ const METER = 30;
 const LEAD = 30; // from a barline to the first note
 const BESIDE = 20; // an asterisk stands so far right of what it marks
 const NEAR = 110; // a text farther from every staff belongs to the page
-const TITLE = 2.6; // staff spaces: type so large is a title
 const LEADING = 11; // from line to line, for a staff space of type
 
 const num = (v, d = 0) => (v === undefined || v === '' ? d : Number(v));
@@ -40,18 +40,29 @@ function readPages(partEl) {
   return pages;
 }
 
-/** The texts of all pages, but for titles, names, page numbers and whatever comes back on other pages. */
+/** The texts of all pages, but for notices. */
 function readCredits(root, readRuns) {
-  const credits = childrenOf(root, 'credit').map((c) => {
+  return childrenOf(root, 'credit').map((c) => {
     const texts = childrenOf(c, 'credit-words');
     const runs = texts.flatMap((d) => readRuns(d, texts));
     const { attrs } = texts[0] || { attrs: {} };
     return {
-      page: num(c.attrs.page, 1), typed: Boolean(child(c, 'credit-type')), runs, words: runs.map((r) => r.text || '').join('').trim(), x: num(attrs['default-x'], NaN), y: num(attrs['default-y'], NaN),
+      page: num(c.attrs.page, 1),
+      type: childText(c, 'credit-type'),
+      runs,
+      words: runs.map((r) => r.text || '').join('').trim(),
+      light: attrs['font-weight'] === 'normal',
+      align: attrs.halign || attrs.justify || 'left',
+      x: num(attrs['default-x'], NaN),
+      y: num(attrs['default-y'], NaN),
     };
-  });
+  }).filter((c) => c.words && !NOTICE.test(c.words));
+}
+
+/** Those that belong to the music: no page numbers, nor what comes back on other pages. */
+function musicOf(credits, used) {
   const comesBack = (c) => credits.some((o) => o.page !== c.page && o.words === c.words);
-  return credits.filter((c) => c.words && !c.typed && !NOTICE.test(c.words) && (ASTERISK.test(c.words) || !comesBack(c)));
+  return credits.filter((c) => !c.type && !used.includes(c) && (ASTERISK.test(c.words) || !comesBack(c)));
 }
 
 /** The margins of the page, and where the first staff is. */
@@ -100,25 +111,34 @@ function joinOctave({ part, mi, beat, staff, element }) {
 const nearest = (list, far) => list.reduce((best, o) => (far(o) < far(best) ? o : best));
 
 /**
- * The footnotes and the instructions of a file: `footnotes` for the song, each
- * with the bars of its page, and `texts` with the bar, beat and staff they are at.
+ * The title block of a file, its footnotes and its instructions: `heading` and `footnotes`
+ * for the song, each note with the bars of its page, `movements` with the bar their title is
+ * over, and `texts` with the bar, beat and staff they are at.
  */
 export function readPageTexts(root, parts, report, readRuns) {
   const footnotes = [];
+  const movements = [];
   const texts = [];
   const pages = readPages(child(root, 'part'));
   const sheet = readSheet(child(root, 'defaults'));
   const staves = parts.flatMap((part) => Array.from({ length: part.staffCount }, (_, k) => ({ part, staff: k + 1 })));
   // What stands in the middle of the page is a title or a notice.
   const inMiddle = (x) => [sheet.left + sheet.right, sheet.width].some((w) => Math.abs(x - w / 2) < 2);
-  for (const { page, runs, words, x, y } of readCredits(root, readRuns)) {
+  const credits = readCredits(root, readRuns);
+  const { song: heading, used } = readTitleBlock(credits, sheet);
+  for (const credit of musicOf(credits, used)) {
+    const { page, runs, words, x, y } = credit;
     const systems = pages[page - 1];
     const size = runs[0].size || 2;
     const [, mark] = FOOTNOTE.exec(words) || [];
     if (mark && systems) footnotes.push({ text: runs, mark, from: systems[0].first, to: systems[systems.length - 1].last });
-    else if (systems && sheet && staves.length && size < TITLE && x > sheet.left && x < sheet.right && !inMiddle(x)) {
-      const top = sheet.top - (page === 1 ? sheet.first : TOP);
-      const drop = systems.length > 1 ? (top - sheet.bottom - LAST - PITCH * (staves.length - 1)) / (systems.length - 1) : 0;
+    if (mark || !systems || !sheet || !staves.length) continue; // eslint-disable-line no-continue
+    const top = sheet.top - (page === 1 ? sheet.first : TOP);
+    const drop = systems.length > 1 ? (top - sheet.bottom - LAST - PITCH * (staves.length - 1)) / (systems.length - 1) : 0;
+    if (isMovement(credit, sheet)) {
+      const { first } = nearest(systems, (system) => Math.abs(top - systems.indexOf(system) * drop - y));
+      if (first) movements.push({ mi: first, title: words });
+    } else if (size < TITLE && x > sheet.left && x < sheet.right && !inMiddle(x)) {
       const middle = y - (words.split('\n').length * size * LEADING) / 2;
       const places = systems.flatMap((system, i) => staves.map((s, k) => ({ ...s, system, y: top - i * drop - k * PITCH - STAFF / 2 })));
       const place = nearest(places, (p) => Math.abs(p.y - middle));
@@ -132,5 +152,5 @@ export function readPageTexts(root, parts, report, readRuns) {
       if (!ASTERISK.test(words) || !joinOctave(text)) texts.push(text);
     }
   }
-  return { footnotes, texts };
+  return { heading, movements, footnotes, texts };
 }

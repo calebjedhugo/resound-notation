@@ -18,6 +18,7 @@ import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
 } from './brackets.js';
 import { textWidth } from './metrics.js';
+import { titleBlock, movementTitle } from './titles.js';
 import { footnoteBar, footnoteBlock, FOOTNOTE_AIR } from './footnotes.js';
 import { noteMarkOf } from '../lib/noteMarks.js';
 import { defsOf, lineSvg, openSvg } from './svgText.js';
@@ -125,7 +126,7 @@ export class ScoreRenderer {
    *   default (1 without a window): no line gets thinner than the screen can show
    * @param {boolean} [options.measureNumbers=true] - at every line start, or at every
    *   bar if the song's own `measureNumbers` says so
-   * @param {boolean} [options.title=true] - print title and composer
+   * @param {boolean} [options.title=true] - print title, names and the titles of movements
    * @param {boolean} [options.virtualize] - `render()` keeps only the lines near the window
    *   in the page; by default for scores of more than 4000 notes and rests
    * @param {(change: {added: SVGGElement[], removed: SVGGElement[]}) => void} [options.onLines] -
@@ -889,15 +890,15 @@ export class ScoreRenderer {
     this.used = new Set();
     this.pixels = k * (this.options.pixelRatio || globalThis.devicePixelRatio || 1);
     const usable = width - 4;
-    const systems = this.options.lineBreaks ? this.fixedSystems() : breakSystems(this.sizes, (i, last) => usable - this.preludeWidth(i, last) - this.nameWidth(i === 0));
+    const systems = this.options.lineBreaks ? this.fixedSystems()
+      : breakSystems(this.sizes, (i, last) => usable - this.preludeWidth(i, last) - this.nameWidth(i === 0), (i) => Boolean(this.model.bars[i].title));
     const options = { ...this.options }; // lines may be drawn after a change in them
-    const heading = [];
-    const start = this.options.title && (this.song.title || this.song.composer) ? this.drawTitle(heading, width) : 0;
+    const { svg: heading, height: start } = titleBlock(this.options.title ? this.song : {}, width);
     const drawers = systems.map((range) => new SystemDrawer(this, range, options).prepare(usable));
     this.shareSpanners(drawers);
     this.breakHairpins(drawers);
     const lines = drawers.map((drawer, i) => ({ drawer, ...this.songBars(systems[i]) }));
-    return { k, right: width, usable, used: this.used, heading: heading.join(''), start, lines };
+    return { k, right: width, usable, used: this.used, heading, start, lines };
   }
 
   /** Draws one line of a plan. The lines may come in any order. */
@@ -906,6 +907,12 @@ export class ScoreRenderer {
     const sys = { ...drawer.draw(usable), firstBar, lastBar };
     const ratio = (right - 4) / sys.right;
     const scale = ratio > 0.999 ? 1 : ratio;
+    const { title } = drawer.bars[0].bar;
+    if (title && this.options.title) {
+      const over = movementTitle(title, usable);
+      sys.svg = `<g transform="translate(0 ${Math.round(sys.top)}) scale(${(1 / scale).toFixed(4)})">${over.svg}</g>${sys.svg}`;
+      sys.top -= over.height / scale;
+    }
     const x = this.nameWidth(false);
     const notes = this.footnotes.filter(({ bar }) => bar >= firstBar && bar <= lastBar)
       .map(({ note }) => ({ x, ...footnoteBlock(note, usable - x, (runs) => drawer.textLine(runs)) }));
@@ -937,25 +944,9 @@ export class ScoreRenderer {
   fixedSystems() {
     const n = this.sizes.length;
     const holding = (b) => this.model.bars.findIndex((_, i) => this.songBars([i, i]).lastBar >= b);
-    const starts = [...new Set([0, ...this.options.lineBreaks.filter((b) => b >= 0).map(holding)])].filter((b) => b >= 0).sort((a, b) => a - b);
+    const movements = this.model.bars.flatMap((bar, i) => (bar.title ? [i] : []));
+    const starts = [...new Set([0, ...movements, ...this.options.lineBreaks.filter((b) => b >= 0).map(holding)])].filter((b) => b >= 0).sort((a, b) => a - b);
     return starts.map((b, i) => [b, (starts[i + 1] ?? n) - 1]);
-  }
-
-  drawTitle(parts, width) {
-    const { title, subtitle, composer, arranger } = this.song;
-    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    let y = 0;
-    const centre = (text, size, extra = '') => {
-      const fit = Math.min(size, (size * (width - 40)) / textWidth(text, size));
-      y += fit * 1.15;
-      parts.push(`<text x="${width / 2}" y="${Math.round(y)}" font-size="${Math.round(fit)}" text-anchor="middle"${extra}>${esc(text)}</text>`);
-    };
-    if (title) centre(title, 84, ' class="title"');
-    if (subtitle) centre(subtitle, 44, ' class="subtitle"');
-    for (const c of [composer, arranger && (/^\s*arr(\.|\s|ang)/i.test(arranger) ? arranger : `arr. ${arranger}`)]) {
-      if (c) { y += 46; parts.push(`<text class="composer" x="${width - 6}" y="${Math.round(y)}" font-size="36" text-anchor="end">${esc(c)}</text>`); }
-    }
-    return y + 50;
   }
 
   /** The SVG as a string, for a server or a file. */
@@ -1141,7 +1132,7 @@ function gatherRests(model, unasked) {
   const { bars, staves } = model;
   if (!unasked && !bars.some((b) => b.multiRest)) return;
   const all = (k, quality) => staves.every((s) => s.bars[k][quality]);
-  const joins = (k) => !bars[k].multiRest && !bars[k].time && !bars[k].hasKeyChange && !bars[k].repeatStart && !bars[k].endings
+  const joins = (k) => !bars[k].multiRest && !bars[k].title && !bars[k].time && !bars[k].hasKeyChange && !bars[k].repeatStart && !bars[k].endings
     && !staves.some((s) => s.bars[k].clefBefore) && !bars[k - 1].staffBarlines && (!bars[k - 1].barline || bars[k - 1].barline === 'single') && !bars[k - 1].repeatEnd;
   const keep = [];
   for (let i = 0; i < bars.length; i += 1) {
