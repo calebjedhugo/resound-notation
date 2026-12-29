@@ -100,6 +100,14 @@ describe('rolled chords written as a wavy glissando', () => {
     expect(past[0]).toBeCloseTo(past[1], 0);
   });
 
+  test('the wave keeps clear of ledger lines, which reach past the heads', () => {
+    const gap = (low) => {
+      const div = draw(oneStaff([[q(low, start('wavy')), q('G4'), q('C5', stop('wavy'))], rest(), rest('1/2')]));
+      return ink(div, 'note-head')[0].x - waves(div)[0].x;
+    };
+    expect(gap('C4') - gap('E4')).toBeCloseTo(3, 0);
+  });
+
   test('several starts and stops in one chord give one wave', () => {
     const both = (id1, id2) => ({ gliss: [{ ...start('wavy', id1).gliss }, { ...stop('wavy', id2).gliss }] });
     const div = draw(oneStaff([[q('C4', both('g1', 'g2')), q('E4'), q('G4', both('g2', 'g1'))], rest('1/2'), rest()]));

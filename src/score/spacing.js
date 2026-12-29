@@ -145,6 +145,7 @@ const LINE_ROOM = 70;
 // A rolled chord's wave: its centre, and the room it takes, left of all other ink.
 const ROLL_X = 14;
 const ROLL_ROOM = 18;
+const ROLL_LEDGER = 4; // so much nearer it may come to a ledger line than to a head
 // A glissando: clear of the note on either side, and never shorter than this.
 export const GLISS_GAP = 7;
 const GLISS_MIN = 30;
@@ -578,7 +579,7 @@ function layoutStack(entries) {
   // A wave across staves stands clear of the chord on each; see measureBar.
   for (const roll of new Set(entries.flatMap((e) => e.rolls || []))) {
     const { size } = entries[0].staff;
-    roll.left = Math.min(left * size, roll.left === undefined ? Infinity : roll.left);
+    roll.left = Math.min(left * size, (ledgerL + ROLL_LEDGER) * size, roll.left === undefined ? Infinity : roll.left);
     roll.x = roll.left - ROLL_X;
     left = (roll.left - ROLL_ROOM) / size;
   }

@@ -64,3 +64,17 @@ test('a plain x is taller than wide, and ring and strokes are not thinner than t
   const [, from, to] = /^M0 -([\d.]+)V-([\d.]+)L/.exec(outline('x')).map(Number);
   expect((from - to) / Math.SQRT2 / 250).toBeCloseTo(0.146, 2); // a stroke at 45 degrees, cut upright
 });
+
+test('the strokes of a breve are two spaces tall, so that those of a fifth join, and marks stand clear of them', () => {
+  const notes = [['G4', 'D5'].map((pitch) => ({ pitch, length: '2/1', articulation: 'accent' }))];
+  const { body } = new ScoreRenderer().setSong({ timeSignature: [8, 4], voices: [{ clef: 'treble', keySignature: 'C', notes }] }).layout(600);
+  const ink = (cls) => [...body.matchAll(new RegExp(`<use [^>]*class="${cls}"[^>]*>`, 'g'))].map(([use]) => {
+    const b = box(/#rs-([^"]+)"/.exec(use)[1]);
+    return { y0: num(use, 'y') + b.y0, y1: num(use, 'y') + b.y1 };
+  }).sort((a, b) => a.y0 - b.y0);
+  const [upper, lower] = ink('note-head');
+  expect((upper.y1 - upper.y0) / SP).toBeCloseTo(2, 1);
+  expect(lower.y0 - upper.y1).toBeLessThan(1);
+  const [accent] = ink('articulation');
+  expect(accent.y1 < upper.y0 || accent.y0 > lower.y1).toBe(true);
+});
