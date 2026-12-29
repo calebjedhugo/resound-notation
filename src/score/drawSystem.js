@@ -2696,7 +2696,8 @@ export class SystemDrawer {
         if (stacks[0] && d * (other[1] - one[1]) > STACK_SLOPE * (other[0] - one[0])) break;
         const { shape, ink } = bend(one, other, stacks.filter(Boolean));
         const own = stacks.map((stack, i) => Boolean(stack && shift[i]) && this.meetsOwn(shape, ends[i].e, !i, off(ends[i])));
-        const hit = stacks.map((stack, i) => Boolean(stack) && ((!i && own[0]) || this.meets(this.slurPoints(...shape), stack, off(ends[i]))));
+        const points = this.slurPoints(...shape, 1);
+        const hit = stacks.map((stack, i) => Boolean(stack) && ((!i && own[0]) || this.meets(points, stack, off(ends[i]))));
         if (!hit.includes(true)) {
           if (!this.slurClean(shape, ink, one, other, this.plainBow(from, to)) || meetsHead(shape) || own[1]) break;
           if (cleared) cleared.add(q);
@@ -3021,12 +3022,12 @@ export class SystemDrawer {
     };
   }
 
-  /** Points of that edge. */
-  slurPoints(from, to, up, h1, h2) {
+  /** Points of that edge, about `step` apart. */
+  slurPoints(from, to, up, h1, h2, step = 5) {
     const [x1, y1, x2, y2] = this.bow(from, to, up, h1, h2);
     const [xa, ya] = from;
     const [xz, yz] = to;
-    return bezier(Math.max(12, Math.ceil((xz - xa) / 5))).map((k) => [k[0] * xa + k[1] * x1 + k[2] * x2 + k[3] * xz, k[0] * ya + k[1] * y1 + k[2] * y2 + k[3] * yz, k[4]]);
+    return bezier(Math.max(12, Math.ceil((xz - xa) / step))).map((k) => [k[0] * xa + k[1] * x1 + k[2] * x2 + k[3] * xz, k[0] * ya + k[1] * y1 + k[2] * y2 + k[3] * yz, k[4]]);
   }
 
   /** Height of the control points of a slur that has nothing in its way, or only ties (`tied`). */

@@ -151,6 +151,20 @@ describe('accents, slurs and ties', () => {
     expect(slurs[0].ya).toBeGreaterThan(marks[0].y1);
   });
 
+  test.each([280, 320])('a steep short slur beside an accent does not graze its point, at %i px', (width) => {
+    // The least distance from the slur to the two strokes of the accent, which meet at its right end.
+    const near = (arc, m) => Math.min(...[m.y0, m.y1].flatMap((y0) => arc.points.map((p) => {
+      const [dx, dy] = [m.x1 - m.x0, (m.y0 + m.y1) / 2 - y0];
+      const t = Math.max(0, Math.min(1, ((p.x - m.x0) * dx + (p.y - y0) * dy) / (dx * dx + dy * dy)));
+      return Math.hypot(p.x - m.x0 - t * dx, p.y - y0 - t * dy);
+    })));
+    for (const [first, last] of [['F4', 'B3'], ['D4', 'G3'], ['E4', 'B3'], ['F4', 'C4']]) {
+      const notes = [e8(first, { articulation: 'accent', ...slur('start') }), e8(last, slur('stop')), ...Array.from({ length: 6 }, () => e8('B4'))];
+      const { marks, slurs } = draw(song(voice(notes)), width);
+      expect(near(slurs[0], marks[0])).toBeGreaterThan(0.2 * SP);
+    }
+  });
+
   test('over a run with an accent on every note the slur goes outside them all', () => {
     const notes = ['C5', 'D5', 'E5'].map((pitch, i) => q(pitch, { ...down, articulation: 'accent', ...(i === 1 ? {} : slur(i ? 'stop' : 'start')) }));
     const { marks, slurs } = draw(song(voice([...notes, q('B4')])));
