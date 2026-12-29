@@ -89,6 +89,18 @@ describe('the bracket of a tuplet', () => {
     expect(slope(bracketOf(['F4', 'A4', 'F4'], width))).toBeCloseTo(0, 5);
   });
 
+  test.each(WIDTHS)('climbs 1.5 spaces at most, however long and wide its leap, at %i px', (width) => {
+    const long = { tuplet: [3, 2], notes: [{ pitch: 'C4', length: '1/2' }, { pitch: 'G4', length: '1/2' }, { pitch: 'B5', length: '1/2' }] };
+    const { brackets: [b] } = draw(song([long]), width);
+    expect(b.y0 - b.y1).toBeGreaterThan(SP);
+    expect(b.y0 - b.y1).toBeLessThanOrEqual(1.5 * SP + 0.2);
+  });
+
+  test('is level under high notes whose stems all end on the middle line', () => {
+    const { brackets: [b] } = draw(song([triplet([quarter('F6'), quarter('D6'), quarter('C6')]), rest('1/2')]), 1000);
+    expect(b.y1).toBeCloseTo(b.y0, 1);
+  });
+
   test('is level where a rest begins it', () => {
     const { brackets: [b] } = draw(song([triplet([rest('1/4'), quarter('D4'), quarter('A4')]), rest('1/2')]), 1000);
     expect(slope(b)).toBeCloseTo(0, 5);
@@ -121,6 +133,15 @@ describe('the bracket of a tuplet', () => {
     expect(below(['D5', 'E4'])).toBe(true);
     expect(below(['E4', 'D5'])).toBe(false);
   });
+});
+
+test.each(['above', 'below'])('a number without beam or bracket stands at the slur over its notes, %s', (slurSide) => {
+  const pitch = slurSide === 'above' ? 'D5' : 'G4';
+  const { numbers: [three], slurs: [slur], heads } = draw(song([triplet([quarter(pitch, from(1, { slurSide })), quarter(pitch), quarter(pitch, to(1))], { bracket: false }), rest('1/2')]), 1000);
+  const y = slur.yAt(middle(three));
+  if (slurSide === 'above') expect(three.y1).toBeLessThan(y); else expect(three.y0).toBeGreaterThan(y);
+  expect(Math.abs(middle(three) - middle(heads[1]))).toBeLessThan(2);
+  expect(Math.min(Math.abs(three.y1 - y), Math.abs(three.y0 - y))).toBeLessThan(SP);
 });
 
 describe('a tuplet beamed between two staves', () => {

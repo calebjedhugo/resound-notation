@@ -163,6 +163,8 @@ const BRACKET_STAFF = SP; // and to the staff
 const BRACKET_HOOK = 0.5 * SP;
 const BRACKET_GAP = 0.35 * SP; // on both sides of the number
 const BRACKET_SLOPE = Math.tan(Math.PI / 18); // the steepest: 10 degrees
+const BRACKET_RISE = 1.5 * SP; // and the most it climbs, however long
+const LEVEL_ENDS = 0.3 * SP; // stems whose ends differ by less, as in one beam, end level
 const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
 const BAR_NUMBER = {
   size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, music: 1.6 * SP, past: 2.8 * SP, apart: 2.5 * SP, // and where every bar has one; `music` is the white over one under the notes, their ties and their marks, `past` is how far the row goes out for dynamics beside a number, `apart` keeps the next system farther off than their own
@@ -3238,8 +3240,11 @@ export class SystemDrawer {
       const cross = beam && this.crossBeams.find((c) => c.beam === beam && !c.split);
       const ups = notes.filter((e) => !e.stemDown).length * 2 - notes.length;
       const ofVoice = lead.forced && !lead.alone && !lead.stemSide && (ups || !notes.some((e) => e.beam && e.beam.cross));
+      const bracket = !(beam && beam.entries.length === vis.length) && el.bracket !== false;
+      // Without a beam or a bracket only a slur over just these notes shows which the number counts: it stands there.
+      const arch = !beam && !bracket && this.spanners.slurs.find((q) => q.from.e === vis[0] && q.to.e === vis[vis.length - 1]);
       // Most stems decide; if as many go up as down, the song, else the first of them.
-      const above = ofVoice ? lead.forced === 'up' : ups ? ups > 0 : el.side ? el.side === 'above' : !lead.stemDown;
+      const above = arch ? arch.up : ofVoice ? lead.forced === 'up' : ups ? ups > 0 : el.side ? el.side === 'above' : !lead.stemDown;
       const scale = notes.length && notes.every((e) => e.cue) ? CUE : 1;
       const text = String(el.tuplet[0]) + (el.number === 'both' ? `:${el.tuplet[1]}` : '');
       const last = vis[vis.length - 1];
@@ -3250,7 +3255,7 @@ export class SystemDrawer {
         x: (x0 + x1) / 2,
         w: [...text].reduce((w, c) => w + this.digitWidth(c), 0) * scale,
         tall: NUMBER_TALL * scale,
-        bracket: !(beam && beam.entries.length === vis.length) && el.bracket !== false,
+        bracket,
         from: entries[0].at,
         to: end.at + end.dur,
         shows: notes.length + (beam ? 100 : 0),
@@ -3335,21 +3340,24 @@ export class SystemDrawer {
 
   /**
    * How far a bracket climbs from its first note to its last: as far as the heads
-   * on its side, or as the stems there, if these climb the same way but less. If
-   * the stems are level or climb the other way, heads only a step apart give a
-   * level bracket. So does a rest at one end, or a note of another staff.
+   * on its side, or as the stems there, if these climb the same way but less. It is
+   * level if both stems are on its side and end level, and if a rest is at one end, or
+   * a note of another staff. If the stems do not climb with them, heads only a step
+   * apart give a level bracket too.
    */
   bracketRise(s, { vis, above }) {
     const outer = (ys) => (above ? Math.min(...ys) : Math.max(...ys));
     const ends = [vis[0], vis[vis.length - 1]].map((e) => {
       const heads = (e.rest ? [] : e.heads).filter((h) => h.note.staff === s.staff).map((h) => h.y);
       const stem = e.stemTip !== undefined && e.stemDown !== above && !(e.beam && e.beam.cross) ? [e.stemTip] : [];
-      return heads.length ? [outer(heads), outer([...heads, ...stem])] : null;
+      return heads.length ? { head: outer(heads), ink: outer([...heads, ...stem]), stem: stem.length > 0 } : null;
     });
     if (ends.includes(null)) return 0;
-    const [heads, ink] = [0, 1].map((k) => ends[1][k] - ends[0][k]);
-    if (heads * ink < SP) return Math.abs(heads) > SP / 2 + 1 ? heads : 0;
-    return Math.abs(heads) < Math.abs(ink) ? heads : ink;
+    const [heads, ink] = ['head', 'ink'].map((k) => ends[1][k] - ends[0][k]);
+    if (ends.every((e) => e.stem) && Math.abs(ink) < LEVEL_ENDS) return 0;
+    const along = Math.abs(heads) > SP / 2 + 1 ? heads : 0;
+    const rise = heads * ink < SP ? along : Math.abs(heads) < Math.abs(ink) ? heads : ink;
+    return Math.max(-BRACKET_RISE, Math.min(BRACKET_RISE, rise));
   }
 
   /** A bracket with its number, clear of all ink from its first note to its last. */
