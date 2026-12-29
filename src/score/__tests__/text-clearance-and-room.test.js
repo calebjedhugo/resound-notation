@@ -154,3 +154,18 @@ test('words below keep off the dot of a low note', () => {
   expect(x).toBeLessThan(dot.x + 8);
   expect(y - 0.72 * TYPE - (dot.y + 4)).toBeGreaterThanOrEqual(0.8 * SP - 0.1);
 });
+
+test('words that begin right behind the dot of a low note stand under it', () => {
+  const dotted = '<note><pitch><step>G</step><octave>3</octave></pitch><duration>192</duration><voice>1</voice><type>half</type><dot/></note>';
+  const music = song([words('sempre', 'below').replace('</direction>', '<offset>23</offset></direction>') + dotted + note('C5'), four('C5')]);
+  const places = Array.from({ length: 60 }, (_, i) => {
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [0] }).toSvg(music, 340 + 4 * i);
+    const [x, y] = numbers(div.querySelector('.text'), 'transform');
+    const [dotX, dotY] = ['x', 'y'].map((name) => Number(div.querySelector('.augmentation-dot').getAttribute(name)));
+    return { past: x - dotX, under: y - 0.72 * TYPE - dotY };
+  });
+  const beside = places.filter(({ past }) => past > 9 && past < 14);
+  expect(beside.length).toBeGreaterThan(0);
+  for (const { under } of beside) expect(under).toBeGreaterThanOrEqual(0.8 * SP);
+});

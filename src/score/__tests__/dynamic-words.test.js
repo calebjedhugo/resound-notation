@@ -74,3 +74,11 @@ test('dashes without a word soon after a dynamic lie on its line', () => {
   expect(rule.y).toBeGreaterThan(dyn.y - SP);
   expect(rule.x0).toBeGreaterThan(dyn.x + SP);
 });
+
+test.each([375, 1000])('"sub." before a dynamic of the next line of music stands only there, at %i px', (width) => {
+  const notes = [n(), n(), n(), n('1/8'), word('sub.'), n('1/8'), p(), ...four()];
+  const { texts, dynamics: [dyn] } = draw(notes, width, { lineBreaks: [0, 1] });
+  expect(texts).toHaveLength(1);
+  expect(texts[0].y).toBeCloseTo(dyn.y, 1);
+  expect(texts[0].x1).toBeLessThan(dyn.x);
+});

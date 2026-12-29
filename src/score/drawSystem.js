@@ -5,14 +5,14 @@
  * set apart, so nothing collides whatever the line breaks are.
  */
 import {
-  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
+  LAYER, layerOf, overTime, runsOf, wordsOf, isHeading, wordsAbove, levelWord, isSeconds, isMode, isGliss, isTitle, isReturn, isModulation, ON_MARK, standsBeside, plainWords, PEDALLING,
 } from './texts.js';
 import { TYPE, NOTE_AIR, NOTE_APART, textSize, measureRuns } from './tempoText.js';
 import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, GLISS_START, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, atLineEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE, BARS_APART, headGap,
+  columnAt, GLISS_GAP, GLISS_START, GLISS_TEXT, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, atLineEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE, BARS_APART, headGap,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -323,7 +323,7 @@ const WAVE_STEP = GLYPHS[WAVE].advance * FU;
 const waveLength = (n) => width(WAVE) + (n - 1) * WAVE_STEP;
 const wavesFor = (length, round = Math.ceil) => Math.max(1, round((length - width(WAVE)) / WAVE_STEP) + 1);
 const ROLL_PAST = 6; // beyond the edge of the outer heads, at least
-const GLISS_TEXT = 26;
+const GLISS_LIFT = 1.5 * SP; // it goes at most so much higher for what is in its way
 /** Left edge of some heads and their accidentals. */
 const leftOf = (x, heads) => Math.min(...heads.map((h) => x + Math.min(h.dx, h.accidental ? h.accidental.dx : 0)));
 const rect = (x, y, w, h) => `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}"/>`;
@@ -3656,27 +3656,34 @@ export class SystemDrawer {
 
   /**
    * The words of a glissando, slanted along its line and centred on it, in the
-   * first free place above; left out where the line is shorter. `ink` is what
-   * they must not touch. Returns the svg and the middle axis of the words.
+   * first free place above. `ink` is what they must not touch. "Glissando" alone is
+   * left out where it is longer than the line or cannot stand near it; words that
+   * say more are always printed, inside the line of music. Returns the svg and
+   * the middle axis of the words.
    */
   glissText(q, ink, [x0, y0], [x1, y1]) {
+    if (!q.text) return null;
     const length = Math.hypot(x1 - x0, y1 - y0);
-    const w = q.text ? textWidth(q.text, GLISS_TEXT) : Infinity;
-    if (w > length) return null;
+    const w = textWidth(q.text, GLISS_TEXT);
+    const spare = isGliss(q.text);
+    if (spare && w > length) return null;
     const [cos, sin] = [(x1 - x0) / length, (y1 - y0) / length];
     const [descent, h] = [GLISS_TEXT * 0.22, GLISS_TEXT * 0.92];
-    const span = [(length - w) / 2, (length + w) / 2];
+    const from = Math.max((this.x0 + this.preludeW - x0) / cos, Math.min((length - w) / 2, (this.x1 - x0) / cos - w));
+    const span = [from, from + w];
     // Each box as seen from the line: how far along it, and how far above.
     const over = ink.map((b) => [[b.x0, b.y0], [b.x0, b.y1], [b.x1, b.y0], [b.x1, b.y1]].map(([x, y]) => [x - x0, y - y0]))
       .map((corners) => ({ along: corners.map(([x, y]) => x * cos + y * sin), up: corners.map(([x, y]) => x * sin - y * cos) }))
       .filter((b) => Math.max(...b.along) > span[0] - 3 && Math.min(...b.along) < span[1] + 3)
       .map((b) => [Math.min(...b.up), Math.max(...b.up)])
       .sort((p, r) => p[0] - r[0]);
-    let up = 0.4 * SP + (q.line === 'wavy' ? 5 : 1.2);
+    const near = 0.4 * SP + (q.line === 'wavy' ? 5 : 1.2);
+    let up = near;
     for (const [low, high] of over) if (low < up + h + 3 && high > up - 3) up = high + 3;
+    if (spare && up > near + GLISS_LIFT) return null;
     const point = (along) => [x0 + along * cos + (up + h / 2) * sin, y0 + along * sin - (up + h / 2) * cos];
     return {
-      svg: `<text class="glissando-text" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(sin, cos) * 180) / Math.PI)})" x="${r1(length / 2)}" y="${r1(-up - descent)}" font-size="${GLISS_TEXT}" font-style="italic" text-anchor="middle">${esc(q.text)}</text>`,
+      svg: `<text class="glissando-text" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(sin, cos) * 180) / Math.PI)})" x="${r1(from + w / 2)}" y="${r1(-up - descent)}" font-size="${GLISS_TEXT}" font-style="italic" text-anchor="middle">${esc(q.text)}</text>`,
       from: point(span[0]), to: point(span[1]), half: h / 2 / cos,
     };
   }
@@ -3857,15 +3864,26 @@ export class SystemDrawer {
   }
 
   /**
-   * The mode to improvise in is the name of a heavy line: of the one that it is written over,
-   * else of one that begins later in its bar, else of one that ends where it is written.
+   * The heavy line that a text belongs to: the one that it is written over, else
+   * one that begins later in its bar, else one that ends where it is written.
    */
-  namesOf(s, l) {
+  lineOf(s, { at, bar }) {
     const lines = this.spanners.durations.get(s.staff) || [];
-    const lineOf = ({ at, bar }) => lines.find((q) => q.from < at + EPS && q.to > at + SNAP)
-      || lines.find((q) => q.from > at && q.from < this.model.bars[bar].start + this.model.bars[bar].beats - EPS && !this.shownEntries(s).some((e) => e.at > at - EPS && e.at < q.from + EPS))
+    const { start, beats } = this.model.bars[bar];
+    return lines.find((q) => q.from < at + EPS && q.to > at + SNAP)
+      || lines.find((q) => q.from > at && q.from < start + beats - EPS && !this.shownEntries(s).some((e) => e.at > at - EPS && e.at < q.from + EPS))
       || lines.find((q) => Math.abs(q.to - at) < SNAP);
-    return this.markers(s, isMode).filter((m) => lineOf(m) === l).sort((p, q) => p.at - q.at);
+  }
+
+  /** The mode to improvise in is the name of a heavy line. */
+  namesOf(s, l) {
+    return this.markers(s, isMode).filter((m) => this.lineOf(s, m) === l).sort((p, q) => p.at - q.at);
+  }
+
+  /** Whether a text under a heavy line repeats one over it: written for two voices, where nothing but the line is left of them. */
+  repeats(s, m) {
+    return !wordsAbove(m.el) && Boolean(this.lineOf(s, m))
+      && this.markers(s, (el) => wordsAbove(el) && wordsOf(el) === wordsOf(m.el)).some((q) => Math.abs(q.at - m.at) < SNAP);
   }
 
   /** Print these names level with their line, where there is neither staff nor ink. Gives back where each of them stands. */
@@ -3959,6 +3977,7 @@ export class SystemDrawer {
   /** "sub." is one mark with the dynamic that it stands before, on the same baseline. */
   leadDynamics(s, items) {
     for (const { m, above, at } of s.staff.words.filter((w) => w.leads)) {
+      if (at > this.end - EPS) s.attached.add(m); // it goes with its dynamic to the next line of music
       const it = items.find((o) => !o.lead && o.above === above && Math.abs(o.at - at) < EPS);
       if (!it) continue; // eslint-disable-line no-continue
       it.lead = this.textItem(runsOf(m.el));
@@ -4675,7 +4694,12 @@ export class SystemDrawer {
         // The next word gives way a little; if that is not enough it takes a line of its own.
         const by = Math.max(0, (word ? word.x1 + SP / 2 : r.x) - next.x);
         if (by > 2 * SP || next.x1 + by > this.wordEnd + EPS) next = undefined;
-        else { next.x += by; next.x1 += by; r.x1 = Math.min(r.x1, next.x - RULE_GAP); }
+        else {
+          next.x += by; next.x1 += by;
+          // Up to a word on the beat where they stop, over whatever barline and signatures stand between.
+          const stop = !r.l.end && next.m.at < r.l.to + SNAP ? Infinity : r.x1;
+          r.x1 = Math.min(stop, next.x - RULE_GAP);
+        }
       }
       const joined = rows.filter((row) => row.includes(word) || row.includes(next) || row.some((t) => t.l && t.l.head === r.l.head));
       joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
@@ -4862,9 +4886,13 @@ export class SystemDrawer {
     // Dashes alone stand where they would with their word: any nearer they look like one more line of the staff.
     if (row.every((t) => t.l && t.l.dash !== 'solid')) wants.push(above ? -WORD_RISE : 80 + WORD_DROP + 0.72 * textSize());
     const base = most(wants);
-    // Words that would run right into the ink of the next note stand clear over it (or under it).
-    const beside = row.filter((t) => t.item).flatMap(({ x1, item }) => edges(s.sky.boxes
-      .filter((b) => !b.label && b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && b.y0 < base + item.low && b.y1 > base + item.low - item.h))
+    // Words that would run right into the ink of the next note stand clear over it (or under it), and so do
+    // those that would begin right at the dots of the one before.
+    const level = (b, item) => !b.label && b.y0 < base + item.low && b.y1 > base + item.low - item.h;
+    const beside = row.filter((t) => t.item).flatMap(({ x, x1, item }) => edges([
+      ...s.sky.boxes.filter((b) => b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && level(b, item)),
+      ...s.dots.filter((b) => b.x1 < x + 2 && b.x1 > x - WORD_AIR && level(b, item)),
+    ])
       .map((y) => baseline(item, y)));
     return most([base, ...beside]);
   }
@@ -4894,7 +4922,7 @@ export class SystemDrawer {
   drawTexts(s) {
     const items = [];
     for (const m of this.markers(s, (el) => (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined) && !isHeading(el))) {
-      if (m.sign || s.attached.has(m) || s.level.has(m)) continue; // eslint-disable-line no-continue
+      if (m.sign || s.attached.has(m) || s.level.has(m) || this.repeats(s, m)) continue; // eslint-disable-line no-continue
       items.push({ m, item: this.fitted(this.textItem(runsOf(m.el))), above: wordsAbove(m.el) });
     }
     const marks = items.map(({ m, item, above }) => {

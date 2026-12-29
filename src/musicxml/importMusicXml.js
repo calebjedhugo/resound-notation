@@ -476,7 +476,7 @@ function readPart(partEl, partId, report, grid, distances, lead) {
     const m = {
       voices: new Map(), markers: [], clefs: [], keys: [], times: [], where,
     };
-    const g = grid[mi] || (grid[mi] = { number: mEl.attrs.number });
+    const g = grid[mi] || (grid[mi] = { number: mEl.attrs.text || mEl.attrs.number }); // `text` is the number to print
     if (mEl.attrs.implicit === 'yes') g.implicit = true;
     let pos = 0;
     let furthest = 0;

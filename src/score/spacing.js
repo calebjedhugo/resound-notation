@@ -15,7 +15,7 @@ import { keySigns } from '../lib/keySignatures.js';
 import { barlinesJoin } from './brackets.js';
 import { runsWidth, textSize } from './tempoText.js';
 import {
-  LAYER, layerOf, overTime, isModulation, ON_MARK, standsBeside, isTitle, runsOf, wordsAbove, levelWord,
+  LAYER, layerOf, overTime, isModulation, ON_MARK, standsBeside, isTitle, runsOf, wordsAbove, levelWord, isGliss,
 } from './texts.js';
 
 const EPS = 1e-4;
@@ -147,6 +147,7 @@ const ROLL_ROOM = 18;
 export const GLISS_GAP = 7;
 const GLISS_MIN = 30;
 export const GLISS_START = 2; // where one that goes on in a new line begins: so far before the end of the signatures' room, half a space after them
+export const GLISS_TEXT = 26; // the size of its words
 const GLISS_ON = 50; // the least of it there: two waves
 // Room after a tied note, so that the tie is long enough to see: over the heads, or between them.
 const TIE_ROOM = 14;
@@ -1054,7 +1055,7 @@ export function measureBar(model, bi) {
   // Clearances between two columns, near or far.
   let lead = LEAD;
   const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
-  for (const { from, to } of glisses) {
+  for (const { from, to, text } of glisses) {
     const closes = to.g && to.g.col !== undefined && to.e.bar === bi;
     if (!closes && from.n !== to.n && Math.abs(from.e.at - to.e.at) < EPS) continue; // eslint-disable-line no-continue
     if (from.g && from.g.after) continue; // eslint-disable-line no-continue
@@ -1062,6 +1063,7 @@ export function measureBar(model, bi) {
     const stacks = staffStacks.flat();
     const a = stacks.find((s) => s.staff === from.e.staff && s.key === key(from));
     const room = GLISS_GAP + GLISS_MIN;
+    const words = a && text && !isGliss(text) ? textWidth(text, GLISS_TEXT) * a.size : 0;
     // Enough of the line shows before the note that its own is tied on to, too.
     const passed = a && from.n && from.n !== to.n && tiedOn(from.n)
       && stacks.find((s) => s.staff === from.e.staff && s.key === Math.round((from.e.beat + from.e.dur) * 4096));
@@ -1074,7 +1076,7 @@ export function measureBar(model, bi) {
     // A fall ends before whatever its staff plays next.
     const z = from.n === to.n ? stacks.find((s) => s.staff === from.e.staff && s.key > key(from))
       : from.e.bar === to.e.bar && stacks.find((s) => s.staff === to.e.staff && s.key === key(to));
-    if (a && z) needs.push([index.get(a.key), index.get(z.key), a.right * a.size - z.left * z.size + room + GLISS_GAP, 0]);
+    if (a && z) needs.push([index.get(a.key), index.get(z.key), a.right * a.size - z.left * z.size + GLISS_GAP + Math.max(GLISS_MIN, words) + GLISS_GAP, 0]);
     // Past the end of the bar the next one adds its own lead.
     else if (a) needs.push([index.get(a.key), Math.min(n, index.get(a.key) + 1), a.right * a.size + room, 0]);
   }

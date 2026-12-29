@@ -126,6 +126,12 @@ describe('measure-numbering in MusicXML', () => {
     expect(read(numbering('none'), numbering('none'))).toBeUndefined();
     expect(read('', '')).toBeUndefined();
   });
+
+  test('a bar with a number to print of its own shows that one', () => {
+    const bar = (attrs) => `<measure ${attrs}><attributes><divisions>1</divisions></attributes><note><rest measure="yes"/><duration>4</duration></note></measure>`;
+    const { song: music } = importMusicXml(`<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P">${bar('number="1" implicit="yes"')}${bar('number="2" text="1"')}${bar('number="3" text="2"')}</part></score-partwise>`);
+    expect(draw(music, 600, { lineBreaks: [0, 1, 2] }).flatMap((s) => s.numbers.map(({ n }) => n))).toEqual([1, 2]);
+  });
 });
 
 describe('the row of the numbers and other marks', () => {

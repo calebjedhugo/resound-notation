@@ -389,6 +389,8 @@ export class ScoreRenderer {
       if (directive) for (const m of words) m.el = { ...m.el, directive: true };
       for (const l of run) Object.assign(l, { system, level, directive });
     }
+    // What such a word asks for lasts from there on, also where a line of music ends between it and its dashes.
+    for (const l of joined) if (l.word && (change(l.word) || playing(l.word)) && l.dash !== 'solid' && !l.begin) l.from = Math.min(l.from, l.word.at);
   }
 
   collectSpanners() {

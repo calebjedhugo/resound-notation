@@ -218,6 +218,14 @@ describe('the mode to improvise in', () => {
     expect(look([four, `${bare}${name('B Ionian', 'above')}${name()}${start()}${unseen(4)}`, `${unseen(4)}${stop}`], 1000).names).toHaveLength(1);
   });
 
+  test('and so are other words there, over the line', () => {
+    const texts = (place) => textsOf(score([four, `${bare}${place.map((p) => name('improvise', p)).join('')}${start()}${unseen(4)}`, `${unseen(4)}${stop}`]), 1000);
+    const [text, ...more] = texts(['above', 'below']);
+    expect(more).toEqual([]);
+    expect(text.y).toBeLessThan(40);
+    expect(texts(['below'])).toHaveLength(1);
+  });
+
   test('stays in the row of the texts where there are staff lines, and so do other words', () => {
     const [text] = look([`${name()}${four}`, `${bare}${start()}${unseen(4)}`, `${unseen(4)}${stop}`], 1000).names;
     expect(text.y).toBeGreaterThan(80 + SP);

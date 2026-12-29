@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
+import { textWidth } from '../metrics.js';
 
 const HEAD = 23.6; // width of a black notehead
 const WAVE = { x0: -2.64, x1: 23.36 }; // ink of one wiggle
@@ -217,10 +218,22 @@ describe('glissandi', () => {
       expect(-num(text, 'y')).toBeGreaterThan(Math.max(8, ...above) + 5);
     });
 
-    test('is left out where the line is shorter', () => {
-      const div = draw(run('a glissando over nothing but the black keys', '1/16'), 300);
-      expect(lines(div)).toHaveLength(1);
-      expect(div.querySelectorAll('.glissando-text')).toHaveLength(0);
+    const falling = (text, extra = {}) => oneStaff([q('A5', { ...extra, gliss: { ...start().gliss, text } }), q('A4', stop()), q('A4'), q('A4')]);
+
+    test('is left out if it only says "glissando" and is longer than the line, or could not stand near it', () => {
+      const crowded = oneStaff([q('A4', { length: '1/2', articulation: 'fermata', gliss: { ...start().gliss, text: 'Glissando' } }), q('F5', { articulation: 'fermata', ...stop() }), q('A4')]);
+      for (const song of [falling('Glissando', { length: '1/16' }), crowded]) {
+        const div = draw(song, 420);
+        expect(lines(div)).toHaveLength(1);
+        expect(div.querySelectorAll('.glissando-text')).toHaveLength(0);
+      }
+    });
+
+    test.each([300, 375, 1000])('that says more is always printed, and has the length of the line, at %i px', (width) => {
+      const div = draw(falling('black key gliss.'), width);
+      const [text] = div.querySelectorAll('.glissando-text');
+      const [g] = lines(div);
+      expect(textWidth(text.textContent, num(text, 'font-size'))).toBeLessThanOrEqual(Math.hypot(g.x1 - g.x0, g.y1 - g.y0) + 1);
     });
   });
 

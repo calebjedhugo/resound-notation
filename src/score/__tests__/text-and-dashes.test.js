@@ -59,6 +59,23 @@ describe('a word and its dashes', () => {
     expect(rules[0].x0 - text('rit.').x).toBeLessThan(4 * SP);
   });
 
+  test.each(WIDTHS)('are led over a barline and a new time to a word on the beat where they stop, at %i px', (width) => {
+    const meter = '<attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>';
+    const [{ text, rules: [rule] }] = draw(song([`${words('rit.')}${dashes('start')}${four('A4')}${dashes('stop')}`, `${meter}${words('a tempo')}${note('A4')}${note('A4')}${note('A4')}`]), width, { lineBreaks: [0] });
+    expect(text('a tempo').x - rule.x1).toBeCloseTo(0.8 * SP, 1);
+  });
+
+  test('but end where the file ends them if notes follow before that word', () => {
+    const [{ text, rules: [rule] }] = draw(song([`${words('rit.')}${dashes('start')}${note('A4')}${note('A4')}${dashes('stop')}${note('A4')}${words('a tempo')}${note('A4')}`]), 1000);
+    expect(text('a tempo').x - rule.x1).toBeGreaterThan(2 * SP);
+  });
+
+  test.each(WIDTHS)('go on from the start of a new line of music that begins between the word and them, at %i px', (width) => {
+    const bars = (late) => song([`${note('A4')}${note('A4')}${note('A4')}${words('rit.')}${note('A4')}`, `${late ? '' : dashes('start')}${note('A4')}${late ? dashes('start') : ''}${note('A4')}${note('A4')}${note('A4')}`, `${four('A4')}${dashes('stop')}`]);
+    const starts = [true, false].map((late) => draw(bars(late), width, { lineBreaks: [0, 1] })[1].rules[0].x0);
+    expect(starts[0]).toBeCloseTo(starts[1], 1);
+  });
+
   test('a word for a change of tempo comes before other texts on the beat', () => {
     const [{ text, rules }] = draw(song([`${words('accel.')}${words('arco')}${note('A4')}${dashes('start')}${four('A4').slice(0, note('A4').length * 3)}`, `${four('A4')}${dashes('stop')}`]), 1000);
     expect(rules[0].y).toBeCloseTo(text('accel.').y - RISE, 1);
