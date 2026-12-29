@@ -101,6 +101,20 @@ describe('the bracket of a tuplet', () => {
     expect(b.y1).toBeCloseTo(b.y0, 1);
   });
 
+  test.each(WIDTHS)('is level under high notes although a slanted beam ends their stems apart, at %i px', (width) => {
+    const beamed = (pitches) => pitches.map((p, i) => n(p, { length: '1/16', beam: ['start', 'continue', 'end'][i] }));
+    const music = song([{ tuplet: [6, 4], bracket: true, notes: [...beamed(['G6', 'A6', 'A6']), ...beamed(['F6', 'F6', 'A6'])] }, ...pad]);
+    const { brackets: [b], beams } = draw(music, width);
+    expect(beams[0].y0 - beams[2].y0).toBeGreaterThan(0.2 * SP); // the first beam slants, the second does not
+    expect(b.y1).toBeCloseTo(b.y0, 1);
+  });
+
+  test('climbs like the heads where short stems happen to end level', () => {
+    const down = { stem: 'down' };
+    const { brackets: [b] } = draw(song([triplet([quarter('B4', down), quarter('B4', down), quarter('G4', down)]), rest('1/2')]), 1000);
+    expect((b.y1 - b.y0) / SP).toBeCloseTo(1, 1);
+  });
+
   test('is level where a rest begins it', () => {
     const { brackets: [b] } = draw(song([triplet([rest('1/4'), quarter('D4'), quarter('A4')]), rest('1/2')]), 1000);
     expect(slope(b)).toBeCloseTo(0, 5);

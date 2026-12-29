@@ -167,7 +167,6 @@ const BRACKET_HOOK = 0.5 * SP;
 const BRACKET_GAP = 0.35 * SP; // on both sides of the number
 const BRACKET_SLOPE = Math.tan(Math.PI / 18); // the steepest: 10 degrees
 const BRACKET_RISE = 1.5 * SP; // and the most it climbs, however long
-const LEVEL_ENDS = 0.3 * SP; // stems whose ends differ by less, as in one beam, end level
 const LINE_NUMBER = { size: 1.67 * SP, rise: 1.8 * SP, side: 0.25 * SP, clear: 0.4 * SP }; // the bar number at the start of a line
 const BAR_NUMBER = {
   size: 2.67 * SP, rise: 6 * SP, drop: 7 * SP, clear: 0.6 * SP, music: 1.6 * SP, past: 2.8 * SP, apart: 2.5 * SP, // and where every bar has one; `music` is the white over one under the notes, their ties and their marks, `past` is how far the row goes out for dynamics beside a number, `apart` keeps the next system farther off than their own
@@ -3344,7 +3343,8 @@ export class SystemDrawer {
   /**
    * How far a bracket climbs from its first note to its last: as far as the heads
    * on its side, or as the stems there, if these climb the same way but less. It is
-   * level if both stems are on its side and end level, and if a rest is at one end, or
+   * level if both stems are on its side and as long as it takes to reach the middle
+   * line (a beam may end them a little apart), and if a rest is at one end, or
    * a note of another staff. If the stems do not climb with them, heads only a step
    * apart give a level bracket too.
    */
@@ -3353,11 +3353,11 @@ export class SystemDrawer {
     const ends = [vis[0], vis[vis.length - 1]].map((e) => {
       const heads = (e.rest ? [] : e.heads).filter((h) => h.note.staff === s.staff).map((h) => h.y);
       const stem = e.stemTip !== undefined && e.stemDown !== above && !(e.beam && e.beam.cross) ? [e.stemTip] : [];
-      return heads.length ? { head: outer(heads), ink: outer([...heads, ...stem]), stem: stem.length > 0 } : null;
+      return heads.length ? { head: outer(heads), ink: outer([...heads, ...stem]), far: stem.length > 0 && !stemReach(((above ? -1 : 1) * (outer(heads) - 40)) / SP, { flags: 0, scale: e.scale }) } : null;
     });
     if (ends.includes(null)) return 0;
     const [heads, ink] = ['head', 'ink'].map((k) => ends[1][k] - ends[0][k]);
-    if (ends.every((e) => e.stem) && Math.abs(ink) < LEVEL_ENDS) return 0;
+    if (ends.every((e) => e.far)) return 0;
     const along = Math.abs(heads) > SP / 2 + 1 ? heads : 0;
     const rise = heads * ink < SP ? along : Math.abs(heads) < Math.abs(ink) ? heads : ink;
     return Math.max(-BRACKET_RISE, Math.min(BRACKET_RISE, rise));
