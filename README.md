@@ -1,6 +1,6 @@
 # resound-notation
 
-SVG music notation renderer extracted from the [Resound](https://github.com/calebjedhugo/resound-fe) game. Pure browser/jsdom rendering — no audio, no game state, no DOM framework.
+SVG music notation: snippets and hymns (`NotationRenderer`), full scores (`ScoreRenderer`) and a MusicXML import. No audio, no framework. Extracted from the [Resound](https://github.com/calebjedhugo/resound-fe) game.
 
 ## Install
 
@@ -32,7 +32,20 @@ renderer.render([
 ]);
 ```
 
-`NotationRenderer` also runs containerless (returns the SVG element) when `container` is omitted.
+Without a `container`, `render()` only returns the SVG element. Without a `width`, the music follows the width of the container; `clear()` removes it and stops that.
+
+| Option | Default | |
+| --- | --- | --- |
+| `container` | | where to put the SVG |
+| `width` | the container's | fixed layout width, in units of the drawing |
+| `scale` | 1 | 1 is a 7 mm staff |
+| `responsiveMode` | `'reflow'` | `'zoom-to-fit'` keeps the line breaks and scales |
+| `observeContainer` | | `true` or `false` decides whether to follow the container |
+| `spacingScale` | 1 | horizontal room for each duration |
+| `systemGap` | 120 | space between systems, in 1/20 staff space |
+| `minStaffGap` | 80 | least space between the staves of a system |
+
+The song format is in `SPEC.md`.
 
 Changing meter mid-piece: put a `{ timeSignature: [beats, beatType] }` marker
 at the measure boundary where the new meter starts (every voice, same beats).
@@ -50,6 +63,14 @@ renderer.render({
 });
 ```
 
+The primitives in `components/*` draw their glyphs as references to `<defs>`, which only `render()` writes. To use one alone, take the `<defs>` from a rendered snippet that shows the same glyphs:
+
+```js
+const note = { pitch: 'G4', length: '1/8' };
+const defs = new NotationRenderer().render([note]).querySelector('defs');
+svg.append(defs, createNote({ ...note, x: 30, clef: 'treble' }));
+```
+
 ## Full scores and MusicXML
 
 ```js
@@ -59,12 +80,33 @@ import { importMusicXml } from 'resound-notation/importMusicXml';
 const { song, report } = importMusicXml(xmlText); // uncompressed .musicxml
 const score = new ScoreRenderer({ container, scale: 1 });
 score.render(song); // follows the container's width from here on
-score.destroy(); // when the score is taken out of the page
+score.destroy(); // when the score is no longer needed
 ```
 
-When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit. They stand in a `div.score-lines` beside the hidden SVG and take their color and font from it; other rules of your page for the SVG itself, such as `#score > svg`, do not reach them.
+`report.gaps` lists what the file has that the format cannot hold, as `{ feature, count, first }`. `toSvg(song, width)` returns the SVG as a string and needs no DOM. The song format is in `SPEC-score-format.md`, the rules of the engraving in `ENGRAVING-RULES.md`.
 
-`report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`, `lineBreaks` (fixed line starts). `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
+| Option | Default | |
+| --- | --- | --- |
+| `container` | | where `render()` puts the SVG |
+| `width` | the container's | fixed width in CSS px |
+| `scale` | 1 | 1 is a 7 mm staff |
+| `minScale` | 0.75 | how far one bar that is too wide may shrink the whole score |
+| `lineBreaks` | | bars (0-based) that begin a line, instead of breaking by width |
+| `multiMeasureRests` | `false` | print runs of empty bars as one rest (for parts) |
+| `hideEmptyStaves` | `false` | after the first system, print only the staves that play |
+| `measureNumbers` | `true` | number at the start of each line |
+| `title` | `true` | title, names and titles of movements |
+| `staffGap` | 120 | least space between two players' staves, in 1/20 staff space |
+| `braceGap` | 88 | the same between the staves of one instrument |
+| `systemGap` | 90 | the same between the ink of two systems |
+| `pixelRatio` | the window's | device pixels to a CSS px; no line gets thinner than the screen can show |
+| `virtualize`, `onLines` | | see "Large scores" |
+
+Title and names are bold; `titleBold: false` in the song prints them regular.
+
+### Printing
+
+When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit. They stand in a `div.score-lines` beside the hidden SVG and take their color and font from it; other rules of your page for the SVG itself, such as `#score > svg`, do not reach them.
 
 ### Large scores
 
@@ -88,6 +130,8 @@ Use `NotationRenderer` for interactive snippets, polymetric voices and hymns; `S
 | ----------------------------------- | ------------------------------------------------------------- |
 | `resound-notation`                  | `NotationRenderer` (re-exported from the root)                |
 | `resound-notation/NotationRenderer` | `NotationRenderer` directly                                   |
+| `resound-notation/ScoreRenderer`    | `ScoreRenderer`, full scores                                  |
+| `resound-notation/importMusicXml`   | `importMusicXml`, MusicXML to a song                          |
 | `resound-notation/components/*`     | Individual SVG primitives (`Note`, `Clef`, `BarLine`, etc.)   |
 | `resound-notation/lib/*`            | Pure helpers (`notePositions`, `keySignatures`, `beaming`, …) |
 
@@ -111,18 +155,11 @@ DOM-touching tests need jsdom: either set `testEnvironment: 'jsdom'` globally or
 ## Develop
 
 ```bash
-npm test            # 925 jest tests across 51 suites (jsdom)
+npm test            # jest (jsdom)
 npm run build       # babel CLI per-file → dist/, then tsc emits .d.ts
 ```
 
-## Release
-
-```bash
-npm version patch    # bumps package.json + creates v* tag
-git push --follow-tags
-```
-
-The tag push triggers `.github/workflows/release.yml`, which runs the suite, builds, verifies the tag matches `package.json`, and publishes. Requires an `NPM_TOKEN` automation token configured in repo secrets.
+Architecture and release steps: `CLAUDE.md`.
 
 ## License
 
