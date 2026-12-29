@@ -2,213 +2,139 @@
 
 ## Unreleased
 
-- **`ScoreRenderer`** (`resound-notation/ScoreRenderer`): full scores for any number of staves, reflowed to the container's width. Mid-piece clef and key changes, cross-staff beams, cue-size staves, nested tuplets and staff groups, slurs and ties across line breaks, tremolos, trills, glissandi, pedal, multi-measure rests, hidden empty staves. Existing songs work in it too, except voices with different meters.
-- **`ScoreRenderer` with large scores**: `render()` keeps only the lines near the window in the page (option `virtualize`, by default from 4000 notes and rests on). `showBar(bar)` scrolls to a bar, the option `onLines` tells which lines come and go. `layout()`, `toSvg()` and printing stay complete.
-- **`importMusicXml`** (`resound-notation/importMusicXml`): MusicXML to the song format, with a report of anything it could not represent.
-- `src/assets/BRAVURA-LICENSE.txt`: the Open Font License notice for the Bravura outlines in the package.
-- The song format gains the fields in `SPEC-score-format.md`. `MARKER_KEYS` gains `clef`, `keySignature`, `text`, `ottava`, `line`, `pedal`, `staffLines`, `staffSize`; `NotationRenderer` skips them.
+Two large additions, `ScoreRenderer` for full scores and `importMusicXml`, and
+many repairs in `NotationRenderer`. No export was removed and every song that
+1.0.0 accepts still renders; read "Breaking" if you use `components/*`
+directly.
 
-- Slurs clear the notes they span (Gould, Behind Bars): side from the actual stem directions (mixed = above), endpoints at the stem end/beam when a stem points toward the slur and outside articulations, and the arc rises (or, past a cap, the whole slur moves out) until every interior head, stem, beam and articulation is cleared.
-- `minStaffGap` constructor option: floor between the staves of one system (default 80, unchanged).
-- Tempo marks accept `beat: '3/8'` (dotted quarter).
+### Breaking
 
-- `systemGap` constructor option: vertical space between systems (default 120, unchanged). Print layouts that cut a score into per-system SVGs need more room for marks above and below the staves.
+- **Glyphs of `components/*` need their definitions in the page.** A
+  notehead, clef, rest, accidental, time signature, dynamic or articulation is
+  now a `<use href="#smufl-N">` instead of a path of its own. Only
+  `NotationRenderer.render()` writes the `<defs>` they point to. If you put the
+  result of `createNote()`, `createClef()` and the like in an SVG yourself, its
+  glyphs are invisible until you add the `<defs>` of a rendered SVG that shows
+  the same glyphs (example in the README). The same goes for a part cut out of
+  a rendered SVG, and for code that reads the glyphs' `<path>` elements.
+- **`parseFraction()`, `getDurationInfo()` and `parsePitch()` return shared,
+  frozen objects.** Copy the result before you change it.
+- **`beamStemExtension()` always returns 0**, as further beams now lie inside
+  the first one, toward the noteheads.
 
-### Added
+### Worth a look when you upgrade
 
-- **Mid-piece time-signature changes** — an inline `{ timeSignature: [b, t] }`
-  marker on a measure boundary changes the meter from that measure on
-  (SPEC-time-signature-changes.md). Barlines, system breaking, slicing,
-  beaming and accidental resets follow a piece-wide meter map
-  (`lib/measureGrid` `buildMeterMap`, `rebaseMeterMap`, `meterAtMeasure`,
-  `meterChangeAtMeasure`, `meterMapMeasureCount`, `isMeterMap`,
-  `isTimeSignatureMarker`, `timeSignatureLength`; the existing grid helpers
-  accept a map). The new signature is drawn after its barline mid-system, or
-  in the prelude of a system that opens on it with a courtesy signature
-  ending the previous system. Misplaced or disagreeing markers throw.
-  `MARKER_KEYS` gains `timeSignature`. Output without markers is unchanged.
+These change the look, not the API:
 
-- **Double dots** — `dotted: 2` on a note, rest or chord member is a
-  double-dotted value (1.75x the written length; `dotted: true` / `1`
-  stays one dot, 1.5x). Engraved with two augmentation dots (new
-  `components/AugmentationDots`), and counted at 1.75x everywhere the
-  renderer turns a length into beats (layout, barlines, beaming, measure
-  slicing, lyric spacing, tuplets, playback `data-beat`s). New
-  `lib/durationSymbols` exports `dotCount(dotted)` and `dotFactor(dotted)`.
-- **Dotted chords draw their dots** — every head of a dotted chord gets its
-  dot(s) in a space (a space two heads of a second share is dotted once).
-  Before, a dotted chord took a dotted chord's time but showed no dot.
-- Tests pin per-note ties inside chords (one chord tone tied, the rest
-  struck; a tie into an entry lacking its pitch draws nothing).
+- Lyrics are larger, at the proportions of printed hymnals: syllables 39 units
+  (were 11), verse numbers 33. They stand lower and widen the music where they need
+  room, so songs with lyrics break into other lines and get higher.
+- Chords of eighths and shorter are beamed, slurs keep clear of the notes under
+  them, long ties and slurs are flatter, and an accidental is not repeated
+  within its bar.
+- `dotted: 2` is a double dot; 1.0.0 read it as one dot.
+- `ResizeObserver` changes below 2 px no longer cause a new render, nor does
+  `setWidth()` with the width it has.
 
-- **`getContentWidth()`** — the rightmost rendered extent (widest system's
-  closing barline) of the most recent render, in layout units. Lets a
-  consumer that probe-renders at an oversized width (a one-system ribbon)
-  re-render tight to the music without a `getBBox` sweep over the live SVG.
+### Added: full scores
 
-### Performance
+- **`ScoreRenderer`** (`resound-notation/ScoreRenderer`) prints scores for any
+  number of staves and breaks them into lines for the width of the container.
+  It has clef, key and meter changes, two and more voices to a staff, beams and
+  chords across staves, cue-size staves, staves that come and go, nested
+  tuplets, grace notes, slurs and ties over line breaks, tremolos, trills,
+  glissandi, octave lines, pedal, lyrics, rests of several bars, title block
+  and footnotes. The engraving rules are in `ENGRAVING-RULES.md`. Songs for
+  `NotationRenderer` work in it too, except voices with different meters.
+- **`importMusicXml`** (`resound-notation/importMusicXml`) turns an uncompressed
+  `score-partwise` MusicXML file into a song, with a report of what it could
+  not keep. No DOM needed.
+- **The song format has the fields of `SPEC-score-format.md`.** Of these,
+  `NotationRenderer` skips the markers `clef`, `keySignature`, `text`,
+  `ottava`, `line`, `pedal`, `staffLines` and `staffSize`.
+- **Following the width.** `render()` follows the container unless you give a
+  `width`. A small score is laid out again on every frame of a resize; a large
+  one scales with the page and is laid out again when the resize pauses.
+- **`destroy()`** takes the score out of its container and ends its listeners.
+  Call it when a score is no longer needed. A second `render()` on the same
+  renderer needs no `destroy()`.
+- **Large scores.** Above 4000 notes and rests `render()` keeps only the
+  lines near the window in the page. The option `virtualize` turns this on or
+  off, `onLines` tells which lines come and go, and `showBar(bar)` scrolls to a
+  bar. `layout()`, `toSvg()` and printing are always complete.
+- **Printing.** While the page prints, each line of music is an SVG of its own,
+  so no page break cuts a line in two. They stand in a `div.score-lines` beside
+  the hidden SVG.
+- **Title and names are bold.** `titleBold: false` in the song prints them
+  regular; `title: false` in the options leaves the title block out.
+- `src/assets/BRAVURA-LICENSE.txt`: the Open Font License notice for the
+  Bravura outlines in the package.
 
-- Layout-pass hotspots memoized: `parseFraction`/`fractionToBeats`,
-  `getDurationInfo` (frozen shared rows instead of per-call clones),
-  `parsePitch`, `estimateLyricWidth`, the breaker's `systemNaturalWidth`
-  (per render), and `sliceVoiceByMeasure`'s measure-assignment walk (per
-  voice array). `computeBeatLayout` and `computeBarlineLyricFloors` drop
-  their quadratic inner scans for cursor sweeps.
-- Single-system fast path: when the whole piece fits the container as one
-  system (every ribbon render), the Knuth-Plass DP is skipped outright.
-- `measureIntrinsicWidths` now computes lazily inside `getIntrinsicWidths()`
-  instead of on every render; ottava index maps skip ottava-free voices;
-  `setWidth` ignores same-value calls and the ResizeObserver ignores
-  sub-2px container jitter.
-- Four-hymn benchmark (jsdom): page renders ~1060ms → ~300ms, ribbon
-  ~2790ms → ~210ms.
+### Added: `NotationRenderer`
 
-### Fixed
-
-- **Seconds in a chord take both sides of the stem.** Heads a second (or
-  a unison) apart used to stack in one column and overlap. Walking from
-  the stem's anchor end (the lowest head stem up, the highest stem down),
-  each head a second from a head on the normal side goes to the stem's far
-  side, so a run of seconds alternates: stem up the lower note of a second
-  is on the left, stem down mirrored (new `lib/chordHeads`:
-  `displacedChordHeads`, `chordHeadOffsets`, `chordHasSecond`). Ledger
-  lines widen over a displaced head and are drawn once per position (new
-  `components/LedgerLine` `createChordLedgerLines`; before, each head drew
-  its own coincident copies, and a chord in a tuplet drew none), accidentals
-  clear the leftmost head, dots sit right of the rightmost, and a tie leaves
-  from its own head. Spacing reserves the second column on both sides
-  (stem direction isn't known to the spacing pass): neighbours in the
-  measure keep half a space of daylight, barlines their
-  `MIN_BARLINE_PADDING`, a system-opening chord the prelude's. Scores
-  without such a chord lay out exactly as before.
-- **Unbeamed chords draw their flags.** An eighth, 16th or 32nd chord
-  outside a beam group (and every flagged chord in a tuplet, where chords
-  never beam) drew a bare stem and read as a quarter; it now draws the same
-  flag glyph at its stem tip as a single note.
-- **Chords beam.** A chord of eighths (or shorter) inside a beamable group
-  joins the beam like a single note; before, `computeBeamGroups` treated
-  every chord as unbeamable, so one added head broke its beat's beam (the
-  chord drew a bare stem, its partner a flag). The group's stem direction
-  counts every chord head (the head farthest from the middle line
-  governs), a chord's stem runs from its far head to the beam, and the
-  beam slopes from the outer entries' beam-side heads. The staff skyline
-  reserves the same reach. Chords inside tuplets still don't beam, and a
-  chord tone's tie keeps its own head's side.
-- A melody over an empty or shorter second staff no longer piles up: a
-  voice that has run out of notes no longer stops a barline from pushing
-  the notes after it, so each downbeat lands in its place instead of on
-  the note before it.
-- `npm run build` now cleans `dist/` first, so files deleted from `src/`
-  (the old `dist/editor/*`) no longer ship as stale build output.
-
-- **Double accidentals** — `##`/`bb` accepted in pitch strings end to end
-  (parse, MIDI math, ottava logic) and rendered with the SMuFL doubleSharp /
-  doubleFlat glyphs, honouring in-measure accidental memory. A Db-major
-  augmented sixth's Bbb no longer throws `Invalid pitch`. The doubleFlat is
-  composed from two flat glyphs at the font's 411-unit advance (the asset
-  dump's doubleFlat outline is truncated/corrupt and rendered with
-  artifacts); doubleSharp uses its intact glyph.
-- **Accidental staggering** (Gould: accidentals on notes within a sixth
-  never share a vertical column) — simultaneous accidentals in one attack
-  column, whether chord notes or the two voices of a shared staff, now
-  step left column by column instead of colliding. Wide glyphs
-  (doubleFlat) right-align to the standard accidental edge and claim
-  their full width.
-
-- **Two voices per staff (close score)** — SPEC-multi-voice-staff.md. A
-  Level-3 voice may declare an optional `staff` key; voices with the same
-  value render on ONE shared staff (the SATB hymnal layout: soprano+alto on
-  one treble staff, tenor+bass on one bass staff). Engraving rules: first
-  declared voice stems always up, second always down (beams follow); staff
-  furniture (lines, clef, key/time signature, barlines) draws once per staff
-  in its own `data-staff-id` group outside the per-voice `data-voice-id`
-  groups; both voices share the beat→x spacing grid; same-beat
-  unisons/seconds and voice crossings shift the down-stem voice's notehead
-  right one notehead width; up/down-voice rests shift up/down one staff
-  space with same-beat same-duration rests deduped to one centered rest;
-  in-measure accidental memory merges per staff; up-voice ties/slurs curve
-  above and down-voice below. Validation: >2 voices per staff, clef
-  mismatches, and unequal total durations throw. Inputs without `staff`
-  keys render byte-identically to 1.0.0. New dev preset `close-score-hymn`.
-
-- **Multi-verse lyrics (hymnal-style stacked verses)** —
-  SPEC-multi-verse-lyrics.md. `lyric` now also accepts an array of
-  strings/nulls, one entry per verse (`['A-', 'Twas', 'Through']`); `null`
-  means no syllable for that verse on that note. Verse lines stack below
-  the staff `VERSE_LINE_HEIGHT` (39) units apart (verse 1 at the legacy
-  position); each verse computes its own melisma underscores
-  independently; verse numbers
-  ("1.", "2.", …) render as separate end-anchored text elements at each
-  system's first syllable of every verse (multi-verse voices only, so note
-  spacing never shifts); inter-staff skylines, the inter-system gap, and
-  the viewBox all reserve room for the verse block — including below a
-  shared (close score) staff. Bare-string lyric input renders
-  pixel-identically to before.
-
-- **Pickup (anacrusis) measures** — SPEC-pickup-and-barline-lyrics.md JOB B.
-  New top-level **public input key `pickupBeats`**: measure 0 spans
-  `[0, pickupBeats)` and every later measure boundary shifts by that amount
-  (`src/lib/measureGrid.js`). Beam grouping counts a pickup backwards from
-  the barline per standard engraving, and the system breaker/slicer honour
-  the shifted grid. `validatePickup` throws when the declared pickup
-  exceeds the measure length. Omitting the key reproduces the exact legacy
-  grid. New dev preset `pickup-measure`.
-
-- **Lyric-aware horizontal spacing** — SPEC-lyric-spacing.md JOB 1. Note
-  spacing now widens so consecutive same-verse syllables cannot crowd, and
-  a system opening on a multi-verse voice reserves lead-in room for its
-  end-anchored verse numbers. Applied to the shared natural-width metric,
-  so the system breaker sees the widened measures and justification
-  preserves the minima. No-op for lyric-free input.
-
-- **Syllable/barline clearance** — SPEC-pickup-and-barline-lyrics.md JOB A.
-  Per-boundary floors keep a wide syllable centred on a measure's first or
-  last note from reaching under the barline, including the closing barline
-  of a system. Rides the barline-pad mechanism so lyric-free scores keep
-  every pad at its exact previous value.
-
-- **Per-character lyric width estimation.** `estimateLyricWidth` now sums a
-  measured per-character width table rather than multiplying a character
-  count by a flat ratio, so `MI` and `il` no longer reserve the same room.
+- **Two voices on one staff** (close score): voices with the same `staff` key
+  share a staff, the first with its stems up, the second with its stems down.
+  More than two voices on a staff, different clefs or unequal lengths throw.
+  (`SPEC-multi-voice-staff.md`)
+- **Several verses**: `lyric` also takes an array, one string or `null` for each
+  verse. Verses are numbered at the start of each line.
+  (`SPEC-multi-verse-lyrics.md`)
+- **Pickup measures**: `pickupBeats` on the song. Throws if the pickup is as long
+  as a measure or a voice does not fill it exactly.
+  (`SPEC-pickup-and-barline-lyrics.md`)
+- **Meter changes**: a `{ timeSignature: [beats, beatType] }` marker on a measure
+  boundary, in every voice. Misplaced or disagreeing markers throw.
+  (`SPEC-time-signature-changes.md`)
+- **Double dots** (`dotted: 2`, 1.75 x the written length) and **double
+  accidentals** (`##`, `bb`).
+- **Tempo marks** accept `beat: '3/8'`, a dotted quarter.
+- Options **`spacingScale`** (default 1: horizontal room per duration),
+  **`systemGap`** (120: space between systems) and **`minStaffGap`** (80: least
+  space between the staves of a system).
+- **`getContentWidth()`**: how far the last render reaches to the right, in layout
+  units.
+- `components/AugmentationDots`, `lib/chordHeads`, `lib/lyricSpacing` and
+  `lib/measureGrid`; also `accidentalWidth`, `createChordLedgerLines`,
+  `estimateLyricWidth`, `renderVerseNumber`, `dotCount`, `dotFactor`,
+  `elementBeats`, `isMarker`, `MARKER_KEYS`, and the staff and stem sizes in
+  `lib/engravingDefaults`.
 
 ### Changed
 
-- **Lyric engraving scale raised to measured hymnal proportions** —
-  SPEC-lyric-engraving-scale.md JOB 5 (and JOB 2 before it). Syllable font
-  size 11 → 15 → **39**, verse numbers 10 → 13 → **33**,
-  `VERSE_LINE_HEIGHT` 26 → 30 → **39**, `LYRIC_BASE_Y` 115 → **126**.
-  Sized off real hymnal scans; JOB 2's intermediate values are superseded.
+- **Lyrics** stand below the lowest ink of their staff, and syllables of one
+  verse never touch each other or a barline. Widths are estimated letter by
+  letter. (`SPEC-lyric-spacing.md`, `SPEC-lyric-engraving-scale.md`)
+- **Slurs** take their side from the stems (above if they are mixed), start
+  outside stems and articulations, and rise or move out until they clear every
+  note under them.
+- **Long ties and slurs** are flatter: their height grows more slowly than their
+  length.
+- **Accidentals** hold until the barline: one that is already in force is not
+  printed again, and a natural cancels it.
 
-- **Lyric baselines sit below staff content** — JOB 4. A verse block's
-  baseline is pushed past the staff's lowest ink (down-stem tips, beams,
-  low ledgers) plus the measured ascender reach, so a down-stem partner
-  voice on a shared staff can no longer overlap the text. Scores whose
-  content stays clear of the band keep the legacy baseline exactly.
+### Performance
 
-- **Long ties and slurs flatten** — SPEC-lyric-spacing.md JOB 3. Arc height
-  grows sub-linearly with span instead of proportionally, so a tie spanning
-  a stretched measure no longer balloons into the lyric band.
+- Four hymns in jsdom: pages about 1060 ms before, 300 ms now; one long line
+  2790 ms before, 210 ms now.
+- `getIntrinsicWidths()` computes its table when it is called, not on every
+  render.
 
 ### Fixed
 
-- **Final systems could render WIDER than the page.** A ragged last system
-  placed its closing barline at the last note's duration-proportional
-  trailing (`naturalRenderRightX`), but the system breaker only reserved
-  the minimum trailing floor — so a piece ending on a long note
-  (whole/dotted-whole) overflowed the container by up to ~16%
-  (singHarmony2 repro: o-holy-night rendered its last system at 2287
-  units in a 1971-unit page). The ragged render edge is now clamped to
-  the container: ragged-right may be narrower than the page, never wider.
-  Note positions are untouched, the trailing gap keeps its
-  MIN_BARLINE_PADDING floor, and a degenerate single measure that cannot
-  fit still renders at its natural (overfull) extent rather than being
-  compressed.
-
-- **Lyric extender lines after a voice's final syllable** — the melisma
-  underscore now extends past the last syllable only through tied
-  continuations of its own note. Untexted notes after the voice's last word
-  (a bass echo line ending mid-song) no longer drew a line to the double
-  bar.
+- Augmentation dots are drawn, on notes, rests and every head of a chord.
+  Before, the note only took the time of a dotted one.
+- Seconds in a chord stand on both sides of the stem and no longer overlap.
+- Chords outside a beam have flags, and chords inside a beamed group join it.
+- Secondary beams lie inside the first one, also where only some notes have them.
+- Accidentals that sound together stand side by side and no longer collide.
+- A last system never gets wider than the page.
+- A melody over an empty or shorter staff no longer piles up.
+- The line after a syllable ends with its own note and no longer runs on to the
+  last barline.
+- The package can be imported in Node without a bundler. In 1.0.0 one import
+  without `.js` stopped `NotationRenderer` too.
+- `npm run build` empties `dist/` first, so deleted files are no longer
+  published.
 
 ## 1.0.0 — 2026-06-25
 
