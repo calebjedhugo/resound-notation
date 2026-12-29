@@ -102,6 +102,7 @@ const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
 const dotApart = (e) => Boolean(e.el.dotApart) && ['marcato', 'staccato'].every((a) => e.articulations.includes(a));
 const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
 const MARK_LOST = 4 * SP; // a mark so far from its note, past a note another voice holds, would be read as that note's
+const MARK_ACROSS = 4 * SP; // from a head across the staff to its other edge
 const MARK_FAR = { space: 3.5 * SP, out: 4.5 * SP }; // from the staff's edge to a head in its far space, and to one wholly beyond the staff
 const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
 const MARK_GAP = 0.4 * SP; // from a note or the staff to a stack with an accent
@@ -2211,7 +2212,8 @@ export class SystemDrawer {
   }
 
   /**
-   * The side of each note's marks, `marksUp`: at the head, a marcato above. Among
+   * The side of each note's marks, `marksUp`: at the head, a marcato above; an accent
+   * over the stem where the staff would part them (marksAcross). Among
    * several voices they go over the stem where markPlace says so, all marks under
    * one beam together, and where two notes of a voice must, or one amid the others,
    * all its marks in the bar, or where the mark would be lost among another voice's
@@ -2233,7 +2235,11 @@ export class SystemDrawer {
         e.marksUp = Boolean(e.stemDown) || (marcato && !cross);
         e.marksBetween = false;
         e.marksNear = false;
-        if (cross || !e.forced || (e.alone && e.rank < 2) || !stackOf(e).length) continue; // eslint-disable-line no-continue
+        if (cross || !stackOf(e).length) continue; // eslint-disable-line no-continue
+        if (!e.forced || (e.alone && e.rank < 2)) { // one voice
+          if (!marcato && this.marksAcross(s, e)) e.marksUp = !e.stemDown;
+          continue; // eslint-disable-line no-continue
+        }
         const place = this.markPlace(e, all, this.staffEdges(s, e.x));
         const follows = Boolean(e.value.stem) && !marcato;
         shared.push({ e, follows });
@@ -2263,6 +2269,18 @@ export class SystemDrawer {
       }));
       this.nearMarks(s, all, b.bi);
     }
+  }
+
+  /**
+   * Whether the whole staff would lie between a note and its stack with an accent,
+   * wholly outside the staff at the head's side: the note stands on the far line or
+   * beyond it, and its single stem points away from the staff. With a slur at the
+   * head they stay over that.
+   */
+  marksAcross(s, e) {
+    if (e.beam || !e.value.stem || !isStrong(stackOf(e)) || this.slursAt(e, Boolean(e.stemDown)).length) return false;
+    const [top, bottom] = this.staffEdges(s, e.x);
+    return (e.stemDown ? yOf(e.notes[e.notes.length - 1].pos) - top : bottom - yOf(e.notes[0].pos)) >= MARK_ACROSS;
   }
 
   /**
@@ -2461,12 +2479,14 @@ export class SystemDrawer {
         if (dotted && a === 'staccato') cx += dir * NESTED.off * e.scale; // it sits in the marcato's open end
         else if (dotted && a === 'marcato') at = y - dir * (box('staccatoAbove').y1 - box('staccatoAbove').y0) * sizeOf('staccato');
         // Small marks between the note and the far side of the staff sit in a space, never on
-        // a line of the staff or a ledger line: from C4 up in the space over the lowest line.
+        // a line of the staff or a ledger line: from C4 up in the space over the lowest line,
+        // from any note below that at the nearest in the space under it.
         else if (!strong || lone(i)) {
           const inside = at > top - 4 && at < bottom + 4;
           if (inside || (above ? at >= bottom + 4 : at <= top - 4)) {
             let c = at + dir * (h / 2);
             c = dir < 0 ? Math.floor((c - 10) / SP) * SP + 10 : Math.ceil((c - 10) / SP) * SP + 10;
+            c = dir * Math.max(dir * c, dir * ((above ? bottom : top) - (dir * SP) / 2)); // between two ledger lines it would pass for a third
             at = dir * Math.max(dir * (c - dir * (h / 2)), tied && !inside ? dir * at + 6 : -Infinity); // over the end of a tie
           } else if (!i) {
             const gaps = LONE_GAP[a];

@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
-import { box } from '../metrics.js';
+import { SP, box } from '../metrics.js';
 
 const WIDTHS = [320, 375, 1000];
 const q = (pitch, extra = {}) => ({ pitch, length: '1/4', ...extra });
@@ -59,7 +59,7 @@ describe('accent and tenuto on one note', () => {
   });
 
   // C4 and A5 are the first notes outside the staff, B3 is in the space beyond the ledger line.
-  test.each([['C4', 'down', 70], ['A5', 'up', 10], ['B3', 'down', 90], ['A3', 'down', 90], ['C6', 'up', -10]])('a mark alone between %s and the staff stands in a space, on no line', (pitch, stem, at) => {
+  test.each([['C4', 'down', 70], ['A5', 'up', 10], ['B3', 'down', 90], ['A3', 'down', 90], ['C6', 'up', -10], ['G3', 'down', 90], ['E3', 'down', 90], ['F6', 'up', -10]])('a mark alone between %s and the staff stands in a space, on no line', (pitch, stem, at) => {
     for (const articulation of ['tenuto', 'staccato']) {
       const { marks } = draw(song(voice([q(pitch, { stem, articulation }), q('B4'), q('B4'), q('B4')])));
       expect(marks).toHaveLength(1);
@@ -306,5 +306,27 @@ describe('the small slur of a grace note', () => {
       expect(marks).toHaveLength(2);
       marks.forEach((m) => { expect(outside(m)).toBe(true); expect(crosses(slurs[0], m)).toBe(false); });
     }
+  });
+});
+
+describe('a single stem that points away from the staff', () => {
+  // The head's side is the far side of the staff: E4 stands on its lowest line, F5 on its highest.
+  test.each([['E4', 'down'], ['C4', 'down'], ['F5', 'up'], ['A5', 'up']])('takes an accent and its tenuto along from %s, stem %s', (pitch, stem) => {
+    for (const width of WIDTHS) {
+      for (const articulation of [['accent'], ['accent', 'tenuto']]) {
+        const { marks, heads } = draw(song(voice([{ pitch, length: '1/2', stem, articulation }, q('B4'), q('B4')])), width);
+        expect(marks).toHaveLength(articulation.length);
+        marks.forEach((m) => {
+          expect(outside(m)).toBe(true);
+          if (stem === 'down') expect(m.y0).toBeGreaterThan(heads[0].y1 + 2 * SP); else expect(m.y1).toBeLessThan(heads[0].y0 - 2 * SP);
+        });
+      }
+    }
+  });
+
+  test('leaves them at the head nearer than that, and under a beam', () => {
+    const above = (notes) => draw(song(voice(notes))).marks.map((m) => /Above$/.test(m.name));
+    expect(above([{ pitch: 'F4', length: '1/2', stem: 'down', articulation: 'accent' }, { pitch: 'E5', length: '1/2', stem: 'up', articulation: 'accent' }])).toEqual([true, false]);
+    expect(above([e8('E4', { stem: 'down', articulation: 'accent' }), e8('E4', { stem: 'down' }), q('B4'), q('B4'), q('B4')])).toEqual([true]);
   });
 });
