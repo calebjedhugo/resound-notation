@@ -39,6 +39,14 @@ describe('two hairpins at once on the staff of one player', () => {
     expect(sides([four], [wedge('above', 1)])).toEqual({ 'P1-1': [], 'P2-1': ['above'] });
   });
 
+  test('one that leads from a dynamic of the player over it to his next is his, unless its own staff has one there', () => {
+    const f = '<direction placement="below"><direction-type><dynamics><f/></dynamics></direction-type></direction>';
+    const alone = wedge('above', 1);
+    expect(sides([f + four, '', f + four], [alone])).toEqual({ 'P1-1': ['below'], 'P2-1': [] });
+    expect(sides([f + four], [alone])).toEqual({ 'P1-1': [], 'P2-1': ['above'] });
+    expect(sides([f + four, '', f + four], [f + alone])).toEqual({ 'P1-1': [], 'P2-1': ['above'] });
+  });
+
   test('it does not mix with the hairpins of the upper player that follow, and is drawn on his staff', () => {
     const xml = score([[four], [both]]).replace(`</measure><measure number="2">${four}`, `</measure><measure number="2">${wedge('below', 2)}`);
     const box = document.createElement('div');

@@ -936,7 +936,8 @@ const isSpacer = (part) => part.staffCount === 1 && ((part.measures[0] || {}).st
 /**
  * One player cannot have two hairpins at once. Of a pair on a staff with one
  * voice, the one above belongs to the player over it, if that one plays there
- * without a hairpin: Finale tied it to the staff it was nearer to.
+ * without a hairpin: Finale tied it to the staff it was nearer to. So does one
+ * that leads from a dynamic of that player to his next, if the staff itself has none.
  */
 function returnHairpins(parts, measures) {
   const starts = [];
@@ -955,11 +956,18 @@ function returnHairpins(parts, measures) {
   const together = (h) => (o) => o !== h && o.from.at < h.to.at - EPS && h.from.at < o.to.at - EPS;
   const playing = (part, { from, to }) => part.measures.slice(from.mi, to.mi + 1).map((m, i) => [...m.voices.values()]
     .filter((list) => list.some((e) => e.notes.some((n) => (n.pitch || n.unpitched) && !n.hidden) && starts[from.mi + i] + e.beat < to.at - EPS && starts[from.mi + i] + e.beat + e.dur > from.at + EPS)).length);
+  const dynamics = parts.map((part) => part.measures.flatMap((m, mi) => m.markers
+    .filter((k) => k.element.dynamic !== undefined).map((k) => ({ at: starts[mi] + k.beat, above: k.element.placement === 'above' }))));
+  const joins = ({ from, to }, i) => {
+    const before = (d) => d.at > from.at - 1 - EPS && d.at < from.at + EPS;
+    const after = (d) => d.at > to.at - 0.5 && d.at < to.at + 0.5;
+    return [before, after].every((there) => dynamics[i - 1].some((d) => !d.above && there(d)) && !dynamics[i].some(there));
+  };
   parts.forEach((part, i) => {
     const up = parts[i - 1];
     if (!up || part.staffCount > 1 || up.staffCount > 1) return;
     for (const h of hairpins[i].filter(({ from }) => from.mark.element.placement === 'above')) {
-      const strays = hairpins[i].some((o) => together(h)(o) && o.from.mark.element.placement !== 'above') && !hairpins[i - 1].some(together(h))
+      const strays = (joins(h, i) || hairpins[i].some((o) => together(h)(o) && o.from.mark.element.placement !== 'above')) && !hairpins[i - 1].some(together(h))
         && playing(part, h).every((n) => n < 2) && playing(up, h).some((n) => n > 0);
       if (!strays) continue; // eslint-disable-line no-continue
       for (const { mark, mi } of [h.from, h.to]) {
