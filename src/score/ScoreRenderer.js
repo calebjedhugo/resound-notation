@@ -12,7 +12,7 @@ import {
   SystemDrawer, SAME_BEAT, COPY_APART, LINE_LEAST, SNAP, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
-  LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds, isOctave,
+  LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, hairpinOf, plainWords, isHeading, isSeconds, isOctave,
 } from './texts.js';
 import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
@@ -289,7 +289,7 @@ export class ScoreRenderer {
         const key = `${voice.id}|${el.id || ''}`;
         const last = open.get(key);
         if (el.line === 'start') open.set(key, { staff, from: at, dash: el.dash, begin: el.end, above: el.placement !== 'below', placed: Boolean(el.placement) });
-        else if (last) { found.push({ ...last, to: at, end: el.end }); open.delete(key); }
+        else if (last) { found.push({ ...last, to: at, end: el.end, atEnd: el.atEnd }); open.delete(key); }
       }
       const lines = found.filter((l) => !plain(l) || l.to - l.from > LINE_LEAST);
       const near = (a, b) => Math.abs(a - b) < SNAP;
@@ -574,7 +574,8 @@ export class ScoreRenderer {
    * Short words that stand on the line of the dynamics (`staff.words`, with the
    * side and beat of their dynamic): one that `leads` to it ("sub. p") is one mark with it,
    * any other is a remark beside it where there is room ("p A little slower").
-   * One at a hairpin goes into its opening (`hairpin.word`): "molto", "much vib.".
+   * One at a hairpin goes into its opening (`hairpin.word`): "molto", "much vib.", and
+   * "cresc." without dashes at one that says the same.
    * Tempo words, "sempre" and any other "molto" are none of these. What has its place in
    * this way asks for no room as a text (`placed`). Runs before the bars are measured,
    * because they need room.
@@ -587,22 +588,23 @@ export class ScoreRenderer {
       const hairpins = this.hairpins.filter((h) => h.staff === staff);
       for (const m of all(staff)) {
         const words = wordsOf(m.el);
-        const size = !isHeading(m.el) && !levelWord(m.el) && plainWords(m.el);
+        const size = !isHeading(m.el) && plainWords(m.el);
         if (!size || m.sign || this.lines.some((l) => l.word === m || l.next === m)) continue; // eslint-disable-line no-continue
         const above = wordsAbove(m.el);
         const leads = LEADING.test(words);
         const degree = DEGREE.test(words);
+        const kind = levelWord(m.el) && hairpinOf(m.el);
         const count = words.split(' ').length;
-        if (!leads && (size.bold || count > 3 || [CHANGE, PEDALLING, LASTING].some((kind) => kind.test(words)))) continue; // eslint-disable-line no-continue
+        if (!leads && (size.bold || count > 3 || (!kind && [CHANGE, PEDALLING, LASTING].some((no) => no.test(words))))) continue; // eslint-disable-line no-continue
         const near = (d) => Math.abs(d.at - m.at);
         const [own] = dynamicsBeside({ staff, above }).filter((q) => (leads ? q.at > m.at - 0.25 && q.at < m.at + 1 : q.at > m.at - 1 - EPS && q.at < m.at + EPS)).sort((a, b) => near(a) - near(b));
         // A leading word says nothing alone: with no dynamic on its side it goes to the one across the staff.
         const d = own || (leads && dynamicsBeside({ staff, above: !above }).find((q) => near(q) < EPS));
         const hairpin = !(leads && d) && count < 3 && !SUDDEN.test(words) && !PLAYING.test(words)
-          && hairpins.find((h) => h.above === above && !h.word && m.at > h.from - (degree ? 1 : 0.3) && m.at < h.to - EPS);
+          && hairpins.find((h) => h.above === above && !h.word && (!kind || h.type === kind) && m.at > h.from - (degree ? 1 : 0.3) && m.at < h.to - EPS);
         m.placed = Boolean(hairpin || (d && leads));
         if (hairpin) Object.assign(hairpin, { word: m, least: hairpinFor(size) });
-        else if (d && !degree) staff.words.push({ m, leads, above: own ? above : !above, at: d.at, w: size.w });
+        else if (d && !degree && !kind) staff.words.push({ m, leads, above: own ? above : !above, at: d.at, w: size.w });
       }
     }
   }

@@ -53,6 +53,8 @@ export const plainWords = (el) => {
 };
 /** "cresc." and the like stand on the line of the dynamics. */
 export const levelWord = (el) => !el.system && LOUDER.test(wordsOf(el));
+/** The hairpin that says the same as such a word. */
+export const hairpinOf = (el) => (/\b(decresc|dim)/i.test(wordsOf(el)) ? 'diminuendo' : 'crescendo');
 
 /** The name of a movement, not of its tempo or character. */
 export const isTitle = (el) => /^(movement|mvmt|mvt)\b/i.test(wordsOf(el));

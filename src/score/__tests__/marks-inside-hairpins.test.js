@@ -28,6 +28,7 @@ const draw = (notes, width = 900, options = {}) => {
         text: el.dataset.dynamic,
         ...around([...el.querySelectorAll('use')].map((u) => { const b = box(u.getAttribute('href').slice(4)); return { x0: num(u, 'x') + b.x0, x1: num(u, 'x') + b.x1, y0: num(u, 'y') + b.y0, y1: num(u, 'y') + b.y1 }; })),
       })),
+      heads: all('use[href="#rs-noteheadHalf"], use[href="#rs-noteheadBlack"]').map((el) => num(el, 'x')),
       barlines: all('.barlines line').map((el) => num(el, 'x1')),
     };
   });
@@ -52,6 +53,35 @@ describe('a word at a hairpin', () => {
       expect(pin.x1 - ink.x1).toBeLessThan(0.7 * SP);
       expect(Math.min(...barlines.filter((x) => x > pin.x0))).toBeGreaterThan(ink.x1);
     }
+  });
+
+  test.each(WIDTHS)('may be "cresc." or "dim.", which then stands on its side of the barline, at %i px', (width) => {
+    for (const [text, type] of [['cresc.', 'crescendo'], ['dim.', 'diminuendo']]) {
+      const { pins: [pin], texts: [ink], barlines } = draw([n('1/2'), n(), start(type), word(text, { offset: 0.5 }), n(), stop(), { barline: 'double' }, { keySignature: 'A' }, n('1/1')], width)[0];
+      holds(pin, ink);
+      expect(barlines.filter((x) => x > ink.x0 - 0.2 * SP && x < ink.x1 + 0.2 * SP)).toEqual([]);
+    }
+  });
+
+  test.each(WIDTHS)('has room between the note where its hairpin starts and the barline, at %i px', (width) => {
+    const run = [1, 2, 3, 4].map(() => n('1/16'));
+    const notes = [...run, ...run, ...run, start('crescendo', { offset: 0.25 }), word('cresc.', { offset: 0.8 }), n(), stop({ atEnd: true }), ...[1, 2, 3, 4].map(() => n('1/1'))];
+    const [{ pins: [pin], texts: [ink], heads }] = draw(notes, width);
+    holds(pin, ink);
+    expect(pin.x0).toBeGreaterThan(heads[12] - 1);
+  });
+
+  test('"cresc." at a diminuendo is no word for its opening', () => {
+    const [{ pins: [pin], texts: [ink] }] = draw([start('diminuendo'), n('1/2'), word('cresc.'), n('1/2'), stop(), n('1/1')]);
+    expect(2 * pin.left).toBeCloseTo(1.5 * SP, 0);
+    expect(ink.y0 > pin.mid || ink.x0 > pin.x1).toBe(true);
+  });
+
+  test.each(WIDTHS)('and its hairpin end before the note that it leads to, at %i px', (width) => {
+    const notes = [{ dynamic: 'sffz' }, n('1/2'), start('crescendo', { offset: -1.6 }), word('molto.', { offset: -1 }), stop({ offset: -0.2 }), n('1/4', { pitch: 'C6' }), n(), ...[1, 2, 3, 4, 5, 6].map(() => n('1/1'))];
+    const [{ pins: [pin], texts: [ink], heads }] = draw(notes, width);
+    holds(pin, ink);
+    expect(pin.x1).toBeLessThan(heads[1] + 1);
   });
 
   test('is not stopped by a barline that is not drawn', () => {

@@ -48,6 +48,18 @@ const draw = (music, width, options = {}) => {
 const same = (values) => values.forEach((v) => expect(v).toBeCloseTo(values[0], 1));
 
 describe('under a keyboard staff', () => {
+  test.each(WIDTHS)('a bracket that stops after a barline holds the graces there, one that stops before it does not, at %i px', (width) => {
+    const grace = note('D3').replace('<note>', '<note><grace/>').replace('<duration>64</duration>', '');
+    const three = [1, 2, 3].map(() => note('E3')).join('');
+    for (const [before, after] of [['', bracket('stop')], [bracket('stop'), '']]) {
+      const [{ heads, hooks }] = draw(piano(`${bracket('start')}${note('E3')}${three}${before}`, `${after}${grace}${grace}${note('F3')}${three}`), width, { lineBreaks: [2] });
+      const [last, main] = heads.filter((h) => h.staff === 1 && num(h.el, 'x')).slice(3); // the graces have no x of their own
+      const end = Math.max(...hooks.filter((h) => h.staff === 1).map((h) => h.x0));
+      expect(end).toBeGreaterThan(last.x1);
+      if (after) expect(main.x0 - end).toBeCloseTo(0.5 * SP, 0); else expect(main.x0 - end).toBeGreaterThan(3 * SP);
+    }
+  });
+
   const full = piano(
     `${dyn('f')}${octave('up')}${ped('start')}${note('E2')}${wedge('crescendo')}${note('G2')}${note('C2')}${wedge('stop')}${note('E2')}`,
     `${dyn('p')}${note('E2')}${note('G2')}${octave('stop')}${ped('stop')}${note('B2')}${note('D3')}`,

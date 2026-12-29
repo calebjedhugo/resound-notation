@@ -12,7 +12,7 @@ import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, GLISS_START, GLISS_TEXT, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, openedAtEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, PEDAL_GIVE, BARS_APART, headGap,
+  columnAt, GLISS_GAP, GLISS_START, GLISS_TEXT, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, openedAtEnd, fitLine, gapWidth, liftAt, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, nextNote, PEDAL_GIVE, BARS_APART, headGap,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -4249,7 +4249,7 @@ export class SystemDrawer {
   levelWords(s, points) {
     s.level = new Map();
     for (const m of this.markers(s, (el) => el.text !== undefined || el.expression !== undefined)) {
-      if (!levelWord(m.el) || s.attached.has(m)) continue; // eslint-disable-line no-continue
+      if (!levelWord(m.el) || m.placed || s.attached.has(m)) continue; // eslint-disable-line no-continue
       const word = this.fitted(this.textItem(runsOf(m.el)));
       const above = wordsAbove(m.el);
       const at = Math.max(this.x0, Math.min(this.xAt(m.at), this.endX - word.w));
@@ -4540,7 +4540,8 @@ export class SystemDrawer {
    * Places the hairpins on one side of a staff, in the order of time, between the
    * marks at their ends and the barlines. Where one would get too short, all of them
    * come closer together and run on past their own ends; then the marks step aside.
-   * One that is to hold a word needs more, unless there is no such room.
+   * One that is to hold a word needs more, and ends before the next note after its
+   * stop, unless there is no such room.
    */
   fitHairpins(hairpins, marks) {
     const inkEnd = (p) => p.x1 + (p.size ? p.size.lean : 0);
@@ -4551,6 +4552,8 @@ export class SystemDrawer {
       const first = this.bars.findLast((b, i) => i && b.x0 < x0);
       const last = this.bars.find((b) => b.x1 > it.x1);
       it.walls = [first ? first.x0 + HAIRPIN_EDGE : this.x0 + this.preludeW - 10, this.offBarline(last ? last.x1 : this.x1)];
+      const note = this.holdsWord(h) && h.closes && nextNote(this.staffEntries(this.staves[h.hairpin.staff.index]), h.to);
+      if (note) it.walls.push(Math.max(it.x1, note.x));
       it.left = head || marks.findLast((p) => p !== tail && inkEnd(p) <= x0);
       it.right = tail || marks.find((p) => p !== head && p.x0 >= x1);
       return it;
@@ -4563,7 +4566,7 @@ export class SystemDrawer {
         it.soonest = it.low + it.least;
       });
       [...row].reverse().forEach((it, i, all) => {
-        it.high = Math.min(it.walls[1], i ? all[i - 1].latest - HAIRPIN_APART : Infinity, it.right ? it.right.x0 - HAIRPIN_BEFORE.least : Infinity);
+        it.high = Math.min(...it.walls.slice(1), i ? all[i - 1].latest - HAIRPIN_APART : Infinity, it.right ? it.right.x0 - HAIRPIN_BEFORE.least : Infinity);
         it.latest = it.high - it.least;
       });
     };
@@ -4578,6 +4581,7 @@ export class SystemDrawer {
         measure();
       }
     }
+    if (row.some((it) => it.low > it.latest)) { row.forEach((it) => it.walls.splice(2)); measure(); }
     if (row.some((it) => it.low > it.latest)) { row.forEach((it) => { it.least = HAIRPIN_LEAST; }); measure(); }
     row.forEach((it, i) => {
       it.x0 = Math.max(it.low, i ? row[i - 1].x1 + HAIRPIN_APART : -Infinity, Math.min(it.x0, it.latest));
@@ -5350,6 +5354,11 @@ export class SystemDrawer {
     const lines = (pick) => mine.flatMap((t) => (this.spanners.lines.get(t.staff) || []).filter((l) => pick(t, l) && l.from < this.end - EPS && l.to > this.start + EPS))
       .sort((a, b) => a.from - b.from).map((l) => this.ruleSpan(l));
     const brackets = lines((t, l) => this.isPedal(t, l));
+    // One that stops on a beat with graces holds them too, up to their main note.
+    for (const r of brackets.filter(({ l }) => !l.atEnd && l.to < this.end - EPS)) {
+      const mains = mine.flatMap((t) => this.staffEntries(t)).filter((e) => Math.abs(e.at - r.l.to) < EPS && this.leftOfGraces(e, false) < Infinity);
+      if (mains.length) r.x1 = Math.max(r.x1, Math.min(...mains.map((e) => leftOf(e.x, e.heads))) - PEDAL_GAP);
+    }
     const taken = [...brackets];
     const held = lines((t, l) => l.sign).map((r) => {
       const own = signs.find((g) => g.m === r.l.sign);
