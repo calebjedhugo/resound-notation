@@ -1,8 +1,9 @@
+/** @jest-environment jsdom */
 /** Size of the lyrics, the lines after held syllables, and both over a system break, read back from the drawn SVG. */
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
 import {
-  SP, box, textWidth, width,
+  CAPITAL, SP, box, textWidth, width,
 } from '../metrics.js';
 
 const HEAD = width('noteheadBlack') / SP;
@@ -120,4 +121,15 @@ describe('extenders over a system break', () => {
     const notes = [n('G4', '1/1', ['a-', 'song']), n('A4', '1/1', 'men'), n('G4', '1/1', 'and'), n('G4', '1/1', 'now')];
     for (const s of read(song(notes), { lineBreaks: [0, 1, 2, 3], width: 400 })) expect(s.lines).toHaveLength(0);
   });
+});
+
+test('a word keeps clear of the accent over it, and the whole row with it', () => {
+  const div = document.createElement('div');
+  div.innerHTML = new ScoreRenderer().toSvg(song([{ ...n('G4', '1/4', 'Great'), articulation: 'accent' }, n('C5', '1/4', 'is'), n('E5', '1/2', 'thy')]), 600);
+  const mark = div.querySelector('.articulation');
+  const foot = Number(mark.getAttribute('y')) + box(mark.getAttribute('href').replace('#rs-', '')).y1;
+  const rows = [...div.querySelectorAll('.lyric')].map((el) => Number(el.getAttribute('y')) - CAPITAL * Number(el.getAttribute('font-size')));
+  expect(new Set(rows).size).toBe(1);
+  expect(rows[0] - foot).toBeGreaterThan(0.7 * SP);
+  expect(rows[0] - foot).toBeLessThan(1.5 * SP);
 });

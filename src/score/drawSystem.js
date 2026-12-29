@@ -149,6 +149,7 @@ const WORD_CLEAR = 0.8 * SP; // from words to the notes and marks under or over 
 const WORD_RISE = 1.5 * SP; // from the staff to the baseline of words above it, at least
 const WORD_DROP = SP; // and to the top of those below
 const WORD_END = 0.5 * SP; // from words to the barline at the end of the line
+const LYRIC_AIR = 0.5 * SP; // more from ink under the staff to the words than from the staff itself
 const RULE_GAP = 0.8 * SP; // between a word and its dashes
 const RULE_CRUMB = 2.5 * SP; // what a line break leaves of a rule, without its word, is at least so long
 export const SNAP = 0.15; // boxes and heavy lines are set by hand: their ends miss each other, their notes and names by up to so many beats
@@ -5198,7 +5199,7 @@ export class SystemDrawer {
     if (!rows.length) return;
     const size = this.model.lyricSize;
     const barline = this.x1 - this.bars[this.bars.length - 1].size.barlineW / this.k;
-    const base = Math.max(88, s.sky.bottomIn(this.x0, this.endX)) + size * 0.8;
+    const base = Math.max(88, s.sky.bottomIn(this.x0, this.endX) + LYRIC_AIR) + size * 0.8;
     for (let v = 0; v <= Math.max(...rows.map((y) => y.verse)); v += 1) {
       const y = base + v * size * 1.1;
       const row = rows.filter((a) => a.verse === v);
