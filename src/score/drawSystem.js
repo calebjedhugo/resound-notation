@@ -890,7 +890,7 @@ export class SystemDrawer {
     return parts.join('');
   }
 
-  /** Rests of several voices that a slur or tie runs into step farther away from it, if there is room. */
+  /** Rests of several voices that a slur or tie runs into step farther away from it, if there is room, else out to their voice's side. */
   leaveSlurs(s) {
     for (const { e, y, out, at, ink } of s.loose) {
       const beside = s.sky.boxes.filter((k) => k !== ink && k.x0 < ink.x1 && k.x1 > ink.x0);
@@ -898,7 +898,8 @@ export class SystemDrawer {
       const met = hits(0);
       if (!met.length) continue; // eslint-disable-line no-continue
       const dir = Math.min(...met.map((k) => k.y0)) + Math.max(...met.map((k) => k.y1)) > ink.y0 + ink.y1 ? -SP : SP;
-      const d = [dir, 2 * dir, 3 * dir].find((v) => !hits(v).length);
+      const own = this.restSide(e.staff.bars[e.bar], e) * SP;
+      const d = [dir, 2 * dir, 3 * dir, own, 2 * own, 3 * own].find((v) => v && !hits(v).length);
       if (!d) continue; // eslint-disable-line no-continue
       out[at] = this.restInk(e, e.x, y + d);
       s.sky.add(ink.x0, ink.x1, ink.y0 + d, ink.y1 + d);

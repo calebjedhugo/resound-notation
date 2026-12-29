@@ -80,9 +80,9 @@ describe('rests of two voices on a staff', () => {
     }
   });
 
-  test.each(WIDTHS)('a rest leaves a slur of the other voice (%i px)', (width) => {
+  test.each(WIDTHS.flatMap((width) => ['A5', 'C6', 'E6'].map((high) => [high, width])))('a rest leaves a slur of the other voice up to %s (%i px)', (high, width) => {
     const slur = (type) => ({ slurs: { id: 1, type, side: 'above' } });
-    const group = [n('B4', '1/8', { ...slur('start'), beam: 'start' }), n('A5', '1/8', { beam: 'continue' }), n('E4', '1/8', { ...slur('stop'), beam: 'end' })];
+    const group = [n('B4', '1/8', { ...slur('start'), beam: 'start' }), n(high, '1/8', { beam: 'continue' }), n('E4', '1/8', { ...slur('stop'), beam: 'end' })];
     const { rests, svg } = draw(song([rest(), n('G6'), n('G6', '1/2')], [{ tuplet: [3, 2], notes: group }, n('B4'), n('B4', '1/2')]), width);
     const [r] = rests;
     const [x0, y0, x1, y1, x2, y2, x3, y3] = svg.querySelector('.slur').getAttribute('d').match(/-?[\d.]+/g).map(Number);
