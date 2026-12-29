@@ -76,6 +76,7 @@ export const LOOSEST = 2.5;
 // this many times the stretch of the line, but no bar grows by more than a tenth.
 const EVEN = 2;
 const EVEN_COST = 1.1;
+const KEPT = 0.5; // how much a stretched bar keeps of the width that its ink no longer needs there
 const LONG_NOTE = 0.6; // a bar with one long note, of the mean bar as long as it is
 // How far a ledger line reaches past its head, and at least where a bar hardly fits its line.
 const LEDGER = 7;
@@ -85,6 +86,9 @@ const LEDGER_LEAST = 3;
 const LINES_STOP = 26;
 export const LINES_BACK = 72;
 const LINE_RUNS_ON = 44;
+const NOTE_AIR = 0.6 * SP; // from a head to the next sign, head, rest or stroke, and from a rest's fermata to the note before, on a line that has room
+const DYN_BEFORE = 0.6 * SP; // about a dynamic that stands before its note
+const YIELD = 0.2; // the most that a gap gives of its width for that
 const MARK_AIR = 5; // between the accents or tenutos of neighbouring notes
 const MARK_GIVE = 4; // how much of that a line that is full may take back
 const MARK = 8; // barline to a ledger line, dynamic or fermata
@@ -518,6 +522,7 @@ function layoutStack(entries) {
     }
   }
   const headLeft = left;
+  const headRight = right;
   // Marks that hang over the heads and must stay on their side of a barline.
   let markR = 0;
   let ledgerL = 0;
@@ -611,7 +616,7 @@ function layoutStack(entries) {
   const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
   const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
-    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, signs, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
+    left, right, textL, textR, headLeft, headRight, markR, ledgerL, ledgers, signs, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
   };
 }
 
@@ -805,7 +810,8 @@ function levelNeeds(dynamics, hairpins, beats) {
     h.to - (h.type === 'crescendo' ? half(h) : nearEnd(h)),
   ]);
   const marks = [];
-  for (const { beat, size, before } of [...dynamics].sort((a, b) => a.beat - b.beat)) {
+  const all = [...dynamics].sort((a, b) => a.beat - b.beat);
+  for (const { beat, size, before } of all) {
     const [left, right] = [size.w / 2 + before, size.w / 2 + size.lean];
     const last = marks[marks.length - 1];
     if (inside.some(([from, to]) => beat > from && beat < to)) continue; // eslint-disable-line no-continue
@@ -831,6 +837,12 @@ function levelNeeds(dynamics, hairpins, beats) {
       if (room > give(q)) needs.push([p.beat, q.beat, room - give(q)]);
       room += q.right;
     }
+  });
+  // Inside a hairpin a dynamic stands before a note far out of the staff, clear of the one before it.
+  all.forEach(({ beat, size, farOut }, i) => {
+    const p = all[i - 1];
+    if (!farOut || !p || beat - p.beat < EPS || !hairpins.some((h) => beat > h.from + nearEnd(h) && beat < h.to - EPS)) return;
+    needs.push([p.beat, beat, p.size.w / 2 + p.size.lean + size.w + size.lean + DYN_BEFORE + HEAD_W / 2]);
   });
   for (const { from, to, least, word, note, next } of hairpins) if (word && note && to < beats + EPS) {
     const p = marks.findLast(({ beat }) => beat < from + EPS);
@@ -945,6 +957,34 @@ function musicBeats(model, { index, beats, meterBeats }) {
   const last = Math.max(0, ...shown.map((e) => e.beat));
   const ends = shown.map((e) => e.beat + e.dur).filter((end) => end > last + LATE);
   return Math.min(beats, Math.max(meterBeats, Math.min(...ends)));
+}
+
+/** Opens the gaps `min` of a bar until each stretch of columns has the room it needs. */
+function meetNeeds(needs, min, ideal) {
+  const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
+  needs.sort((a, b) => a[1] - b[1]);
+  for (const [i, j, ink, text] of needs) {
+    const room = Math.max(ink, text);
+    if (reach(i, j) >= room) continue; // eslint-disable-line no-continue
+    // Every gap on the way opens in proportion, not one hole before the next note.
+    if (j - i > 1) {
+      const gaps = { min: min.slice(i, j), ideal: ideal.slice(i, j) };
+      const f = solveStretch([gaps], room);
+      gaps.ideal.forEach((w, k) => { min[i + k] = Math.max(gaps.min[k], w * f); });
+    }
+    min[j - 1] += Math.max(0, room - reach(i, j));
+  }
+}
+
+/** Room for the stub of a lone short note between two stems of a beam that stand close, as they come from two sides. */
+function stubNeeds(notes, bi, index) {
+  const flags = (e) => (e ? e.value.flags : 0);
+  return notes.flatMap((e, k) => {
+    const o = notes[k + 1];
+    if (!o || e.bar !== bi || o.bar !== bi || e.stemDown || !o.stemDown) return [];
+    const alone = flags(e) > flags(o) ? flags(notes[k - 1]) < flags(e) : flags(o) > flags(e) && flags(notes[k + 2]) < flags(o);
+    return alone ? [[index.get(Math.round(e.beat * 4096)), index.get(Math.round(o.beat * 4096)), (e.dx + e.headW + FLAG_W + NOTE_AIR - o.dx) * e.staff.bars[bi].size, 0]] : [];
+  });
 }
 
 export function measureBar(model, bi) {
@@ -1072,6 +1112,8 @@ export function measureBar(model, bi) {
   const shortest = new Array(n).fill(Infinity);
   const filled = new Array(n).fill(false);
   const runs = { within: [], joined: [] };
+  const alike = []; // columns of notes with an equal one right before or after them, and nothing between
+  const held = []; // columns where one of them ends and the next begins
   const colAt = (beat) => { const i = cols.findIndex((c) => c.beat > beat - LATE); return i < 0 ? n : i; };
   for (const staff of model.staves) {
     const before = new Map();
@@ -1082,6 +1124,8 @@ export function measureBar(model, bi) {
       before.set(e.voice, e);
       if (o && Math.abs(o.dur - e.dur) < LATE && Math.abs(o.beat + o.dur - e.beat) < LATE) {
         const from = colAt(o.beat);
+        for (const i of [from, first]) if (Math.abs(e.dur - gaps[i]) < LATE) alike[i] = true;
+        held[first] = true;
         for (let i = from; i < first; i += 1) runs.within[i] = true;
         for (let i = from + 1; i < colAt(e.beat + e.dur); i += 1) runs.joined[i] = true;
       }
@@ -1140,6 +1184,8 @@ export function measureBar(model, bi) {
       needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + pairRoom(e.pair)) * staff.bars[bi].size, 0]);
     }
   }
+  const wishes = []; // needs that are met only where the gap beside has room to spare
+  const toRest = [];
   const linesStop = new Map();
   for (const list of staffStacks) {
     list.forEach((s, k) => {
@@ -1150,6 +1196,11 @@ export function measureBar(model, bi) {
       if (next && next.breath) next.breath.after = { col: i, x: Math.max(s.right, s.markR + SIGN_MARK - SIGN_GAP) };
       const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + Math.max(5 / s.size, next.clefAir || 0));
       if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size]);
+      if (next && !next.signed && !next.graced) {
+        if (next.rests.length && !next.headRight) toRest[index.get(next.key) - 1] = true;
+        const foot = next.fermata ? (HEAD_W - next.fermata) / 2 : Infinity;
+        wishes.push([i, index.get(next.key), ((s.headRight || HEAD_W) + NOTE_AIR - Math.min(next.left, foot)) * s.size, 0]);
+      }
       for (const side of ['above', 'below']) {
         const [mine, other] = [s, next].map((o) => o && o.ledgers && o.ledgers[side]);
         if (mine && other) needs.push([i, index.get(next.key), (mine[1] - other[0]) * s.size + 5, 0, (mine[2] + other[2]) * s.size]);
@@ -1167,6 +1218,9 @@ export function measureBar(model, bi) {
         needs.push([i, n, (x + LINE_RUNS_ON) * s.size, 0]);
       }
     });
+  }
+  for (const staff of model.staves) {
+    for (const e of staff.bars[bi].entries) if (e.beam && e.beam.cross && e.beam.entries[0] === e) wishes.push(...stubNeeds(e.beam.entries.filter((o) => !o.rest), bi, index));
   }
   for (const staff of model.staves) {
     const back = (staff.lineChanges || []).find((c) => c.forNotes && c.at > bar.start + EPS && c.at < bar.start + bar.beats - EPS);
@@ -1201,7 +1255,8 @@ export function measureBar(model, bi) {
       // Over a beam's first note, with the beam between this staff and the one above, both stand before its stem.
       let past = leading.length && d.above && startsCross(model, staff, bar.start + d.beat) ? (HEAD_W + size.w) / 2 + size.lean + STEM_CLEAR : 0;
       if (!d.above && d.beat < EPS && twoHands(model, staff, bi)) past = (size.w - HEAD_W) / 2 + size.lean + STEM_CLEAR;
-      return { ...d, size, before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) + past, past };
+      const farOut = sb.entries.some((e) => !e.rest && !e.hidden && Math.abs(e.beat - d.beat) < EPS && e.notes.some(({ pos }) => (d.above ? pos : -pos) >= 8));
+      return { ...d, size, farOut, before: leading.reduce((sum, q) => sum + q.w + WORD_GAP, 0) + past, past };
     });
     for (const { beat, size, before, past } of dynamics) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
@@ -1230,18 +1285,7 @@ export function measureBar(model, bi) {
       }
     }
   }
-  needs.sort((a, b) => a[1] - b[1]);
-  for (const [i, j, ink, text] of needs) {
-    const room = Math.max(ink, text);
-    if (reach(i, j) >= room) continue; // eslint-disable-line no-continue
-    // Every gap on the way opens in proportion, not one hole before the next note.
-    if (j - i > 1) {
-      const gaps = { min: min.slice(i, j), ideal: ideal.slice(i, j) };
-      const f = solveStretch([gaps], room);
-      gaps.ideal.forEach((w, k) => { min[i + k] = Math.max(gaps.min[k], w * f); });
-    }
-    min[j - 1] += Math.max(0, room - reach(i, j));
-  }
+  meetNeeds(needs, min, ideal);
   // A first column whose own ink starts later still needs room for the rest.
   for (const list of staffStacks) {
     if (!list.length) continue; // eslint-disable-line no-continue
@@ -1260,13 +1304,16 @@ export function measureBar(model, bi) {
   const least = closest(ideal, needs);
   // Ink that needs more than the natural distances widens the bar as a whole, so that equal notes stay even.
   const law = ideal.reduce((a, w) => a + w, 0);
+  const grown = law > 0 ? stretched([{ ideal, min }], 1) / law : 1;
   if (law > 0) {
-    const grown = stretched([{ ideal, min }], 1) / law;
     ideal.forEach((w, i) => { ideal[i] = w * grown; });
   }
   if (n === 0) { ideal.push(3.2 * SP); min.push(Math.max(3 * SP, marked)); least.push(Math.max(3 * SP, marked)); cols.push({ beat: 0, virtual: true }); }
   // A rest over several bars grows less than music does on a loose line.
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
+  const airy = [...min];
+  meetNeeds(wishes, airy, ideal);
+  airy.forEach((_, i) => { if (!filled[i] || (alike[i] && !toRest[i])) airy[i] = min[i]; });
   const empty = n === 0 && !bar.rests;
   // A mark over the time signature begins so much earlier.
   const early = (over) => (timeW && over ? timeW + SIG_PAD + lead : 0);
@@ -1275,13 +1322,13 @@ export function measureBar(model, bi) {
   const meterFirst = lastTexts.some((t) => t.overTime && !t.col); // then all of them start there
   lastTexts.forEach((t) => Object.assign(t, { whole: t.w, w: t.w - early(meterFirst && !t.col) }));
   const words = wordRoom({ ideal, min }, texts);
-  const { rise, even } = evenRuns(ideal, min, runs);
+  const { rise, even } = evenRuns({ ideal, min, grown }, runs);
   // A clef change at a barline prints before it, in the bar that ends there.
   const nextClef = bi + 1 < model.bars.length ? Math.max(0, ...model.staves.map((s) => (s.bars[bi + 1].clefBefore ? clefWidth(s.bars[bi + 1].clefBefore) * 0.7 + 12 : 0))) : 0;
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, lastTexts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats, cols, ideal, min, least, grown, airy, alike, held, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, lastTexts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
 
@@ -1315,7 +1362,7 @@ export function openedAtEnd(bars, room) {
   const needs = last.lastTexts.filter((t) => t.col).map((t) => roomFor(last, t)).filter((by) => by > WORDS_WIDEN);
   for (const by of needs.sort((a, b) => b - a)) {
     const line = ending(atLineEnd(last, by));
-    if (by <= solveStretch(line, room) * WORDS_WIDEN) return line;
+    if (by <= ownStretch(last, solveStretch(line, room)) * WORDS_WIDEN) return line;
   }
   return ending(atLineEnd(last));
 }
@@ -1340,7 +1387,8 @@ export function sizeEmptyBars(model, sizes) {
  * notes in it that needs most: `runs` tells which gaps lie `within` such a run,
  * and which are `joined` to the one before by a voice whose notes are equal there.
  */
-function evenRuns(ideal, min, { within, joined }) {
+function evenRuns(bar, { within, joined }) {
+  const { ideal, min } = bar;
   const rise = ideal.map(() => 0);
   for (let i = 0, j; i < ideal.length; i = j) {
     let most = 0;
@@ -1348,9 +1396,9 @@ function evenRuns(ideal, min, { within, joined }) {
     do { if (within[j]) most = Math.max(most, min[j] / ideal[j]); j += 1; } while (joined[j]);
     rise.fill(most, i, j);
   }
-  const natural = stretched([{ ideal, min }], AIR);
+  const natural = stretched([bar], AIR);
   let even = EVEN;
-  while (even > 1 && stretched([{ ideal, min, rise, even }], AIR) > EVEN_COST * natural) even -= 0.05;
+  while (even > 1 && stretched([{ ...bar, rise, even }], AIR) > EVEN_COST * natural) even -= 0.05;
   return { rise, even };
 }
 
@@ -1378,6 +1426,16 @@ function closest(ideal, needs) {
     for (; k < rooms.length && rooms[k][1] === j; k += 1) x[j] = Math.max(x[j], x[rooms[k][0]] + rooms[k][2]);
   }
   return ideal.map((_, i) => x[i + 1] - x[i]);
+}
+
+/**
+ * How far a bar is stretched on a line stretched by `f`. The more air there is, the less
+ * its ink needs beyond the natural distances: of what it has too much it gives half back.
+ */
+function ownStretch({ ideal, min, grown }, f) {
+  if (!(grown > 1) || f <= 1) return f;
+  const needed = ideal.reduce((sum, w, i) => sum + Math.max(min[i], (w / grown) * f), 0) / ideal.reduce((sum, w) => sum + w, 0);
+  return needed + KEPT * (f - needed);
 }
 
 /** The gap after column `i` of a bar stretched by `f`, in a run that needs it by `lift` at least, and wider for the bar's texts. */
@@ -1409,13 +1467,40 @@ export function liftAt(bar, f) {
 }
 
 /**
- * The distance from column `i` of a bar to the next when its line is stretched
- * by `f`. From 0 down to -1 the ink gives way: from even runs to the closest columns.
+ * The distance from column `i` of a bar to the next when it is stretched by `f`.
+ * From 0 down to -1 the ink gives way: from even runs to the closest columns.
  */
 export const gapWidth = (bar, i, f, lift) => {
   const { min, least = min } = bar;
   return f < 0 ? min[i] + f * (min[i] - least[i]) : gapAt(bar, i, f, lift);
 };
+
+/**
+ * The gaps of a bar on its line. Where a note stands close to the next ink, the longer of the two
+ * gaps beside gives it some air, by a move of the column between them. No column moves where two
+ * equal notes meet, no run of them opens for that, and it gives less.
+ */
+export function gapsOf(bar, f) {
+  const own = ownStretch(bar, f);
+  const lift = liftAt(bar, own);
+  const gaps = bar.ideal.map((_, i) => gapWidth(bar, i, own, lift));
+  const {
+    airy, alike, held, words,
+  } = bar;
+  gaps.forEach((w, i) => {
+    const wish = airy[i] - w;
+    if (wish < EPS) return;
+    const after = held[i + 1] ? 0 : gaps[i + 1] || 0;
+    const before = held[i] ? 0 : gaps[i - 1] || 0;
+    if (!after && !before) return;
+    const k = after > before ? i + 1 : i - 1;
+    const spare = Math.min(gaps[k] * (alike[k] ? YIELD / 2 : YIELD), gaps[k] - Math.max(airy[k], words[k]));
+    const moved = Math.min(wish, Math.max(0, spare));
+    gaps[i] += moved;
+    gaps[k] -= moved;
+  });
+  return gaps;
+}
 
 /** How far ledger lines reach past the head on a line stretched by `f`. */
 export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEAST);
@@ -1424,8 +1509,9 @@ export const ledgerReach = (f) => LEDGER + Math.min(0, f) * (LEDGER - LEDGER_LEA
 const stretched = (bars, f) => {
   let s = 0;
   for (const b of bars) {
-    const lift = liftAt(b, f);
-    for (let i = 0; i < b.ideal.length; i += 1) s += gapWidth(b, i, f, lift);
+    const own = ownStretch(b, f);
+    const lift = liftAt(b, own);
+    for (let i = 0; i < b.ideal.length; i += 1) s += gapWidth(b, i, own, lift);
   }
   return s;
 };
@@ -1458,7 +1544,7 @@ export function fitLine(sizes, room) {
       if (!single(b)) return b;
       const alike = widths.filter((_, k) => k !== i && !bars[k].cols[0].virtual && Math.abs(bars[k].beats - b.beats) < EPS);
       const least = (LONG_NOTE * alike.reduce((x, w) => x + w, 0)) / (alike.length || 1);
-      return least > widths[i] + 1 ? { ...b, ideal: [least / Math.max(f, 0.1)] } : b;
+      return least > widths[i] + 1 ? { ...b, grown: 1, ideal: [least / Math.max(f, 0.1)] } : b;
     });
     if (wider.every((b, i) => b === bars[i])) break;
     bars = wider;
@@ -1496,8 +1582,9 @@ export function breakSystems(sizes, available, begins) {
   const past = (b, f) => {
     const later = b.lastTexts.filter((t) => t.col);
     if (!later.length) return 0;
-    const lift = liftAt(b, f);
-    const rest = (col) => b.ideal.reduce((sum, _, k) => (k < col ? sum : sum + gapWidth(b, k, f, lift)), 0);
+    const own = ownStretch(b, f);
+    const lift = liftAt(b, own);
+    const rest = (col) => b.ideal.reduce((sum, _, k) => (k < col ? sum : sum + gapWidth(b, k, own, lift)), 0);
     return Math.max(0, ...later.map((t) => t.w - HEAD_W - rest(t.col)));
   };
   const reach = sizes.map((b) => past(b, TIGHTEST));

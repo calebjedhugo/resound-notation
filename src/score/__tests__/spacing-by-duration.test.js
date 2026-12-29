@@ -51,3 +51,15 @@ test.each([500, 1000])('a bar with one long note keeps 0.6 of the bars beside it
   const [whole, quarters, sixteenths] = widths;
   expect(whole / ((quarters + 2 * sixteenths) / 3)).toBeGreaterThan(0.59);
 });
+
+test('on a stretched line a bar gives back half of the width that its ink no longer needs', () => {
+  // The signs widen this bar at the natural distances, and need less and less of that on a longer line.
+  const wide = Array.from({ length: 16 }, (_, i) => ({ pitch: i % 2 ? 'C5' : 'C#5', length: '1/16' }));
+  const share = (width) => {
+    const { barlines: [a, b, c] } = line(song(voice([...filler, ...run(4, '1/4'), ...wide, ...run(4, '1/4'), ...filler.slice(4)])), width);
+    return (c - b) / (b - a); // the quarters against the bar of signs before them
+  };
+  const [tight, loose] = [share(700), share(2400)];
+  expect(loose / tight).toBeGreaterThan(1.1);
+  expect(loose).toBeLessThan(0.6); // by the law of the distances alone 0.65
+});
