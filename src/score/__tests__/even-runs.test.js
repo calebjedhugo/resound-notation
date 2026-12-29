@@ -1,7 +1,7 @@
 /** Equal notes in one run stand at equal distances, read back from the drawn SVG. */
 import { ScoreRenderer } from '../ScoreRenderer.js';
 import { gapWidth, liftAt } from '../spacing.js';
-import { width as glyphWidth } from '../metrics.js';
+import { box, width as glyphWidth } from '../metrics.js';
 
 const run = (count, length, extra = {}) => Array.from({ length: count }, () => ({ pitch: 'C5', length, ...extra }));
 const voice = (notes, extra = {}) => ({ clef: 'treble', keySignature: 'C', notes, ...extra });
@@ -43,6 +43,16 @@ test('ledger lines of neighbouring notes keep a quarter space between them', () 
   const { gaps } = draw(song(voice([...notes, ...notes])), 520);
   const head = 23.6; // a black notehead; each ledger line reaches 7 past it on both sides
   for (const gap of gaps.slice(0, 7)) expect(gap - head - 14).toBeGreaterThan(4.5);
+});
+
+test.each([520, 900])('a ledger line keeps a quarter space from the accidental of the next note too, but only where the sign reaches it (%i px)', (width) => {
+  const white = (pitch) => {
+    const notes = [...run(1, '1/32', { pitch: 'A5' }), ...run(1, '1/32', { pitch }), ...run(6, '1/32', { pitch: 'E5' }), ...run(3, '1/4')];
+    const { body, xs } = draw(song(voice([...notes, ...notes])), width);
+    return Number(/<use href="#rs-sharp" x="([\d.-]+)"/.exec(body)[1]) + box('sharp').x0 - xs[0] - 23.6 - 7;
+  };
+  expect(white('G#5')).toBeGreaterThan(4.5);
+  expect(white('C#5')).toBeLessThan(white('G#5'));
 });
 
 test('a long run opens a little for one crowded grace note, and does not swell', () => {

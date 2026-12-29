@@ -520,7 +520,7 @@ function layoutStack(entries) {
   // Marks that hang over the heads and must stay on their side of a barline.
   let markR = 0;
   let ledgerL = 0;
-  const ledgers = {}; // from where to where they reach, and how much shorter they may be, above and below the staff
+  const ledgers = {}; // from where to where they reach, how much shorter they may be, and how far out they stand, above and below the staff
   for (const e of sounding) {
     for (const h of e.heads) {
       if (Math.abs(h.note.pos) < 6) continue; // eslint-disable-line no-continue
@@ -530,8 +530,8 @@ function layoutStack(entries) {
       ledgerL = Math.min(ledgerL, x0);
       if (h.note.staff !== e.staff) continue; // eslint-disable-line no-continue
       const side = h.note.pos > 0 ? 'above' : 'below';
-      const [a, b, give] = ledgers[side] || [x0, x1, Infinity];
-      ledgers[side] = [Math.min(a, x0), Math.max(b, x1), Math.min(give, (LEDGER - LEDGER_LEAST) * e.scale)];
+      const [a, b, give, out] = ledgers[side] || [x0, x1, Infinity, 0];
+      ledgers[side] = [Math.min(a, x0), Math.max(b, x1), Math.min(give, (LEDGER - LEDGER_LEAST) * e.scale), Math.max(out, Math.abs(h.note.pos))];
     }
   }
   const marks = sounding.map(wideMark).filter(Boolean);
@@ -542,6 +542,7 @@ function layoutStack(entries) {
     const chordLeft = ({ entry: e, note }) => Math.min(0, ...e.heads.filter((h) => h.note.staff === note.staff).map((h) => e.dx + h.dx));
     left = Math.min(left, placeAccidentals(accidentals, chordLeft, sounding.flatMap(headBoxes)));
   }
+  const signs = accidentals.filter((it) => it.note.staff === it.entry.staff).map(signBox);
   for (const it of accidentals) it.dx -= it.entry.dx;
   for (const e of sounding) {
     if (!e.dots) continue; // eslint-disable-line no-continue
@@ -609,7 +610,7 @@ function layoutStack(entries) {
   const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
   const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
-    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
+    left, right, textL, textR, headLeft, markR, ledgerL, ledgers, signs, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
   };
 }
 
@@ -654,6 +655,12 @@ function tieNeeds(entries, list, index) {
     needs.push([index.get(key), index.get(next ? next.key : Infinity), room, 0]);
   }
   return needs;
+}
+
+/** Whether a sign stands at the height of one of the ledger lines on a side of the staff, the outermost of them for a note at `out`. */
+function crossesLedger({ y0, y1 }, side, out) {
+  for (let pos = 6; pos <= out; pos += 2) { const y = yOf(side === 'above' ? pos : -pos); if (y > y0 && y < y1) return true; }
+  return false;
 }
 
 /** What a rest takes to the right of its left edge, dots included. */
@@ -713,7 +720,7 @@ function visitedStacks(stacks, entries) {
           e.dx = Math.max(e.dx, pastChords(e, chords));
           own.right = Math.max(own.right, e.dx + restRoom(e));
         }
-      } else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {} });
+      } else list.push({ ...home, staff, left, textL: 0, textR: 0, graced: false, signed: false, ledgers: {}, signs: [] });
     }
   }
   lists.forEach((list) => list.sort((a, b) => a.key - b.key));
@@ -1125,6 +1132,8 @@ export function measureBar(model, bi) {
       for (const side of ['above', 'below']) {
         const [mine, other] = [s, next].map((o) => o && o.ledgers && o.ledgers[side]);
         if (mine && other) needs.push([i, index.get(next.key), (mine[1] - other[0]) * s.size + 5, 0, (mine[2] + other[2]) * s.size]);
+        const sign = mine && next && next.signs && Math.min(...next.signs.filter((q) => crossesLedger(q, side, mine[3])).map((q) => q.x0));
+        if (sign < Infinity) needs.push([i, index.get(next.key), (mine[1] - sign) * s.size + 5, 0, mine[2] * s.size]);
       }
       for (const mark of s.marks || []) {
         const other = next && next.marks && next.marks.find((m) => m.voice === mark.voice && m.level === mark.level);
