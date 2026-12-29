@@ -48,6 +48,26 @@ describe('staves joined by a beam', () => {
     expect(other.gap).toBeLessThan(5 * SP);
   });
 
+  /** The white over the dashes of an octave line of the lower hand, and the drawing. */
+  const octave = (left, width) => {
+    const [sys] = draw(piano(left), width, { lineBreaks: [0] });
+    const svg = new ScoreRenderer({ lineBreaks: [0] }).toSvg(piano(left), width);
+    return { ...sys, over: sys.gap + Number(/class="ottava".*?<path d="M-?[\d.]+ (-?[\d.]+)H/.exec(svg)[1]) };
+  };
+
+  test.each(WIDTHS)('open farther for an octave line of the lower hand in another bar, with the beam still midway, at %i px', (width) => {
+    const high = ['A5', 'A5', 'A5', 'A5'].map((pitch) => ({ pitch, length: '1/4' }));
+    const { gap, over, beams: [beam] } = octave([[...pair('B4', 'D3'), rest('1/4'), rest()], [{ ottava: '8va' }, ...high, { ottava: 'stop' }]], width);
+    expect(over).toBeGreaterThan(Math.min(gap - over - SP, 4 * SP) - 0.2 * SP);
+    expect(over).toBeLessThan(5 * SP);
+    expect(Math.abs((beam.y0 + beam.y1) / 2 - gap / 2)).toBeLessThan(0.1 * SP);
+  });
+
+  test.each(WIDTHS)('but not for one that runs over the beam itself, at %i px', (width) => {
+    const { gap } = octave([[{ ottava: '8va' }, ...pair('B4', 'D3'), { ottava: 'stop' }, rest('1/4'), rest()]], width);
+    expect(gap).toBeCloseTo(8 * SP, 0);
+  });
+
   test.each(WIDTHS)('the beams float at one height, clear of both staves, at %i px', (width) => {
     const bar = [...pair('B4', 'D3'), ...pair('E4', 'A2'), ...pair('F5', 'E3'), ...pair('G4', 'F2')];
     const systems = draw(piano([bar]), width);

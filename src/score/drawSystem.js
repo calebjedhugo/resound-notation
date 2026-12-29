@@ -5630,7 +5630,6 @@ export class SystemDrawer {
       if (b > -Infinity && t < Infinity) need = Math.max(need, b - t + clear);
     }
     for (const c of crossed) need = Math.max(need, c.apart);
-    if (crossed.length) return need;
     const facing = (pick) => {
       const ink = (t, faces) => t.sky.boxes.filter((b) => faces(b) && pick(b)).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k, heading: b.heading, octave: b.octave }));
       return [ink(up, (b) => b.y1 > 80), ink(s, (b) => b.y0 < 0)];
@@ -5638,14 +5637,18 @@ export class SystemDrawer {
     const keepApart = (over, under, aside) => {
       for (const a of over) for (const b of under) if (a.y1 - b.y0 + MARK_CLEAR > need && a.x0 - b.x1 < aside && b.x0 - a.x1 < aside) need = a.y1 - b.y0 + MARK_CLEAR;
     };
+    // An octave line over the lower staff is for that staff alone, unless it runs over a beam that joins the two.
+    const joined = (b) => crossed.some((c) => b.x0 < c.notes[c.notes.length - 1].stemX && b.x1 > c.notes[0].stemX);
+    const ownLines = (b) => Math.min(-b.y1, NEXT_LINES);
+    const underOctaves = () => facing((b) => b.octave && !joined(b))[1].map((b) => 80 * up.k + ownLines(b) - b.y0);
+    if (crossed.length) return Math.max(need, ...underOctaves());
     keepApart(...facing((b) => b.markOf || b.slur || b.tie || b.number), STAFF_CLEAR);
     const [over, under] = facing((b) => b.label || b.octave);
     keepApart(over, under, MARK_CLEAR);
     // A mark that stands far from its own ink must not come nearer to that of the next staff.
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
-    // Between two hands a mark may be for both, but an octave line is not, and no mark must seem to belong to another player.
-    const ownLines = (b) => Math.min(-b.y1, NEXT_LINES);
-    if (this.areHands(up, s)) return Math.max(need, ...under.filter((b) => b.octave).map((b) => 80 * up.k + ownLines(b) - b.y0));
+    // Between two hands any other mark may be for both, but none must seem to belong to another player.
+    if (this.areHands(up, s)) return Math.max(need, ...underOctaves());
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.y0 - 80 * up.k, NEXT_LINES), a.y1 + NEXT_INK - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     for (const b of under) {
       const [lines, ink] = b.heading ? [NEXT_LINES, MARK_CLEAR] : [ownLines(b), NEXT_INK];
