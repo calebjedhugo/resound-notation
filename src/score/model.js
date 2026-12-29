@@ -187,7 +187,7 @@ export function buildModel(input) {
     let staff = byKey.get(key);
     if (!staff) {
       staff = {
-        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', keyHidden: Boolean(v.keyHidden), keyMode: v.keyMode || 'major', lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, bars: [],
+        index: staves.length, key: v.staff !== undefined ? v.staff : id, voices: [], clef: v.clef, keySignature: v.keySignature || song.keySignature || 'C', keyHidden: Boolean(v.keyHidden), keyMode: v.keyMode || 'major', lines: v.lines === undefined ? 5 : v.lines, size: v.size || 1, sizeChanges: [], bars: [],
       };
       byKey.set(key, staff);
       staves.push(staff);
@@ -249,6 +249,7 @@ export function buildModel(input) {
         if (el.clef) clefs.push({ at: m.at, clef: el.clef });
         else if (el.keySignature) keys.push({ at: m.at, key: el.keySignature, shown: el.hidden ? 'C' : el.keySignature, hidden: Boolean(el.hidden), mode: el.keyMode });
         else if (el.staffLines !== undefined) (staff.lineChanges = staff.lineChanges || []).push({ at: m.at, lines: el.staffLines });
+        else if (el.staffSize !== undefined) staff.sizeChanges.push({ at: m.at, size: el.staffSize });
         else if (el.ottava) {
           if (el.ottava === 'stop') { if (openOttava) { openOttava.end = m.at; openOttava = null; } }
           else { openOttava = { type: el.ottava, start: m.at, end: Infinity, rec }; ottavas.push(openOttava); }
@@ -273,6 +274,7 @@ export function buildModel(input) {
     keys.forEach((k, i) => { k.mode = k.mode || (i ? keys[i - 1].mode : staff.keyMode); });
     const modeAt = lookup(keys, 'mode', staff.keyMode);
     const linesAt = lookup(staff.lineChanges || [], 'lines', staff.lines);
+    const sizeAt = lookup(staff.sizeChanges, 'size', staff.size);
     // A percussion clef reads like a treble clef, counted from the bottom line:
     // E4 is the bottom line of a staff of any size, so the only line of one.
     staff.middleAt = (at) => {
@@ -291,6 +293,7 @@ export function buildModel(input) {
       // The meter this bar states for the staff; only a staff with lines can show it.
       sb.meter = (bars[i].staffTimes && bars[i].staffTimes[staff.key]) || bars[i];
       if (sb.meter.time && !sb.meter.timeHidden && linesAt(bars[i].start) > 0) sb.timeShown = { ...sb.meter, timeScale: bars[i].timeScale };
+      sb.size = sizeAt(bars[i].start);
       sb.clef = staff.clefAt(bars[i].start);
       sb.key = staff.keyAt(bars[i].start);
       sb.keyShown = shownKeyAt(bars[i].start);
@@ -422,6 +425,9 @@ function shrinkCueMarks(sb) {
     }
   }
 }
+
+/** The size of a staff on one line of music: it never changes there, and the smaller one leaves every bar its room. */
+export const sizeOn = (staff, first, last) => (staff.sizeChanges.length ? Math.min(...staff.bars.slice(first, last + 1).map((b) => b.size)) : staff.size);
 
 /** How many lines a staff has at a beat of the piece. */
 export const linesOf = (staff, at) => (staff.lineChanges || []).reduce((n, c) => (c.at <= at + EPS ? c.lines : n), staff.lines);

@@ -70,6 +70,7 @@ export const MARKER_KEYS = Object.freeze([
   'line',
   'pedal',
   'staffLines',
+  'staffSize',
 ]);
 
 /**

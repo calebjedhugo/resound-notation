@@ -756,7 +756,7 @@ export const keyWidth = (key, size = 1) => {
 };
 
 /** Room for the new key a bar opens with, the naturals before it included. */
-const keyChangeWidth = ({ keyChange, clef }, size) => (keyChange && !clef.startsWith('percussion') ? signsWidth(keyChange.signs, size) : 0);
+const keyChangeWidth = ({ keyChange, clef, size }) => (keyChange && !clef.startsWith('percussion') ? signsWidth(keyChange.signs, size) : 0);
 
 /** Room for signatures in a row: each stands clear of whatever is before it. */
 export const signatureWidth = (keyW, timeW) => (keyW ? SIG_GAP + keyW : 0) + (timeW ? SIG_GAP + timeW + SIG_PAD : 0);
@@ -903,7 +903,7 @@ function textsInside(model, bi, cols, empty) {
     .map(({ el, at }) => {
       const beat = at - start;
       const last = cols.reduce((k, c, j) => (c.beat <= beat + EPS ? j : k), 0);
-      return { col: columnAt(cols, beat) ?? last, w: runsWidth(runsOf(el)) * staff.size + WORDS_AIR, overTime: overTime(el) };
+      return { col: columnAt(cols, beat) ?? last, w: runsWidth(runsOf(el)) * staff.bars[bi].size + WORDS_AIR, overTime: overTime(el) };
     }));
 }
 
@@ -913,7 +913,7 @@ function textsInside(model, bi, cols, empty) {
  */
 function textsAtEnd(model, bi, cols) {
   const { start } = model.bars[bi];
-  const wide = (staff, { el }) => runsWidth(runsOf(el)) * staff.size;
+  const wide = (staff, { el }) => runsWidth(runsOf(el)) * staff.bars[bi].size;
   return model.staves.flatMap((staff) => {
     const texts = staff.bars[bi].markers.filter(({ el, placed }) => !placed && isText(el) && !levelWord(el));
     const marks = texts.filter(({ el }) => [LAYER.tempo, LAYER.heading].includes(layerOf(el)) && wordsAbove(el));
@@ -972,7 +972,7 @@ export function measureBar(model, bi) {
       const s = layoutStack(entries);
       if (lined) s.right = LINE_ROOM;
       s.key = k;
-      s.size = staff.size;
+      s.size = sb.size;
       s.staff = staff;
       const clef = sb.clefChanges.filter((c) => Math.round(c.beat * 4096) <= k && !c.owner);
       if (clef.length) { const c = clef[clef.length - 1]; c.owner = k; c.scale = c.back ? 1 : 0.7; const w = clefWidth(c.clef) * c.scale; s.left -= w + 12; c.dx = s.left + 2; s.clefAir = c.back ? 0 : SIG_GAP - 2; }
@@ -1027,7 +1027,7 @@ export function measureBar(model, bi) {
     let next = list.find((s) => s.key === key);
     if (!next) {
       next = {
-        key, staff: e.staff, size: e.staff.size, left: col < 0 ? GRACE_GAP - TAIL : 0, right: 0, textL: 0, textR: 0, headLeft: 0, markR: 0, ledgerL: 0,
+        key, staff: e.staff, size: e.staff.bars[bi].size, left: col < 0 ? GRACE_GAP - TAIL : 0, right: 0, textL: 0, textR: 0, headLeft: 0, markR: 0, ledgerL: 0,
       };
       list.push(next);
     }
@@ -1123,7 +1123,7 @@ export function measureBar(model, bi) {
       const stem = (o) => o.dx + (o.stemDown ? 0 : o.headW);
       const [i, j] = [e, to].map((o) => (o.bar === bi ? index.get(Math.round(o.beat * 4096)) : n));
       const next = to.bar !== bi ? 0 : floats ? to.room[0] : stem(to);
-      needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + pairRoom(e.pair)) * staff.size, 0]);
+      needs.push([i, j, ((floats ? e.room[1] : stem(e)) - next + pairRoom(e.pair)) * staff.bars[bi].size, 0]);
     }
   }
   const linesStop = new Map();
@@ -1157,14 +1157,14 @@ export function measureBar(model, bi) {
   for (const staff of model.staves) {
     const back = (staff.lineChanges || []).find((c) => c.forNotes && c.at > bar.start + EPS && c.at < bar.start + bar.beats - EPS);
     const i = back && index.get(Math.round((back.at - bar.start) * 4096));
-    const room = (LINES_BACK + LINE_RUNS_ON) * staff.size;
+    const room = (LINES_BACK + LINE_RUNS_ON) * staff.bars[bi].size;
     if (i === 0) lead = Math.max(lead, room); else if (i) needs.push([0, i, room - lead, 0]);
   }
   // Changes printed at the head of the bar.
-  const keyW = Math.max(0, ...model.staves.map((s) => keyChangeWidth(s.bars[bi], s.size)));
+  const keyW = Math.max(0, ...model.staves.map((s) => keyChangeWidth(s.bars[bi])));
   const timeW = Math.max(0, ...model.staves.map((s) => timeWidth(s.bars[bi].timeShown)));
   // A clef that comes back with the lines stands after the barline, full size.
-  const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.size : 0)));
+  const clefW = Math.max(0, ...model.staves.map((s) => (s.bars[bi].clefBack ? clefWidth(s.bars[bi].clefBack) * s.bars[bi].size : 0)));
   const head = (clefW && SIG_GAP + clefW) + (signatureWidth(keyW, timeW) || (clefW && SIG_PAD)) + (bar.repeatStart ? REPEAT_START : 0);
   // A dynamic is centred on its note and may be much wider than the head.
   let marked = 0; // what the marks need in a bar without notes
@@ -1192,15 +1192,15 @@ export function measureBar(model, bi) {
     for (const { beat, size, before, past } of dynamics) {
       const i = n ? index.get(Math.round(beat * 4096)) : 0;
       // Between two staves a mark may stand under the signatures too.
-      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + (past ? before : Math.max(0, before - WORD_GIVE))) * staff.size + (before ? Math.max(MARK, WORD_EDGE) : MARK) - (past && head));
-      if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * staff.size + MARK, 0]);
+      if (i === 0) lead = Math.max(lead, ((size.w - HEAD_W) / 2 + (past ? before : Math.max(0, before - WORD_GIVE))) * sb.size + (before ? Math.max(MARK, WORD_EDGE) : MARK) - (past && head));
+      if (n && i === n - 1) needs.push([i, n, ((HEAD_W + size.w) / 2 + size.lean) * sb.size + MARK, 0]);
     }
     // A sign for the pedal with a word after it, up to the next sign, which gives way a little.
     for (const { at, room, until } of sb.markers.filter((m) => m.room)) {
       const next = until < bar.start + bar.beats - EPS;
       const [i] = placeOf(at - bar.start);
       const [j] = next ? placeOf(until - bar.start) : [n];
-      const wide = (room - (next ? PEDAL_GIVE : 0)) * staff.size;
+      const wide = (room - (next ? PEDAL_GIVE : 0)) * sb.size;
       if (n && j > i) needs.push([i, j, wide, 0]); else marked = Math.max(marked, wide);
     }
     for (const above of [true, false]) {
@@ -1211,7 +1211,7 @@ export function measureBar(model, bi) {
         const j = z > 0 ? k + 1 : k;
         // Between two columns the marks have only their share of the gap.
         const share = n ? (along(k, z) - along(i, a)) / (along(j) - along(i)) : (to - from) / beats;
-        const whole = (room * staff.size) / Math.max(MARK_SHARE, share);
+        const whole = (room * sb.size) / Math.max(MARK_SHARE, share);
         if (n) needs.push([i, j, whole, 0]); else marked = Math.max(marked, whole);
       }
     }

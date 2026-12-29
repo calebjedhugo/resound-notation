@@ -6,7 +6,7 @@
 - **`ScoreRenderer` with large scores**: `render()` keeps only the lines near the window in the page (option `virtualize`, by default from 4000 notes and rests on). `showBar(bar)` scrolls to a bar, the option `onLines` tells which lines come and go. `layout()`, `toSvg()` and printing stay complete.
 - **`importMusicXml`** (`resound-notation/importMusicXml`): MusicXML to the song format, with a report of anything it could not represent.
 - `src/assets/BRAVURA-LICENSE.txt`: the Open Font License notice for the Bravura outlines in the package.
-- The song format gains the fields in `SPEC-score-format.md`. `MARKER_KEYS` gains `clef`, `keySignature`, `text`, `ottava`, `line`, `pedal`, `staffLines`; `NotationRenderer` skips them.
+- The song format gains the fields in `SPEC-score-format.md`. `MARKER_KEYS` gains `clef`, `keySignature`, `text`, `ottava`, `line`, `pedal`, `staffLines`, `staffSize`; `NotationRenderer` skips them.
 
 - Slurs clear the notes they span (Gould, Behind Bars): side from the actual stem directions (mixed = above), endpoints at the stem end/beam when a stem points toward the slur and outside articulations, and the arc rises (or, past a cap, the whole slur moves out) until every interior head, stem, beam and articulation is cleared.
 - `minStaffGap` constructor option: floor between the staves of one system (default 80, unchanged).

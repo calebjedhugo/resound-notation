@@ -549,7 +549,7 @@ function readPart(partEl, partId, report, grid, distances, lead) {
             const lines = hidden && hidden >= num(stated, 5) ? 0 : stated;
             if (lines !== undefined) (m.staffLines = m.staffLines || []).push({ beat: pos, staff: staff || 1, lines: num(lines) });
             const size = childText(a, 'staff-size');
-            if (size !== undefined && num(size) !== 100) (m.staffSizes = m.staffSizes || []).push({ staff: staff || 1, size: num(size) / 100 });
+            if (size !== undefined) (m.staffSizes = m.staffSizes || []).push({ beat: pos, staff: staff || 1, size: num(size) / 100 });
           } else if (a.name === 'measure-style') {
             for (const s of a.children) if (s.name === 'multiple-rest') m.multiRest = num(s.text); else report.add(`measure style ${s.name}`, where);
           } else if (!['divisions', 'staves', 'instruments', 'part-symbol'].includes(a.name)) report.add(`attribute ${a.name}`, where);
@@ -1253,7 +1253,7 @@ export function importMusicXml(xml) {
                 keyHidden: (keys.find((k) => k.beat < EPS) || {}).hidden,
                 keyMode: (keys.find((k) => k.beat < EPS) || {}).keyMode,
                 lines: ((m.staffLines || []).find((l) => l.staff === staff && l.beat < EPS) || {}).lines,
-                size: ((m.staffSizes || []).find((l) => l.staff === staff) || {}).size,
+                size: ((m.staffSizes || []).find((l) => l.staff === staff && l.beat < EPS) || {}).size,
               };
             }
             const later = (x) => mi > 0 || x.beat > EPS;
@@ -1261,6 +1261,7 @@ export function importMusicXml(xml) {
               ...clefs.filter(later).map((c) => ({ beat: c.beat, element: { clef: c.clef } })),
               ...keys.filter(later).map((k) => ({ beat: k.beat, element: { keySignature: k.key, ...(k.keyMode ? { keyMode: k.keyMode } : {}), ...(k.hidden ? { hidden: true } : {}) } })),
               ...(m.staffLines || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffLines: l.lines } })),
+              ...(m.staffSizes || []).filter((l) => l.staff === staff && later(l)).map((l) => ({ beat: l.beat, element: { staffSize: l.size } })),
               ...markers,
             ]);
           }
@@ -1281,7 +1282,7 @@ export function importMusicXml(xml) {
           ...(slot === 0 && part.staffCount === 1 && meta.name ? { name: meta.name } : {}),
           ...(slot === 0 && part.staffCount === 1 && meta.abbreviation ? { abbreviation: meta.abbreviation } : {}),
           ...(opening.lines !== undefined && opening.lines !== 5 ? { lines: opening.lines } : {}),
-          ...(opening.size ? { size: opening.size } : {}),
+          ...(opening.size && opening.size !== 1 ? { size: opening.size } : {}),
           ...(carrier ? { largeTime: true } : {}),
           ...(staff < part.symbol.top || staff > part.symbol.bottom ? { extraStaff: true } : {}),
           ...(part.transpose ? { transpose: part.transpose } : {}),

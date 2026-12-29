@@ -18,7 +18,7 @@ import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
 } from './brackets.js';
 import { EXTENDER } from './lyrics.js';
-import { clefParts, linesOf } from './model.js';
+import { clefParts, linesOf, sizeOn } from './model.js';
 import { beamLine, crossBeamRise, stemReach } from './beamLine.js';
 import { tremoloSign, flagDepth, tremoloBack, tremoloStem, tremoloAlone, pairClear, strokeCount, floatRise } from './tremolo.js';
 import { keySigns } from '../lib/keySignatures.js';
@@ -485,7 +485,7 @@ export class SystemDrawer {
     const sizes = this.score.sizes.slice(this.first, this.last + 1);
     const staves = this.shown().map((s) => s.staff);
     this.clefW = this.score.clefColumn(this.first, this.last, staves);
-    this.keyW = this.score.keyColumn(this.first, staves);
+    this.keyW = this.score.keyColumn(this.first, this.last, staves);
     this.preludeW = this.score.preludeWidth(this.first, this.last, staves);
     this.nameW = this.score.nameWidth(this.isFirst);
     const x0 = this.nameW;
@@ -594,7 +594,7 @@ export class SystemDrawer {
   /** Gives the bars their places, which other lines need to know before this one is drawn. */
   prepare(systemWidth) {
     this.staves = this.model.staves.map((staff) => ({
-      staff, k: staff.size, out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], loose: [], floating: [], ledgers: [], dots: [], ties: [],
+      staff, k: sizeOn(staff, this.first, this.last), out: [], voices: new Map(), late: [], beams: new Set(), lateRests: [], loose: [], floating: [], ledgers: [], dots: [], ties: [],
     }));
     this.hideSilent();
     this.layoutX(systemWidth);

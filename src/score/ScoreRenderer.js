@@ -3,7 +3,7 @@
  * voices, reflowed to the width it is given. `layout()` is DOM-free and
  * returns SVG text; `render()` puts it in a container and follows its width.
  */
-import { buildModel, rungInto } from './model.js';
+import { buildModel, rungInto, sizeOn } from './model.js';
 import { layoutLyrics } from './lyrics.js';
 import {
   measureBar, sizeEmptyBars, breakSystems, tiedOn, clefWidth, keyWidth, signatureWidth, SIG_GAP, SIG_PAD,
@@ -192,21 +192,21 @@ export class ScoreRenderer {
   }
 
   clefColumn(bi, last, staves = this.model.staves) {
-    const widest = Math.max(0, ...staves.map((s) => { const clef = this.lineClef(s, bi, last); return clef ? clefWidth(clef) * s.size : 0; }));
+    const widest = Math.max(0, ...staves.map((s) => { const clef = this.lineClef(s, bi, last); return clef ? clefWidth(clef) * sizeOn(s, bi, last) : 0; }));
     return widest && SIG_GAP + widest;
   }
 
-  keyColumn(bi, staves = this.model.staves) {
-    return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, s.size))));
+  keyColumn(bi, last, staves = this.model.staves) {
+    return Math.max(0, ...staves.map((s) => (s.bars[bi].clef.startsWith('percussion') ? 0 : keyWidth(s.bars[bi].keyShown, sizeOn(s, bi, last)))));
   }
 
   preludeWidth(bi, last, staves) {
-    const signatures = signatureWidth(this.keyColumn(bi, staves), this.sizes[bi].timeW);
+    const signatures = signatureWidth(this.keyColumn(bi, last, staves), this.sizes[bi].timeW);
     return this.clefColumn(bi, last, staves) + (signatures || SIG_PAD) + (this.model.bars[bi].repeatStart ? 40 : 0) + this.sizes[bi].glissRoom;
   }
 
   /** Notes stand closer to a bare clef than to a key or time signature. */
-  bareClef(bi, staves) { return !this.keyColumn(bi, staves) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
+  bareClef(bi, staves) { return !this.keyColumn(bi, bi, staves) && !this.sizes[bi].timeW && !this.model.bars[bi].repeatStart; }
 
   /** What a staff or group is called on the first line, where a narrow window may shorten it, and on the others. */
   nameOf({ name, abbreviation }, first) {
