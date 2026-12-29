@@ -62,8 +62,6 @@ export class ScoreView {
     this.scrolledAt = -Infinity;
     this.update = this.update.bind(this);
     this.work = this.work.bind(this);
-    this.print = () => { this.whole = true; this.show(); };
-    this.printed = () => { this.whole = false; this.show(); };
     this.on('addEventListener');
     // Lines also come and go without a scroll: something above the score grows, a panel opens.
     if (typeof IntersectionObserver !== 'undefined') this.seen = new IntersectionObserver(this.update);
@@ -76,8 +74,6 @@ export class ScoreView {
     // Caught on the way down, as the scrolling of an element does not bubble.
     window[method]('scroll', this.update, { capture: true, passive: true });
     window[method]('resize', this.update);
-    window[method]('beforeprint', this.print);
-    window[method]('afterprint', this.printed);
   }
 
   stop() {
@@ -220,10 +216,18 @@ export class ScoreView {
     return width > 0 && Math.abs(width - this.shownWidth) >= 0.5;
   }
 
+  /** For the printer, every line in the page; else those near the window again. */
+  showAll(whole) {
+    this.whole = whole;
+    this.show();
+  }
+
+  extents() { return this.lines.map((line) => ({ top: topOf(line), foot: line.foot })); }
+
   /** Something moved: the page, the window, or both. */
   update() {
     const { top, width } = this.svg.getBoundingClientRect();
-    if (this.stopped) return;
+    if (this.stopped || this.whole) return;
     if (!width) { // hidden: the reader may be anywhere when it comes back
       Object.assign(this, { place: undefined, shownWidth: undefined });
       return;

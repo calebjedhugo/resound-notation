@@ -23,6 +23,7 @@ import { footnoteBar, footnoteBlock, FOOTNOTE_AIR } from './footnotes.js';
 import { noteMarkOf } from '../lib/noteMarks.js';
 import { defsOf, lineSvg, openSvg } from './svgText.js';
 import { ScoreView } from './ScoreView.js';
+import { splitLines } from './printLines.js';
 
 export { FONT_STACK } from './svgText.js';
 
@@ -139,6 +140,8 @@ export class ScoreRenderer {
       scale: 1, measureNumbers: true, title: true, multiMeasureRests: false, hideEmptyStaves: false, minScale: 0.75, staffGap: 120, braceGap: 88, systemGap: 90, ...options,
     };
     this.container = options.container || null;
+    this.beforePrint = this.beforePrint.bind(this);
+    this.afterPrint = this.afterPrint.bind(this);
   }
 
   setSong(song) {
@@ -964,8 +967,7 @@ export class ScoreRenderer {
   /** The SVG as a string, for a server or a file. */
   toSvg(song, cssWidth) {
     if (song) this.setSong(song);
-    const l = this.layout(cssWidth || this.options.width || 900);
-    return `${openSvg(l)}${l.body}</svg>`;
+    return svgOf(this.layout(cssWidth || this.options.width || 900));
   }
 
   /**
@@ -977,6 +979,8 @@ export class ScoreRenderer {
   render(song) {
     const { container, view } = this;
     if (view) view.stop();
+    if (this.rejoin) this.rejoin();
+    this.rejoin = null;
     this.view = null;
     if (song) this.setSong(song);
     if (!container) throw new Error('render() needs a container; use toSvg() without one.');
@@ -987,11 +991,15 @@ export class ScoreRenderer {
     if (this.options.virtualize ?? this.isLarge()) {
       this.view = new ScoreView(this, this.plan(...this.fit(width)), song || !view ? undefined : view.place);
     } else {
-      container.innerHTML = this.toSvg(null, width);
+      const l = this.layout(width);
+      this.extents = l.systems.map(({ y, top, bottom }) => ({ top: y + top, foot: y + bottom }));
+      container.innerHTML = svgOf(l);
       container.firstElementChild.style.cssText = 'display:block;width:100%;height:auto';
     }
     this.svg = container.firstElementChild;
     this.cost = performance.now() - began;
+    window.addEventListener('beforeprint', this.beforePrint);
+    window.addEventListener('afterprint', this.afterPrint);
     if ((!this.options.width || this.view) && !this.observer && typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver(() => {
         if (this.view) this.view.update();
@@ -1011,6 +1019,20 @@ export class ScoreRenderer {
     }
     this.tellLines(linesIn(this.svg), removed);
     return this.svg;
+  }
+
+  /** While the page prints every line has an SVG of its own (see `splitLines()`). */
+  beforePrint() {
+    if (this.rejoin) return;
+    if (this.view) this.view.showAll(true);
+    this.rejoin = splitLines(this.svg, this.view ? this.view.extents() : this.extents);
+  }
+
+  afterPrint() {
+    if (!this.rejoin) return;
+    this.rejoin();
+    this.rejoin = null;
+    if (this.view) this.view.showAll(false);
   }
 
   isLarge() { return this.model.voices.reduce((sum, voice) => sum + voice.events.length, 0) > LARGE; }
@@ -1038,6 +1060,10 @@ export class ScoreRenderer {
   }
 
   destroy() {
+    if (this.svg) {
+      window.removeEventListener('beforeprint', this.beforePrint);
+      window.removeEventListener('afterprint', this.afterPrint);
+    }
     if (this.observer) this.observer.disconnect();
     if (this.frame) cancelAnimationFrame(this.frame);
     clearTimeout(this.timer);
@@ -1045,10 +1071,13 @@ export class ScoreRenderer {
     this.observer = null;
     this.frame = null;
     this.view = null;
+    this.rejoin = null;
     this.svg = null;
     if (this.container) this.container.innerHTML = '';
   }
 }
+
+const svgOf = (layout) => `${openSvg(layout)}${layout.body}</svg>`;
 
 const linesIn = (svg) => (svg ? [...svg.querySelectorAll('.system')] : []);
 

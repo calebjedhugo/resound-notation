@@ -62,6 +62,8 @@ score.render(song); // follows the container's width from here on
 score.destroy();
 ```
 
+When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit.
+
 `report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`, `lineBreaks` (fixed line starts). `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
 
 ### Large scores

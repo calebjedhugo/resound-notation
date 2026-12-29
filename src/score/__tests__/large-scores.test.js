@@ -39,6 +39,9 @@ const whole = (theSong, width, options) => {
   return { viewBox, svg };
 };
 const texts = (svg) => [...svg.children].slice(1).map((e) => e.outerHTML);
+/** What the printer gets: the title and the lines, each line in an SVG of its own. */
+const pieces = (container) => [...container.querySelectorAll('.score-lines > svg')];
+const onPaper = (container) => pieces(container).flatMap((svg) => [...svg.children].map((e) => e.outerHTML));
 const glyphs = (svg) => [...svg.querySelectorAll('defs path')].map((p) => p.id).sort();
 
 beforeEach(() => {
@@ -96,9 +99,9 @@ describe('a score with only the lines near the window in the page', () => {
       const svg = container.firstElementChild;
       const expected = whole(song(120, notes), width);
       expect(svg.getAttribute('viewBox')).toBe(expected.viewBox);
-      expect(texts(svg)).toEqual(texts(expected.svg));
+      expect(onPaper(container)).toEqual(texts(expected.svg));
       expect(glyphs(svg)).toEqual(glyphs(expected.svg));
-      expect(svg.querySelectorAll('.footnote')).toHaveLength(2);
+      expect(container.querySelectorAll('.footnote')).toHaveLength(2);
       window.dispatchEvent(new Event('afterprint'));
       expect(container.querySelectorAll('.system').length).toBeLessThan(expected.svg.querySelectorAll('.system').length);
     }
@@ -259,7 +262,7 @@ describe('a score with only the lines near the window in the page', () => {
     expect(renderer.toSvg(null, 800)).toBe(new ScoreRenderer().toSvg(theSong, 800));
     jest.runAllTimers();
     window.dispatchEvent(new Event('beforeprint'));
-    expect(texts(container.firstElementChild)).toEqual(texts(whole(theSong, 500).svg));
+    expect(onPaper(container)).toEqual(texts(whole(theSong, 500).svg));
     window.dispatchEvent(new Event('afterprint'));
     renderer.render(song(80));
     const drawn = jest.spyOn(renderer, 'drawLine');
@@ -267,7 +270,7 @@ describe('a score with only the lines near the window in the page', () => {
     expect(drawn).not.toHaveBeenCalled();
     expect(renderer.toSvg(null, 800)).toBe(new ScoreRenderer().toSvg(song(3), 800));
     window.dispatchEvent(new Event('beforeprint'));
-    expect(texts(container.firstElementChild)).toEqual(texts(whole(song(80), 500).svg));
+    expect(onPaper(container)).toEqual(texts(whole(song(80), 500).svg));
     renderer.destroy();
   });
 
@@ -285,6 +288,88 @@ describe('a score with only the lines near the window in the page', () => {
     expect(two.lines().length).toBeGreaterThan(20);
     two.renderer.destroy();
     expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
+describe('while the page prints', () => {
+  const footnotes = [{ text: '* A note.', from: 3, to: 3 }];
+  const print = () => window.dispatchEvent(new Event('beforeprint'));
+  const printed = () => window.dispatchEvent(new Event('afterprint'));
+
+  test.each([true, false])('every line has an SVG of its own, as a page may end only between two (virtualize: %s)', (virtualize) => {
+    const { renderer, container, lines } = mount({ virtualize });
+    renderer.render(song(60, { footnotes }));
+    jest.runAllTimers();
+    print();
+    printed(); // now the page has all glyphs
+    const [svg] = container.children;
+    const before = container.innerHTML;
+    print();
+    print();
+    expect(svg.style.display).toBe('none');
+    expect(pieces(container).map((piece) => piece.querySelectorAll('.system').length)).toEqual(lines().map(() => 1));
+    expect(pieces(container)[0].querySelector('.title')).not.toBeNull();
+    expect(Number(container.querySelector('.footnote').previousElementSibling.dataset.endMeasure)).toBeGreaterThanOrEqual(3);
+    expect(container.querySelector('.footnote').previousElementSibling.matches('.system')).toBe(true);
+    // One under the other, with the gaps between them, they are as high as the score.
+    const [width, height] = svg.getAttribute('viewBox').split(' ').slice(2).map(Number);
+    let at = 0;
+    for (const piece of pieces(container)) {
+      const [, top, , high] = piece.getAttribute('viewBox').split(' ').map(Number);
+      expect(top).toBeCloseTo(at, 3);
+      at = top + high + (parseFloat(piece.style.marginBottom || 0) / 100) * width;
+      expect(piece.getAttribute('width') / width).toBeCloseTo(svg.getAttribute('width') / width, 3);
+    }
+    expect(at).toBeCloseTo(height, 3);
+    printed();
+    printed();
+    expect(container.innerHTML === before).toBe(true);
+    renderer.destroy();
+  });
+
+  test('the bar at the top of the window stays there, whatever the page tells meanwhile', () => {
+    const { renderer, container, lines } = mount();
+    renderer.render(song(300));
+    scrollTo(9000);
+    jest.runAllTimers();
+    const { scrollTop } = scroller();
+    const line = lines().find((l) => placeOf(l) > 0);
+    const bar = line.dataset.startMeasure;
+    const at = placeOf(line);
+    print();
+    page.width = 0; // the SVG of the score is hidden
+    window.dispatchEvent(new Event('scroll'));
+    window.dispatchEvent(new Event('resize'));
+    jest.runAllTimers();
+    expect(pieces(container).length).toBe(lines().length);
+    page.width = 500;
+    printed();
+    expect(scroller().scrollTop).toBe(scrollTop);
+    expect(placeOf(lines().find((l) => l.dataset.startMeasure === bar))).toBe(at);
+    page.width = 400;
+    window.dispatchEvent(new Event('resize'));
+    renderer.render();
+    expect(lines().some((l) => placeOf(l) < 200 && l.dataset.startMeasure <= bar && l.dataset.endMeasure >= bar - 1)).toBe(true);
+    renderer.destroy();
+  });
+
+  test.each([true, false])('the score can be drawn anew or go away (virtualize: %s)', (virtualize) => {
+    const { renderer, container, lines, changes } = mount({ virtualize });
+    renderer.render(song(60));
+    print();
+    const there = lines();
+    changes.length = 0;
+    renderer.render(song(20));
+    expect(new Set(changes[0].removed)).toEqual(new Set(there));
+    expect(pieces(container)).toEqual([]);
+    const { innerHTML } = container;
+    printed();
+    expect(container.innerHTML).toBe(innerHTML);
+    print();
+    renderer.destroy();
+    printed();
+    print();
+    expect(container.innerHTML).toBe('');
   });
 });
 
