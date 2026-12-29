@@ -125,6 +125,20 @@ describe('rules keep clear', () => {
     expect(rules[0].y).toBeGreaterThanOrEqual(80 + SP / 2);
   });
 
+  test.each(WIDTHS)('a whole space from the words that they pass over, at %i px', (width) => {
+    const [{ text, rules }] = draw(song([`${words('rit.')}${dashes('start', { at: 0.5 })}${note('A4')}${note('A4')}${words('ossia')}${note('A4')}${note('A4')}`, `${four('A4')}${dashes('stop')}`]), width, { lineBreaks: [0] });
+    expect(text('ossia').y - 0.72 * 1.75 * SP - rules[0].y).toBeGreaterThanOrEqual(SP - 0.1);
+  });
+
+  test.each(WIDTHS)('two spaces from the line of an octave sign, at %i px', (width) => {
+    const music = song([`${words('rit.')}${dashes('start', { at: 0.5 })}${note('A4')}${note('A4')}${direction('<octave-shift type="down" size="8"/>')}${note('A5')}${note('A5')}`, `${four('A5')}${direction('<octave-shift type="stop" size="8"/>')}${dashes('stop')}`]);
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [0] }).toSvg(music, width);
+    const octave = Number(div.querySelector('.ottava path').getAttribute('d').match(/^M\S+ (\S+)H/)[1]);
+    const [{ rules }] = draw(music, width, { lineBreaks: [0] });
+    expect(octave - rules[0].y).toBeGreaterThanOrEqual(2 * SP - 0.1);
+  });
+
   test('from a rehearsal box', () => {
     const [{ rules, texts }] = draw(song([`${words('rit.')}${dashes('start', { at: 0.5 })}${four('A4')}`, `${direction('<rehearsal>B</rehearsal>')}${four('A4')}${dashes('stop')}`]), 1000);
     const [frame] = texts.map((t) => ({ y: t.y, r: t.el.querySelector('rect') })).filter((t) => t.r);

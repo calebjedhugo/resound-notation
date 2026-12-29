@@ -199,6 +199,45 @@ describe('a metronome mark on the beat of a metric modulation', () => {
   });
 });
 
+describe.each(WIDTHS)('the rows of texts, %i px wide', (width) => {
+  const drawn = (music) => {
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [0] }).toSvg(music, width);
+    return (part) => {
+      const el = [...div.querySelectorAll('.text, .system-text')].find((t) => t.textContent.includes(part));
+      const [x, y] = el.getAttribute('transform').match(/-?[\d.]+/g).map(Number);
+      const frame = el.querySelector('rect');
+      return { x, y, foot: frame && y + Number(frame.getAttribute('y')) + Number(frame.getAttribute('height')) };
+    };
+  };
+
+  test('the box of a rehearsal letter stands 1.5 over the staff and 0.8 over a metronome mark', () => {
+    const { foot } = drawn(song([four('A4'), letter('B') + four('C5')]))('B');
+    expect(foot).toBeLessThanOrEqual(-30);
+    expect(foot).toBeGreaterThan(-32);
+    const at = drawn(song([letter('B') + metronome(60) + four('A4')]));
+    expect(at('60').y - 1.3 * 40 - at('B').foot).toBeGreaterThanOrEqual(15.5);
+  });
+
+  test('a heading that ends beside the stem of the metronome mark comes as near as over words alone', () => {
+    const mark = (words) => ({ tempo: { text: words, beat: '1/4', bpm: 152 } });
+    const head = (text) => ({ text: [{ text, bold: true, size: 2 }], directive: true, placement: 'above' });
+    const gap = (over, under) => {
+      const at = drawn({ timeSignature: [4, 4], voices: [{ id: 'a', clef: 'treble', notes: [mark(under), head(over), { pitch: 'A4', length: '1/1' }] }] });
+      return at('152').y - at(over).y;
+    };
+    expect(gap('Joyful', 'Allegro')).toBeLessThan(46);
+    expect(gap('Joyfully and freely', 'Allegro')).toBeGreaterThan(60);
+  });
+
+  test('two texts of different rows that would run on into each other stand one over the other', () => {
+    const at = drawn(song([title('In time') + note('A4') + words('slowly, key by key') + note('C6').repeat(3), four('C6')]));
+    const [head, word] = [at('In time'), at('slowly')];
+    const runsOn = word.x - head.x - textWidth('In time', 35, { bold: true }) < 12;
+    expect(runsOn && Math.abs(word.y - head.y) < 25).toBe(false);
+  });
+});
+
 describe('texts that would stand nearly level do so', () => {
   test('marks of the tempo in two bars that follow each other, up to 2 spaces', () => {
     const y = baselines(song([`${metronome(60)}${note('C6')}${note('C6')}${note('A4')}${note('A4')}`, `${note('A4')}${tempo('accel.')}${note('A4')}${note('A4')}${note('A4')}`]), 1400);

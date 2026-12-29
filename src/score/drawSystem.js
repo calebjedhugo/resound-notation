@@ -63,6 +63,7 @@ const GAP_ROOM = 0.4; // what a space of height counts for against a space of su
 const LABEL = { label: true }; // tags the ink of dynamics, hairpins, words, dashes, pedal signs and lyrics
 const ROW = { label: true, row: true }; // and that of the rows of texts
 const OCTAVE = { octave: true }; // that of octave lines, which stand between notes and marks
+const RULE = { ...ROW, rule: true }; // among them dashes and brackets
 const HEADING = { ...ROW, heading: true }; // among them the marks of the tempo and what heads the music
 // Dynamics and hairpins of one staff.
 const DYN_LINE = 2.5 * SP; // from the staff down to its middle, with nothing in the way
@@ -152,6 +153,8 @@ const RULE_CRUMB = 2.5 * SP; // what a line break leaves of a rule, without its 
 export const SNAP = 0.15; // boxes and heavy lines are set by hand: their ends miss each other, their notes and names by up to so many beats
 export const LINE_LEAST = 0.25; // a solid line without hooks that lasts less, in beats, is no line
 const RULE_CLEAR = 0.6 * SP; // between a rule and other ink
+const RULE_WORDS = SP; // from dashes to the words that they pass over
+const RULES_APART = 2 * SP; // between two dashed lines, or they look like one sign
 const RULE_RISE = 9; // a rule lies this far above the baseline of its word
 const HOOK = 12;
 // Numbers and brackets of tuplets.
@@ -182,6 +185,7 @@ const OWN_NOTE = 0.5; // beats from the start of a text to that of one over anot
 const DESCENT = 7; // what a line of text keeps free under its baseline
 const DESCENDER = 0.25; // and so much more, in sizes of type, where that is larger than 2 spaces
 const SYMBOL_MOST = 2.6; // the largest type, in staff spaces, for which a symbol in a text still grows
+const STEM_IN = SP; // from the left edge of a note in a text to its stem, at least, at the size of the music
 const DOT_AIR = 0.25 * SP; // from a note in a text to its dot, at the size of the music
 const BOX_TEXT_AIR = 0.5 * SP; // round other words in a box
 const LETTER_AIR = { least: SP, share: 0.28 }; // round a rehearsal letter, `share` in sizes of its type
@@ -4569,7 +4573,7 @@ export class SystemDrawer {
     const top = size * CAPITAL;
     const air = Math.max(LETTER_AIR.least, LETTER_AIR.share * size);
     const side = air + Math.max(0, top - w) / 2;
-    return { w, h: top + 2 * air + 2, low: air + 1, side: side + 1, svg: this.letters(text, 0, 0, size, { bold }) + this.frame(-side, -top - air, w + 2 * side, top + 2 * air) };
+    return { framed: true, w, h: top + 2 * air + 2, low: air + 1, side: side + 1, svg: this.letters(text, 0, 0, size, { bold }) + this.frame(-side, -top - air, w + 2 * side, top + 2 * air) };
   }
 
   /** An item made as small as it takes to fit into one line of music. */
@@ -4577,7 +4581,7 @@ export class SystemDrawer {
     const k = (this.wordEnd - this.x0) / (item.w + 2 * item.side);
     if (k >= 1) return item;
     const [w, h, low, side] = [item.w, item.h, item.low, item.side].map((v) => v * k);
-    return { w, h, low, side, svg: `<g transform="scale(${Math.floor(k * 1000) / 1000})">${item.svg}</g>` };
+    return { framed: item.framed, w, h, low, side, svg: `<g transform="scale(${Math.floor(k * 1000) / 1000})">${item.svg}</g>` };
   }
 
   /**
@@ -4607,6 +4611,7 @@ export class SystemDrawer {
     const parts = [];
     let top = 0;
     let low = DESCENT;
+    const stems = []; // which reach higher than the words beside them
     let enclosure = false;
     let air = 0; // to leave after a note
     let ink = { x1: 0, end: '' }; // the last letter so far
@@ -4631,8 +4636,8 @@ export class SystemDrawer {
         if (ink.end === '=') x += NOTE_AIR;
         else if (ink.end && !/[([]/.test(ink.end)) x = Math.max(x, ink.x1 + NOTE_APART);
         parts.push(this.glyph(r.name, x - b.x0 * r.scale, -b.y1 * r.scale, r.scale));
-        x += (b.x1 - b.x0) * r.scale;
-        top = Math.max(top, (b.y1 - b.y0) * r.scale);
+        stems.push({ x0: x + STEM_IN * r.scale, x1: x + (b.x1 - b.x0) * r.scale, h: (b.y1 - b.y0) * r.scale });
+        x = stems[stems.length - 1].x1;
         note = r;
         air = NOTE_AIR;
         ink = { x1: x, end: '' };
@@ -4672,7 +4677,9 @@ export class SystemDrawer {
         x += textWidth(text, r.px, r);
       }
     }
-    return { w: x, ...this.boxed(parts, x, top, low, enclosure) };
+    const h = top + low;
+    top = Math.max(top, ...stems.map((n) => n.h));
+    return { w: x, ...this.boxed(parts, x, top, low, enclosure), ...(stems.length && !enclosure ? { stems, wordsH: h } : {}) };
   }
 
   /** Where a line of dashes or a bracket runs in this system. */
@@ -4878,10 +4885,13 @@ export class SystemDrawer {
     for (const t of row) {
       if (t.item) {
         const [x0, x1] = [t.x - t.item.side, t.x1 + t.item.side];
-        wants.push(baseline(t.item, most([ink(x0, x1) + pad * out, ...edges(notes.filter((b) => b.x0 < x1 && b.x1 > x0))])));
-        wants.push(above ? -WORD_RISE : baseline(t.item, 80 + WORD_DROP));
+        const { framed } = t.item; // its frame keeps the distance that words have
+        wants.push(baseline(t.item, most([ink(x0, x1) + (framed ? clear : pad) * out, ...edges(notes.filter((b) => b.x0 < x1 && b.x1 > x0))])));
+        wants.push(above ? -WORD_RISE - (framed ? t.item.low : 0) : baseline(t.item, 80 + WORD_DROP));
       } else {
         const far = (x0, x1, reach) => most([above ? 0 : 80, ink(x0, x1), ...s.dots.filter((b) => b.x0 < x1 && b.x1 > x0).map((b) => (above ? b.y0 : b.y1))]) + reach * out + RULE_RISE;
+        const passed = t.l.dash === 'solid' ? [] : s.sky.boxes.filter((b) => (b.row || b.octave) && b.x0 < t.x1 && b.x1 > t.x);
+        wants.push(...passed.map((b) => (above ? b.y0 : b.y1) + (b.rule || b.octave ? RULES_APART : RULE_WORDS) * out + RULE_RISE));
         wants.push(far(t.x, t.x1, RULE_CLEAR), ...this.hooks(t).filter((h) => h[1] === above).map((h) => far(h[0] - 4, h[0] + 4, RULE_CLEAR + HOOK)));
       }
     }
@@ -4890,13 +4900,19 @@ export class SystemDrawer {
     if (row.every((t) => t.l && t.l.dash !== 'solid')) wants.push(above ? -WORD_RISE : 80 + WORD_DROP + 0.72 * textSize());
     const base = most(wants);
     // Words that would run right into the ink of the next note stand clear over it (or under it), and so do
-    // those that would begin right at the dots of the one before.
-    const level = (b, item) => !b.label && b.y0 < base + item.low && b.y1 > base + item.low - item.h;
-    const beside = row.filter((t) => t.item).flatMap(({ x, x1, item }) => edges([
-      ...s.sky.boxes.filter((b) => b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && level(b, item)),
-      ...s.dots.filter((b) => b.x1 < x + 2 && b.x1 > x - WORD_AIR && level(b, item)),
-    ])
-      .map((y) => baseline(item, y)));
+    // those that would begin right at the dots of the one before, or so near a text of another row that both read as one.
+    const level = (b, item) => b.y0 < base + item.low && b.y1 > base + item.low - item.h;
+    const beside = row.filter((t) => t.item).flatMap((t) => {
+      const { x, x1, item } = t;
+      const apart = (b) => (b.bar === (t.m && this.barOf(t.m.at)) ? TEXT_APART : BARS_APART);
+      return [
+        ...edges([
+          ...s.sky.boxes.filter((b) => !b.label && b.x0 > x1 - 2 && b.x0 < x1 + WORD_AIR && level(b, item)),
+          ...s.dots.filter((b) => b.x1 < x + 2 && b.x1 > x - WORD_AIR && level(b, item)),
+        ]),
+        ...s.sky.boxes.filter((b) => b.bar !== undefined && b.x0 < x1 + apart(b) && b.x1 > x - apart(b) && level(b, item)).map((b) => (above ? b.y0 : b.y1) + pad * out),
+      ].map((y) => baseline(item, y));
+    });
     return most([base, ...beside]);
   }
 
@@ -4909,12 +4925,15 @@ export class SystemDrawer {
   }
 
   drawRow(s, row, base = this.placeRow(s, row)) {
-    const tag = row[0].above && this.layer(row) >= LAYER.tempo ? HEADING : ROW;
+    const kind = row[0].above && this.layer(row) >= LAYER.tempo ? HEADING : ROW;
     for (const t of row) {
       if (t.item) {
+        const tag = { ...kind, bar: t.m && this.barOf(t.m.at) };
+        const { h, low, stems = [], wordsH = h } = t.item;
         s.out.push(`<g class="${t.name}" transform="translate(${r1(t.x)} ${r1(base)})">${t.item.svg}</g>`);
-        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + t.item.low - t.item.h, base + t.item.low, tag);
-      } else this.drawRule(s, t, base, ROW);
+        s.sky.add(t.x - t.item.side, t.x1 + t.item.side, base + low - wordsH, base + low, tag);
+        for (const n of stems) s.sky.add(t.x + n.x0 - WORD_AIR, t.x + n.x1 + WORD_AIR, base - n.h, base, tag);
+      } else this.drawRule(s, t, base, RULE);
     }
   }
 
