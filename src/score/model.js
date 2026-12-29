@@ -512,14 +512,16 @@ function showClefs(staff, staves, bars, groups) {
 
 /**
  * A short barline after notes on five lines says that these have ended: they
- * stop after the last note, and the middle line alone runs on.
+ * stop after the last note, and the middle line alone runs on. So they do where
+ * no barline parts the bar from one on a single line.
  */
 function stopLines(staff, bars) {
   staff.bars.forEach((sb, i) => {
     const { start, beats, barline, staffBarlines, repeatEnd } = bars[i];
-    const short = ((staffBarlines || {})[staff.key] || barline) === 'short' && !repeatEnd;
+    const look = (staffBarlines || {})[staff.key] || barline;
     const next = staff.bars[i + 1];
-    sb.linesStop = short && linesOf(staff, start + beats - 2 * EPS) === 5 && !(next && next.clefBefore);
+    const ended = look === 'short' || (look === 'none' && next && linesOf(staff, start + beats) === 1);
+    sb.linesStop = ended && !repeatEnd && linesOf(staff, start + beats - 2 * EPS) === 5 && !(next && next.clefBefore);
   });
 }
 

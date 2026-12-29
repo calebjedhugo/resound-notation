@@ -177,6 +177,21 @@ describe('five lines before a short barline', () => {
     expect(runs(staffOf(system, 'a'), 2)).toHaveLength(1);
   });
 
+  test.each([375, 1000])('time that the bar leaves open after them takes room, though the song does not state it, at %i px', (width) => {
+    const eighths = Array.from({ length: 4 }, () => ({ pitch: 'C5', length: '1/8' }));
+    const song = { keySignature: 'D', timeSignature: [4, 4], voices: [voice('a', [eighths, lines(1), empty, empty])], measures: [{ beats: 2, time: [4, 4], barline: 'short' }, { beats: 4 }, { beats: 4 }] };
+    const [system] = draw(song, [0], width);
+    const [stop] = runs(staffOf(system, 'a'), 0);
+    const xs = heads(system);
+    expect(bars(system)[0].x - stop[1]).toBeGreaterThan(2 * (xs[1] - xs[0]));
+  });
+
+  test('stop in the same way where no barline is drawn before a bar on one line', () => {
+    const [system] = draw(songOf([voice('a', [notes(2), lines(1), empty])], { barlines: { 0: 'none' } }));
+    const last = heads(system)[1] + 23.6;
+    expect((runs(staffOf(system, 'a'), 0)[0][1] - last) / SP).toBeCloseTo(1.3, 0);
+  });
+
   test('any other barline is where they change', () => {
     const [system] = draw(songOf([voice('a', [notes(), lines(1), empty])]));
     expect(Math.abs(runs(staffOf(system, 'a'), 0)[0][1] - bars(system)[0].x)).toBeLessThan(2);

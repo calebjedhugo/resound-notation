@@ -1098,6 +1098,10 @@ export function measureBar(model, bi) {
     ideal.push(idealWidth(s) * (gaps[i] / s));
     min.push(0);
   }
+  // Time that a staff leaves open after its last note takes room, also where the bar does not state it.
+  if (n && beats < bar.meterBeats - LATE && model.staves.some((s) => s.bars[bi].linesStop)) {
+    ideal[n - 1] += idealWidth(bar.meterBeats - beats);
+  }
   // Clearances between two columns, near or far.
   let lead = LEAD;
   const reach = (i, j) => { let s = 0; for (let k = i; k < j; k += 1) s += min[k]; return s; };
