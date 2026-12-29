@@ -1062,6 +1062,9 @@ export function measureBar(model, bi) {
     const stacks = staffStacks.flat();
     const a = stacks.find((s) => s.staff === from.e.staff && s.key === key(from));
     const room = GLISS_GAP + GLISS_MIN;
+    // Enough of the line shows before a tied note that it passes, too.
+    const passed = a && from.n !== to.n && stacks.find((s) => s.staff === from.e.staff && s.key > key(from));
+    if (passed) needs.push([index.get(a.key), index.get(passed.key), a.right * a.size - passed.left * passed.size + room + GLISS_GAP, 0]);
     if (a && closes) {
       const ink = Math.min(0, ...to.g.heads.map((h) => (h.accidental ? h.accidental.dx : 0)));
       needs.push([index.get(a.key), to.g.col, (a.right - to.g.x - ink) * a.size + room + GLISS_GAP, 0]);

@@ -251,6 +251,14 @@ describe('glissandi', () => {
   });
 });
 
+test.each([250, 1000])('a glissando past a tied note shows on both sides of it (%i px)', (width) => {
+  const div = draw(oneStaff([{ pitch: 'E4', length: '1/16', tie: 'start', ...start() }, { pitch: 'E4', length: '1/16', tie: 'stop' }, q('D4', stop()), rest('1/2')]), width);
+  const [g] = lines(div);
+  const [, tied, last] = ink(div, 'note-head');
+  expect(tied.x - g.x0).toBeGreaterThan(29);
+  expect(last.x - tied.x - HEAD).toBeGreaterThan(29);
+});
+
 describe('a plain solid line from one note to the next', () => {
   const WIDTHS = [320, 1000];
   const bend = (type, offset = 0) => ({ line: type, id: 'b', dash: 'solid', placement: 'above', ...(offset ? { offset } : {}) });
