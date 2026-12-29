@@ -137,6 +137,7 @@ const PAST_FLAG = 23; // from the stem of a note with a flag to the start of its
 const FLAG_LEFT = 1.2 * SP; // the shortest slur that starts there: less looks like a hook that belongs to no note
 const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the stem of a grace with a flag: before it, past the flag, short of its tip
 const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
+const GRACE_MEET = 0.35; // and the steepest that one climbs to a note from which another slur starts
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
 const TIE_PAST = 1.8; // a tie whose top would come so far over a staff line goes past it, else it stays short of it
 const TIE_NEAR = ARC_EDGE / 2 + 0.05 * SP; // from the middle of a tie's outline to a signature it would touch
@@ -3184,7 +3185,11 @@ export class SystemDrawer {
         // Over the stem tip of a grace to its own note, and at a line break, a slur may be steep.
         // Between two staves an end at a head stays there: it would come among the notes of the other staff.
         const free = [q.from, q.to].map((end) => home(q.from) === home(q.to) || tip(end));
-        const ease = (one, other) => {
+        // Where another slur starts from the note of a grace, that of the grace comes down to it, or the two would pass for one.
+        const meeting = small && this.spanners.slurs.some((o) => o.up === up && o.from.e === q.to.e && !o.from.g);
+        const ease = (start, other) => {
+          const least = other[1] + (up ? 1 : -1) * GRACE_MEET * (other[0] - start[0]);
+          const one = !meeting || (up ? start[1] <= least : start[1] >= least) ? start : [start[0], wait ? least : this.offLine(least, up)];
           if ((small && up && !Z.beside) || half) return [one, other];
           const eased = this.ease(one, other, up, free, wait);
           // Beside a flag it starts only as long as it need not go beyond the stem's tip, and has room there.

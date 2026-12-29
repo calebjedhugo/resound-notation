@@ -261,3 +261,27 @@ test.each([375, 700])('the number under a triplet does not pull at the slur of a
   expect(Math.abs(s.yz - s.ya)).toBeLessThan(1.1 * SP);
   expect(Math.max(...s.points.map(([, y]) => y)) - grace.y).toBeLessThan(2 * SP);
 });
+
+describe('where the next slur starts from the note of the grace', () => {
+  const phrase = (pitch, grace, side) => {
+    const [small, long] = [{ id: 1, side }, { id: 2, side }];
+    return song(note(pitch, { grace: g(grace, { ...small, type: 'start' }, '1/8'), slurs: [{ ...small, type: 'stop' }, { ...long, type: 'start' }] }), note(pitch, { slurs: { ...long, type: 'stop' } }));
+  };
+
+  test.each([375, 1000])('the small slur comes down to it, so that the two do not run on as one line, at %i px', (width) => {
+    for (const [pitch, grace, side] of [['E5', 'D4', 'above'], ['C6', 'D5', 'above'], ['F4', 'C5', 'below'], ['G4', 'E5', 'below']]) {
+      const page = draw(phrase(pitch, grace, side), width);
+      const [small, long] = page.slurs;
+      const d = side === 'above' ? -1 : 1;
+      const slope = ({ points }, i, k) => (d * (points[k][1] - points[i][1])) / (points[k][0] - points[i][0]);
+      expect(slope(small, 95, 100)).toBeLessThan(-0.3);
+      expect(slope(long, 0, 5)).toBeGreaterThan(0.2);
+      expect(touched(small, page)).toEqual([]);
+    }
+  });
+
+  test('else it starts at the stem of the grace, however far that is below', () => {
+    const { slurs: [s] } = draw(song(note('E5', { grace: from('D4', '1/8', 'above'), ...stop }), note('E5')));
+    expect(s.ya - s.yz).toBeGreaterThan(1.5 * SP);
+  });
+});
