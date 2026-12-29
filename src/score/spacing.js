@@ -120,6 +120,8 @@ const DOT_GAP = 7; // a head, or a flag, to its dot
 export const DOT_W = 8;
 export const DOT_PITCH = 19; // from one dot of a note to the next
 const PARENS = 0.85; // round a notehead: 1.7 spaces tall
+const STEM_STEPS = 7; // the usual length of a stem, in half spaces
+const SECOND_MEETS = 3.5; // so much the two heads of a second between voices overlap: then both stems make one line
 const HEAD_AIR = 4; // from the ink of a head to its parentheses
 const PARENS_AIR = 2; // an accidental to its parentheses
 const MARK_PARENS = 0.3 * SP; // a breath mark or a dynamic to its parentheses
@@ -300,6 +302,7 @@ function placeParens(entry, ink, scale) {
 /**
  * The places of a chord's dots, one for each space. A head on a line has its
  * dot above, or below in the lower of two voices where its stem goes down.
+ * Where that space is taken it goes one down, but no farther than a space from its head.
  */
 function dotPlaces(entry) {
   const below = entry.stemDown && entry.forced === 'down' && !entry.alone;
@@ -308,13 +311,23 @@ function dotPlaces(entry) {
     const taken = (p) => places.some((d) => d.staff === staff && d.pos === p);
     const own = pos % 2 === 0 ? pos + (below ? -1 : 1) : pos;
     if (!taken(own)) places.push({ staff, pos: own });
-    else if (!taken(own - 2)) places.push({ staff, pos: own - 2 });
+    else if (own >= pos && !taken(own - 2)) places.push({ staff, pos: own - 2 });
   }
   return places;
 }
 
 /** Does a head of one entry stand level with a dot of the other? */
 const levelWithDot = (head, entry) => entry.dotPlaces.some((d) => d.staff === head.note.staff && Math.abs(d.pos - head.note.pos) <= 1);
+
+/** Two single notes a second apart, both dotted: their dots stand in one column. */
+const dottedSecond = (a, b) => a.dots > 0 && b.dots > 0 && a.heads.length === 1 && b.heads.length === 1
+  && a.heads[0].note.staff === b.heads[0].note.staff && Math.abs(a.heads[0].note.pos - b.heads[0].note.pos) === 1;
+
+/** Does the stem of one entry pass a dot of the other? */
+const stemPassesDot = (o, e) => stemmed(o) && e.dotPlaces.some(({ staff, pos }) => {
+  const steps = o.heads.filter((h) => h.note.staff === staff).map((h) => (o.stemDown ? h.note.pos - pos : pos - h.note.pos));
+  return steps.length > 0 && Math.max(...steps) > 0 && Math.min(...steps) < STEM_STEPS;
+});
 
 /** Does a slur over the notes lead on from here? */
 const slurredOver = (e) => [].concat(e.el.slurs || []).some((q) => q.type === 'start' && q.side === 'above');
@@ -325,11 +338,19 @@ export const dotsWidth = (e) => (DOT_W + (e.dots - 1) * DOT_PITCH) * e.scale;
 /** Where the ink after a note's dots may start. */
 export const dotsEnd = (e) => e.dotX + dotsWidth(e) + 3;
 
-/** The dots stand in one column, right of their own heads and flag and of any other voice's head on their way. */
+/**
+ * The dots stand in one column, right of their own heads and flag and of any other
+ * voice's head or stem on their way. Those of two single notes a second apart share it.
+ */
 function dotColumn(e, sounding) {
   let edge = Math.max(...e.heads.map((h) => h.dx + h.w), hasFlag(e) && !e.stemDown ? e.headW + FLAG_W * e.scale : 0);
-  const others = sounding.filter((o) => o !== e).flatMap((o) => o.heads.filter((h) => !h.invisible && levelWithDot(h, e)).map((h) => ({ x: o.dx - e.dx + h.dx, w: h.w })));
-  for (const { x, w } of others.sort((a, b) => a.x - b.x)) if (x < edge + DOT_GAP + dotsWidth(e)) edge = Math.max(edge, x + w);
+  const others = sounding.filter((o) => o !== e).flatMap((o) => {
+    const from = o.dx - e.dx;
+    const heads = o.heads.filter((h) => !h.invisible && (levelWithDot(h, e) || dottedSecond(o, e))).map((h) => ({ x: from + h.dx, end: from + h.dx + h.w }));
+    // Past a stem they stand beyond its heads too.
+    return stemPassesDot(o, e) ? [...heads, { x: from + (o.stemDown ? 0 : o.headW), end: from + Math.max(...o.heads.map((h) => h.dx + h.w)) }] : heads;
+  });
+  for (const { x, end } of others.sort((a, b) => a.x - b.x)) if (x < edge + DOT_GAP + dotsWidth(e)) edge = Math.max(edge, end);
   return edge + DOT_GAP;
 }
 
@@ -478,7 +499,8 @@ function layoutStack(entries) {
         for (const pair of unisons) { const { glyph, shape, w } = pair[long]; Object.assign(pair[1 - long], { glyph, shape, w }); }
         continue; // eslint-disable-line no-continue
       }
-      const shiftRight = Math.max(...pairs.map(([, b]) => b.dx + b.w)) + o.dx + (crossing && !clash ? 2 : 1);
+      const second = pairs.some(([a, b]) => Math.abs(a.note.pos - b.note.pos) === 1);
+      const shiftRight = Math.max(...pairs.map(([, b]) => b.dx + b.w)) + o.dx + (second ? -SECOND_MEETS : crossing && !clash ? 2 : 1);
       e.dx = Math.max(e.dx, shiftRight - Math.min(...pairs.map(([a]) => a.dx)));
     }
   }

@@ -26,7 +26,7 @@ describe('a dot stands beside its own head', () => {
   test('in a second, a dotted head goes right of the undotted one that its dot would stand behind', () => {
     const score = draw([3, 8], [[dotted('A4', '1/4', 'up')], [n('G4', '1/4', 'down'), n('G4', '1/8', 'down')]]);
     const [own, other] = [headAt(score, -1), headAt(score, -2)];
-    expect(own.x).toBeGreaterThan(other.x + HEAD - 3);
+    expect(own.x).toBeGreaterThan(other.x + HEAD - 5);
     expect(score.dots).toHaveLength(1);
     expect(score.dots[0].pos).toBe(-1);
     expect(gap(own, score.dots[0])).toBeCloseTo(0.35, 1);
@@ -40,14 +40,26 @@ describe('a dot stands beside its own head', () => {
     expect(gap(own, score.dots[0])).toBeCloseTo(0.35, 1);
   });
 
-  test('two dotted heads: the left dot gives way only to a head at its own height', () => {
+  test('two single dotted heads a second apart have both dots in one column', () => {
     const pair = (upper, lower) => draw([3, 4], [[dotted(upper, '1/2', 'up')], [dotted(lower, '1/2', 'down')]]);
     const inSpace = pair('A4', 'G4');
     inSpace.dots.forEach((d) => expect(gap(headAt(inSpace, -2), d)).toBeCloseTo(0.35, 1));
     const onLine = pair('G4', 'F4');
     expect(onLine.dots.map((d) => d.pos)).toEqual([-1, -3]);
-    expect(gap(headAt(onLine, -2), onLine.dots[0])).toBeCloseTo(0.35, 1);
-    expect(gap(headAt(onLine, -3), onLine.dots[1])).toBeCloseTo(0.35, 1);
+    onLine.dots.forEach((d) => expect(gap(headAt(onLine, -3), d)).toBeCloseTo(0.35, 1));
+  });
+
+  test('over a chord with a second the other voice keeps its own column of dots', () => {
+    const score = draw([3, 4], [[dotted('G4', '1/2', 'up')], [[dotted('D4', '1/2', 'down'), dotted('F4', '1/2', 'down')]]]);
+    expect(gap(headAt(score, -2), score.dots.find((d) => d.pos === -1))).toBeCloseTo(0.35, 1);
+  });
+
+  test.each([375, 1000])('dots stand beyond the stem of a note between the notes of their chord (%i px)', (width) => {
+    const score = draw([3, 4], [[[dotted('F4', '1/2', 'none'), dotted('E5', '1/2', 'none')]], [dotted('A4', '1/2', 'down')]], width);
+    const between = headAt(score, -1);
+    expect(between.x).toBeGreaterThan(headAt(score, 3).x + HEAD);
+    expect(score.dots.map((d) => d.pos).sort()).toEqual([-1, -3, 3].sort());
+    score.dots.forEach((d) => expect(gap(between, d)).toBeCloseTo(0.35, 1));
   });
 
   test.each([375, 600, 1000])('a second in the other voice far above leaves the dot alone (%i px)', (width) => {
@@ -75,6 +87,18 @@ describe('the space of a dot', () => {
   test('a cluster has one dot in each space, none twice', () => {
     const { dots } = draw([3, 4], [[['C5', 'D5', 'E5', 'F5', 'G5', 'A5'].map((p) => dotted(p, '1/2'))]]);
     expect(dots.map((d) => d.pos)).toEqual([7, 5, 3, 1, -1]);
+  });
+});
+
+describe('the end of a column of dots', () => {
+  const lowest = (...pitches) => draw([3, 4], [
+    [n('D5', '1/4', 'up'), n('D5', '1/4', 'up'), n('D5', '1/4', 'up')],
+    [pitches.map((p) => dotted(p, '1/2', 'down'))],
+  ]).dots.map((d) => d.pos);
+
+  test('no dot is farther than a space from its head', () => {
+    expect(lowest('E4', 'F4', 'A4')).toEqual([-1, -3, -5]);
+    expect(lowest('C4', 'D4', 'F4', 'G4')).toEqual([-3, -5, -7]);
   });
 });
 

@@ -66,3 +66,22 @@ describe('notes of one beat stand in one column on all staves', () => {
     expect(columns([upper, lower])).toHaveLength(2);
   });
 });
+
+describe('a second between two voices', () => {
+  const score = (upper, lower, width) => {
+    const box = document.createElement('div');
+    box.innerHTML = new ScoreRenderer().toSvg({ timeSignature: [2, 4], voices: [[upper], [lower]].map((notes, i) => ({ id: `v${i}`, staff: 's', clef: 'treble', notes })) }, width);
+    const xs = (selector, name) => [...box.querySelectorAll(selector)].map((l) => Number(l.getAttribute(name))).sort((a, b) => a - b);
+    return { stems: xs('.note-stem', 'x1'), heads: xs('.note-head', 'x') };
+  };
+
+  test.each([375, 1000])('its heads touch, and the two stems make one line, crossed or not (%i px)', (width) => {
+    for (const [a, b] of [['G4', 'F4'], ['F4', 'G4']]) {
+      const { stems, heads: [left, right] } = score(up(a, '1/2'), down(b, '1/2'), width);
+      expect(stems).toHaveLength(2);
+      expect(Math.abs(stems[1] - stems[0])).toBeLessThan(1);
+      expect(right - left).toBeGreaterThan(HEAD - 5);
+      expect(right - left).toBeLessThan(HEAD);
+    }
+  });
+});
