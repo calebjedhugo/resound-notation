@@ -56,7 +56,11 @@ beforeEach(() => {
     return { top, bottom: top + (h * page.width) / w, left: 0, width: page.width };
   });
 });
-afterEach(() => { jest.useRealTimers(); document.body.innerHTML = ''; });
+afterEach(() => {
+  jest.useRealTimers();
+  document.body.innerHTML = '';
+  for (const name of ['requestIdleCallback', 'cancelIdleCallback']) delete globalThis[name]; // jsdom has none
+});
 afterAll(() => rects.mockRestore());
 
 describe('which scores', () => {
@@ -238,6 +242,34 @@ describe('a score with only the lines near the window in the page', () => {
     const shown = lines().map(placeOf).filter((at) => at > -100 && at < 350);
     expect(shown.length).toBeGreaterThan(1);
     expect(scroller().scrollTop).toBe(0);
+    renderer.destroy();
+  });
+
+  test('the waiting lines get drawn in a page that is never idle too', () => {
+    const late = { didTimeout: true, timeRemaining: () => 0 };
+    Object.assign(globalThis, {
+      requestIdleCallback: (work, { timeout } = {}) => (timeout ? setTimeout(work, timeout, late) : 0),
+      cancelIdleCallback: (id) => clearTimeout(id),
+    });
+    const { renderer, container } = mount();
+    renderer.render(song(120));
+    jest.runAllTimers();
+    expect(container.firstElementChild.getAttribute('viewBox')).toBe(whole(song(120), 500).viewBox);
+    renderer.destroy();
+  });
+
+  test('lines that do not show wait until the width stops changing', () => {
+    const { renderer, container } = mount();
+    renderer.render(song(120));
+    const drawn = jest.spyOn(renderer, 'drawLine');
+    for (page.width = 510; page.width <= 600; page.width += 10) { // wider: fewer lines show
+      window.dispatchEvent(new Event('resize'));
+      jest.advanceTimersByTime(60);
+    }
+    expect(drawn).not.toHaveBeenCalled();
+    page.width = 600;
+    jest.runAllTimers();
+    expect(container.firstElementChild.getAttribute('viewBox')).toBe(whole(song(120), 500).viewBox);
     renderer.destroy();
   });
 

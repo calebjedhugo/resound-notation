@@ -12,16 +12,17 @@ const MOST = 2; // in which fast scrolling puts them there beforehand,
 const FAR = 3; // and where they leave it again.
 const SPARE = 10; // ms that must be left of an idle period to start another line: about what one takes
 const AHEAD = 200; // ms of scrolling that the lines put there beforehand last for: the browser needs some of it to paint them
-const QUIET = 150; // ms without scrolling before the estimates give way to the exact heights
+const QUIET = 150; // ms without scrolling before the estimates give way to the exact heights, and without a change of width before lines are drawn that do not show
+const PATIENCE = 200; // ms to wait for an idle period: in a page that is always busy none comes
 const NO_TIME = { timeRemaining: () => 0 };
 
-/** Calls back when the browser has time, or after `wait` ms. Returns what cancels it. */
+/** Calls back when the browser has time, at the latest after a while, or after `wait` ms. Returns what cancels it. */
 function whenIdle(work, wait) {
   if (wait || !globalThis.requestIdleCallback) { // Safari has none
     const timer = setTimeout(work, wait || 16, NO_TIME);
     return () => clearTimeout(timer);
   }
-  const id = requestIdleCallback(work);
+  const id = requestIdleCallback(work, { timeout: PATIENCE });
   return () => cancelIdleCallback(id);
 }
 
@@ -60,6 +61,7 @@ export class ScoreView {
     this.svg.style.cssText = 'display:block;width:100%;height:auto';
     this.defined = 0;
     this.scrolledAt = -Infinity;
+    this.resizedAt = -Infinity;
     this.update = this.update.bind(this);
     this.work = this.work.bind(this);
     this.on('addEventListener');
@@ -233,13 +235,15 @@ export class ScoreView {
       return;
     }
     // Scrolled by the reader: not by this view, nor by what is above the score getting higher, nor by both at once.
-    const moved = !this.isResized() && Math.abs(top - this.shownAt) >= 1 && Math.abs(this.scrollNow() - this.shownScroll) >= 1;
+    const resized = this.isResized();
+    const moved = !resized && Math.abs(top - this.shownAt) >= 1 && Math.abs(this.scrollNow() - this.shownScroll) >= 1;
     const by = this.shownAt - top;
     const now = performance.now();
     const page = window.innerHeight;
     const reach = (by / Math.max(16, now - this.scrolledAt)) * AHEAD;
     const ahead = moved && Math.abs(by) < page ? Math.max(-MOST * page, Math.min(MOST * page, reach)) : 0; // farther is a jump
     if (moved) Object.assign(this, { scrolledAt: now, place: undefined });
+    if (resized) this.resizedAt = now;
     this.show(null, { ahead });
     if (this.place === undefined) this.place = this.placeNow();
   }
@@ -294,6 +298,10 @@ export class ScoreView {
 
   work(deadline) {
     this.cancel = null;
+    if (performance.now() - this.resizedAt < QUIET) { // the lines are about to be broken anew
+      this.later(QUIET);
+      return;
+    }
     const win = this.pane();
     if (!this.place) this.place = this.placeNow(); // something above the score may have got lower
     const middle = win.top + win.height / 2;
