@@ -2029,7 +2029,8 @@ export class SystemDrawer {
    * the stems divide no voices, the side of its stem. A chord shares its ties out. One
    * tied note of a single voice has its tie away from the stem, above if the stems
    * change; but the half that ends a line (`lands` is false) knows only the stem it
-   * leaves. From a note alone it does not run into the chord it reaches.
+   * leaves. From a note alone it does not run into the chord it reaches, nor from a
+   * chord into the glissando of another note to the same one.
    */
   tieUp({ from, to, note, toNote }, lands) {
     const divided = (e) => Boolean(e.forced) && !e.alone;
@@ -2038,6 +2039,8 @@ export class SystemDrawer {
     const heads = from.notes.filter((n) => n.staff === note.staff);
     const tied = heads.filter((n) => tiedOn(n) || n === note);
     if (tied.length > 1) return divided(from) ? !from.stemDown : this.chordTieUp(tied, note);
+    const slide = (this.spanners.glisses.get(from.staff) || []).find((q) => q.from.e === from && q.from.n !== note && q.to.n === toNote);
+    if (slide) return slide.from.n.pos < note.pos;
     if (divided(from)) return role(to) ?? !from.stemDown;
     const turns = lands && hasStem(from) && hasStem(to) && to.stemDown;
     const up = role(to) ?? (from.stemDown || turns);
@@ -3588,16 +3591,18 @@ export class SystemDrawer {
     const [ya, yz] = [yOf(q.from.n.pos), yOf(q.to.n.pos)];
     const x0 = a ? this.glissEdge(q.from, true) + GLISS_GAP : this.x0 + this.preludeW - GLISS_START - this.score.sizes[this.first].glissRoom / this.k;
     let x1 = z ? this.glissEdge(q.to, false) - GLISS_GAP : this.x1 - 6;
-    // Both ends on one note: a fall away from it.
+    // Both ends on one note: a fall away from it, as long as the song says (`until`).
     const fall = q.from.n === q.to.n;
-    if (fall) {
+    if (fall && q.until) x1 = Math.min(this.x1 - 6, this.xAt(q.until, true) - GLISS_GAP);
+    else if (fall) {
       const next = q.from.e.voice.events.find(({ entry: o }) => !o.hidden && o.at > q.from.e.at + EPS);
       const limit = next && next.entry.at < this.end - EPS ? this.xAt(next.entry.at) : this.x1;
       x1 = x0 + (limit - x0 > 5 * SP ? 3 : 1.5) * SP;
     }
     if (x1 - x0 < 8) return;
-    const stroke = (y0, y1) => {
-      if (q.line !== 'wavy') return line(x0, y0, x1, y1, this.pen.staff, ' class="glissando"');
+    const stroke = (y0, y1, openings = []) => {
+      const at = (x) => y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+      if (q.line !== 'wavy') return this.betweenSigns(openings, x0, x1, at).map(([from, to]) => line(from, at(from), to, at(to), this.pen.staff, ' class="glissando"')).join('');
       return `<g class="glissando" transform="translate(${r1(x0)} ${r1(y0)}) rotate(${r1((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI)})">${this.wave(Math.hypot(x1 - x0, y1 - y0), true)}</g>`;
     };
     const [from, to] = [q.from.n.staff.index, q.to.n.staff.index].map((i) => this.staves[i]);
@@ -3613,7 +3618,7 @@ export class SystemDrawer {
     }
     const y0 = a ? ya : (ya + yz) / 2;
     const y1 = fall ? ya + 2 * SP : z ? yz : (ya + yz) / 2;
-    s.out.push(stroke(y0, y1));
+    s.out.push(stroke(y0, y1, s.openings));
     const text = a && this.glissText(q, s.sky.boxes, [x0, y0], [x1, y1]);
     const slant = (head, tail, half) => {
       const steps = Math.ceil((tail[0] - head[0]) / 10);
@@ -3628,6 +3633,17 @@ export class SystemDrawer {
       s.out.push(text.svg);
       slant(text.from, text.to, text.half);
     }
+  }
+
+  /** What the signatures of new bars leave of a line whose height at x is `at`: it is interrupted for them, as a tie is. */
+  betweenSigns(openings, x0, x1, at) {
+    const meets = (b) => b.x1 > x0 && b.x0 < x1 && Math.max(at(b.x0), at(b.x1)) > b.y0 && Math.min(at(b.x0), at(b.x1)) < b.y1;
+    const parts = [[x0, x1]];
+    for (const signs of openings) if (signs.some(meets)) {
+      parts[parts.length - 1][1] = signs[0].x0 - TIE_CUT;
+      parts.push([signs[signs.length - 1].x1 + TIE_CUT, x1]);
+    }
+    return parts.filter(([from, to]) => to - from > TIE_CUT / 2);
   }
 
   /**

@@ -250,3 +250,51 @@ describe('glissandi', () => {
     all.forEach((g) => expect(g.x1 - g.x0).toBeGreaterThanOrEqual(29));
   });
 });
+
+describe('a plain solid line from one note to the next', () => {
+  const WIDTHS = [320, 1000];
+  const bend = (type, offset = 0) => ({ line: type, id: 'b', dash: 'solid', placement: 'above', ...(offset ? { offset } : {}) });
+  const half = (pitch, extra = {}) => ({ pitch, length: '1/2', ...extra });
+  const yOfHead = (div, i) => ink(div, 'note-head')[i].y;
+
+  test.each(WIDTHS)('is a glissando from head to head, at %i px', (width) => {
+    const div = draw(oneStaff([half('G5'), bend('start', 0.2), half('C5'), bend('stop', 0.1), half('E4'), half('C5')]), width);
+    const [g, ...more] = lines(div);
+    expect(more).toHaveLength(0);
+    const heads = ink(div, 'note-head');
+    expect(g.x0).toBeGreaterThan(heads[1].x + HEAD);
+    expect(g.x1).toBeLessThan(heads[2].x);
+    expect([g.y0, g.y1]).toEqual([yOfHead(div, 1), yOfHead(div, 2)]);
+  });
+
+  test.each([['falls', 'G4', 'G5'], ['rises', 'G5', 'G4']])('in a chord it %s from the note that is not tied on, away from the tie', (_, stays, moves) => {
+    const div = draw(oneStaff([[half(stays, { tie: 'start' }), half(moves)], bend('stop', 0.1), half(stays, { tie: 'stop' })].flatMap((x, i) => (i ? [x] : [bend('start', 0.1), x]))));
+    const [g] = lines(div);
+    const heads = ink(div, 'note-head');
+    const y = (pitch) => ({ G4: Math.max, G5: Math.min }[pitch])(heads[0].y, heads[1].y);
+    expect([g.y0, g.y1]).toEqual([y(moves), y(stays)]);
+    const tie = div.querySelector('.tie').getAttribute('d').match(/-?[\d.]+/g).map(Number);
+    const [level, bow] = [tie[1], tie[3]];
+    expect(Math.sign(bow - level)).toBe(stays === 'G4' ? 1 : -1);
+  });
+
+  test('falls as long as it lasts, if a rest follows', () => {
+    const div = draw(oneStaff([bend('start', 0.1), half('A5'), bend('stop', -0.1), rest('1/2')]));
+    const [g] = lines(div);
+    expect(g.y1 - g.y0).toBeCloseTo(40, 0);
+    expect(g.x1 - g.x0).toBeGreaterThan(100);
+  });
+
+  test('stops for a new time signature that it would touch', () => {
+    const div = draw(oneStaff([half('C5'), bend('start', 0.1), half('E4'), { timeSignature: [3, 4] }, bend('stop', 0.1), half('E5'), q('C5')]));
+    const [one, two, ...more] = lines(div);
+    expect(more).toHaveLength(0);
+    expect(two.x0 - one.x1).toBeGreaterThan(30);
+    expect((two.y1 - two.y0) / (two.x1 - two.x0)).toBeCloseTo((one.y1 - one.y0) / (one.x1 - one.x0), 1);
+  });
+
+  test('stands above the staff as before if it passes over written notes', () => {
+    const div = draw(oneStaff([bend('start', 0.1), q('C5'), q('E5'), q('C5'), q('E5'), bend('stop')]));
+    expect(lines(div)).toHaveLength(0);
+  });
+});

@@ -313,7 +313,7 @@ export class ScoreRenderer {
    * one beat the one about playing, "sul G". A line without a word of its own that
    * starts soon after the last one goes on with it (`head`). A bracket that opens
    * with a hook stands for itself, and so does a plain solid line that begins at a
-   * later note than the text: a bend there. What touches a mark of the whole system is
+   * later note than the text (`bendOf`). What touches a mark of the whole system is
    * printed with it, and what touches a tempo mark of one staff with that one.
    * Dashes without any word, right after a dynamic, lie on its line.
    */
@@ -337,6 +337,13 @@ export class ScoreRenderer {
       const word = all[l.staff.index].findLast((m) => m.at <= l.from + EPS && !isHeading(m.el) && wordsAbove(m.el) === l.above);
       return word && !l.staff.bars.some((b) => b.entries.some((e) => !e.rest && !e.hidden && e.at > word.at + EPS && e.at <= l.from + EPS));
     };
+    for (const l of this.lines.filter((q) => q.dash === 'solid' && !q.begin && !q.end && !goesOn(q))) {
+      const bend = bendOf(l);
+      if (bend) {
+        this.model.glisses.push(bend);
+        this.lines.splice(this.lines.indexOf(l), 1);
+      }
+    }
     const joined = [...this.lines].sort((a, b) => a.from - b.from).filter((l) => l.dash !== 'solid' || (!l.begin && (l.end || goesOn(l))));
     // A tempo mark written under a staff stands over it, and takes along its dashes, which are over the next staff.
     for (const l of joined.filter((q) => q.above && q.staff.index)) {
@@ -1044,6 +1051,25 @@ const linesIn = (svg) => (svg ? [...svg.querySelectorAll('.system')] : []);
 function bareIn(staff, { from, to }) {
   const changes = [{ at: -Infinity, lines: staff.lines }, ...(staff.lineChanges || [])];
   return changes.some((c, i) => c.lines === 0 && c.at < to - EPS && (i + 1 === changes.length || changes[i + 1].at > from + EPS));
+}
+
+/**
+ * A plain solid line that runs from a note to the next one, or as long as the
+ * note lasts, bends its pitch: a glissando to the next note, else a fall. In a
+ * chord it leaves the note that is neither tied on nor there again.
+ */
+function bendOf({ staff, from: start, to: stop }) {
+  const notes = staff.bars.flatMap((b) => b.entries).filter((e) => !e.rest && !e.hidden).sort((a, b) => a.at - b.at);
+  const i = notes.findLastIndex((e) => e.at <= start + EPS);
+  const [e, next] = notes.slice(Math.max(0, i));
+  if (i < 0 || e.at + e.dur < start + EPS || (next && next.at < stop - SNAP)) return null;
+  const target = next && next.at < stop + SNAP ? next : null;
+  const tied = (n) => n.tie === 'start' || n.tie === 'continue';
+  const moves = e.notes.filter((n) => !target || (!tied(n) && !target.notes.some((o) => o.pos === n.pos)));
+  if (!moves.length) return null;
+  const end = (o, n) => ({ e: o, n, voice: o.voice });
+  const from = end(e, moves[0]);
+  return { from, to: target ? end(target, target.notes[0]) : from, line: 'solid', until: stop };
 }
 
 const besideStaff = new WeakMap();

@@ -236,10 +236,10 @@ describe('a plain solid line', () => {
     expect(rules[0].x0).toBeLessThan(x + textWidth(long, num(el.querySelector('text'), 'font-size'), { italic: true }));
   });
 
-  test('keeps clear of the dot of its note, too', () => {
+  test('keeps clear of the dots of its notes, too', () => {
     const line = (type) => ({ line: type, id: 'b', dash: 'solid', placement: 'above' });
-    const [{ rules }] = draw({ timeSignature: [3, 4], voices: [{ id: 'a', clef: 'treble', notes: [{ ...line('start'), offset: 0.2 }, { pitch: 'A5', length: '1/2', dotted: true }, line('stop')] }] }, 1000);
-    // The dot stands in the space over the ledger line of the note and reaches a little higher than its head, 1.5 spaces over the staff.
+    const [{ rules }] = draw({ timeSignature: [3, 4], voices: [{ id: 'a', clef: 'treble', notes: [{ ...line('start'), offset: 0.2 }, { pitch: 'A5', length: '1/2', dotted: true }, { pitch: 'A5', length: '1/2', dotted: true }, line('stop')] }] }, 1000);
+    // A dot stands in the space over the ledger line of its note and reaches a little higher than its head, 1.5 spaces over the staff.
     expect(rules[0].y).toBeLessThan(-1.5 * SP - 0.7 * SP);
   });
 });
