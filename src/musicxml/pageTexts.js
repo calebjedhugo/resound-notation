@@ -21,8 +21,17 @@ const CLEF = 40; // with the room before it
 const SIGN = 10; // of a key signature
 const METER = 30;
 const LEAD = 30; // from a barline to the first note
+// What a bar needs in a line that its program filled by itself, checked against PDFs: so
+// much for the barline and for a grace note, and never less than so many spaces to a note.
+const BARLINE = 20;
+const GRACE = 10;
+const LEAST = 2;
+const FULL = 10.25; // for a space of music: natural distances
+const TIGHTEST = 5; // no line is so full
 const BESIDE = 20; // an asterisk stands so far right of what it marks
+const BY_REST = 20; // a text beside a rest is so much rather over the next note
 const NEAR = 110; // a text farther from every staff belongs to the page
+const OVER = 40; // between two systems, a text is so much rather over the lower one than under the upper
 const LEADING = 11; // from line to line, for a staff space of type
 
 const num = (v, d = 0) => (v === undefined || v === '' ? d : Number(v));
@@ -78,26 +87,97 @@ function readSheet(defaults) {
   };
 }
 
+const nearest = (list, far) => list.reduce((best, o) => (far(o) < far(best) ? o : best));
+const notesOf = (measure) => (measure ? [...measure.voices.values()].flat() : []);
+const isHidden = (e) => e.notes.every((n) => n.hidden);
+const signsOf = (keys) => (keys.length ? keys[keys.length - 1].signs : 0);
+/** Where the staves of a line begin, and what the clef and the key there take. */
+const leftOf = (sheet, first) => sheet.left + (first ? 0 : INDENT);
+const headOf = ({ measures }, first) => CLEF + SIGN * signsOf(measures.slice(0, first + 1).flatMap((m) => m.keys));
+const meterOf = ({ measures }, mi) => (measures[mi].times.some((t) => t.print !== 'no') ? METER : 0);
+
+/** The beats of a bar on which a note starts, each with the room to the next one. */
+function beatsOf(parts, mi) {
+  const bar = parts.map((p) => p.measures[mi]).filter(Boolean);
+  const beats = [...new Set([0, ...bar.flatMap((m) => notesOf(m).map((e) => Math.round(e.beat * 4096) / 4096))])].sort((a, b) => a - b);
+  const end = Math.max(...bar.map((m) => m.length), beats[beats.length - 1] + 0.25);
+  return beats.map((beat, i) => ({ beat, room: noteRoom((beats[i + 1] ?? end) - beat) }));
+}
+
 /** Where the notes of a system stand: every beat on which one starts, with its bar and its x. */
-function columnsOf({ first, last }, { left, right }, parts) {
+function columnsOf({ first, last }, sheet, parts) {
+  const left = leftOf(sheet, first);
   const columns = [];
   const [lead] = parts;
-  const key = lead.measures.slice(0, first + 1).flatMap((m) => m.keys).pop();
-  let fixed = CLEF + SIGN * (key ? key.signs : 0);
+  let fixed = headOf(lead, first);
   let free = 0;
   for (let mi = first; mi <= last; mi += 1) {
-    const bar = parts.map((p) => p.measures[mi]).filter(Boolean);
-    const beats = [...new Set([0, ...bar.flatMap((m) => [...m.voices.values()].flat().map((e) => Math.round(e.beat * 4096) / 4096))])].sort((a, b) => a - b);
-    const end = Math.max(...bar.map((m) => m.length), beats[beats.length - 1] + 0.25);
-    fixed += LEAD + (lead.measures[mi].times.some((t) => t.print !== 'no') ? METER : 0);
-    beats.forEach((beat, i) => {
+    fixed += LEAD + meterOf(lead, mi);
+    for (const { beat, room } of beatsOf(parts, mi)) {
       columns.push({ mi, beat, fixed, free });
-      free += noteRoom((beats[i + 1] ?? end) - beat);
-    });
+      free += room;
+    }
   }
-  const stretch = (right - left - fixed) / free;
-  if (stretch < TENTHS / 2) return []; // no line is so full: the file does not say where its lines end
+  const stretch = Math.max((sheet.right - left - fixed) / free, 0);
   return columns.map((c) => ({ ...c, x: left + c.fixed + c.free * stretch }));
+}
+
+/** The lines of a stated system. A program that breaks its lines by itself does not state them: then each takes the bars that fit. */
+function linesOf(system, sheet, parts) {
+  const [lead] = parts;
+  const roomOf = (first) => sheet.right - leftOf(sheet, first) - headOf(lead, first);
+  const widthOf = (mi, tenths) => {
+    const graces = Math.max(0, ...parts.map((p) => p.measures[mi]).filter(Boolean).map((m) => notesOf(m).reduce((n, e) => n + (e.graces || []).length, 0)));
+    return BARLINE + meterOf(lead, mi) + GRACE * graces + tenths * beatsOf(parts, mi).reduce((n, { room }) => n + Math.max(LEAST, room), 0);
+  };
+  const bars = Array.from({ length: system.last - system.first + 1 }, (_, i) => system.first + i);
+  if (bars.reduce((sum, mi) => sum + widthOf(mi, TIGHTEST), 0) <= roomOf(system.first)) return [system];
+  const lines = [];
+  let room = 0;
+  for (const mi of bars) {
+    const width = widthOf(mi, FULL);
+    room -= width + SIGN * signsOf(lead.measures[mi].keys);
+    if (lines.length && room >= 0) lines[lines.length - 1].last = mi;
+    else {
+      lines.push({ first: mi, last: mi });
+      room = roomOf(mi) - width;
+    }
+  }
+  return lines;
+}
+
+/** The staves on a page, each with its system and the height of its middle line. A part that prints nothing in a system is not there. */
+function placesOf(systems, staves, top, foot) {
+  const places = systems.flatMap((system) => {
+    const isBare = ({ part }) => part.measures.slice(system.first, system.last + 1).every((m) => !m.blank && notesOf(m).every(isHidden));
+    const shown = staves.filter((s) => !isBare(s));
+    return (shown.length ? shown : staves).map((s, k) => ({ ...s, system, k }));
+  });
+  const drops = places.filter((p) => p.k === 0).length - 1;
+  const drop = drops ? (top - foot - PITCH * (places.length - 1 - drops)) / drops : 0;
+  let y = top - STAFF / 2;
+  return places.map((p, i) => {
+    if (i) y -= p.k ? PITCH : drop;
+    return { ...p, y, isLowest: i < places.length - 1 && !places[i + 1].k };
+  });
+}
+
+/** The staff and the note that a text of the page is nearest to; null if it is far from the music. */
+function spotOf({ words, runs, x, y }, { systems, staves, sheet, top, foot, parts }) {
+  const middle = y - (words.split('\n').length * (runs[0].size || 2) * LEADING) / 2;
+  const lines = systems.flatMap((system) => linesOf(system, sheet, parts));
+  const far = (p) => Math.abs(p.y - middle);
+  const place = nearest(placesOf(lines, staves, top, foot), (p) => far(p) + (p.isLowest && p.y > middle ? OVER : 0));
+  if (far(place) > NEAR + STAFF / 2) return null;
+  const { part, staff } = place;
+  // Nothing is printed over notes: a text as high as the lines of its staff is where the staff has none.
+  const isFree = ({ mi, beat }) => notesOf(part.measures[mi]).every((e) => isHidden(e) || e.beat > beat || e.beat + e.dur <= beat);
+  const isRest = ({ mi, beat }) => notesOf(part.measures[mi]).some((e) => e.staff === staff && Math.abs(e.beat - beat) < 0.01 && e.notes.every((n) => !n.hidden && !n.pitch && !n.unpitched));
+  const at = x - (ASTERISK.test(words) ? BESIDE : 0);
+  const columns = columnsOf(place.system, sheet, parts);
+  const free = far(place) < STAFF / 2 ? columns.filter(isFree) : [];
+  const { mi, beat } = nearest(free.length ? free : columns, (c) => Math.abs(c.x - at) + (isRest(c) ? BY_REST : 0));
+  return { part, staff, mi, beat, element: { text: runs, placement: free.length || middle > place.y ? 'above' : 'below' } };
 }
 
 /** An asterisk beside an octave sign follows it in one text. Says if there is one. */
@@ -107,8 +187,6 @@ function joinOctave({ part, mi, beat, staff, element }) {
   if (sign) sign.element = { ...sign.element, text: [...sign.element.text, { text: ' ' }, ...element.text] };
   return Boolean(sign);
 }
-
-const nearest = (list, far) => list.reduce((best, o) => (far(o) < far(best) ? o : best));
 
 /**
  * The title block of a file, its footnotes and its instructions: `heading` and `footnotes`
@@ -131,25 +209,22 @@ export function readPageTexts(root, parts, report, readRuns) {
     const systems = pages[page - 1];
     const size = runs[0].size || 2;
     const [, mark] = FOOTNOTE.exec(words) || [];
-    if (mark && systems) footnotes.push({ text: runs, mark, from: systems[0].first, to: systems[systems.length - 1].last });
-    if (mark || !systems || !sheet || !staves.length) continue; // eslint-disable-line no-continue
+    if (mark && systems) {
+      footnotes.push({ text: runs, mark, from: systems[0].first, to: systems[systems.length - 1].last });
+      continue; // eslint-disable-line no-continue
+    }
+    if (!systems || !sheet || !staves.length) {
+      report.add('text of the page left out', `page ${page}`);
+      continue; // eslint-disable-line no-continue
+    }
     const top = sheet.top - (page === 1 ? sheet.first : TOP);
-    const drop = systems.length > 1 ? (top - sheet.bottom - LAST - PITCH * (staves.length - 1)) / (systems.length - 1) : 0;
+    const foot = sheet.bottom + LAST;
     if (isMovement(credit, sheet)) {
-      const { first } = nearest(systems, (system) => Math.abs(top - systems.indexOf(system) * drop - y));
+      const { first } = nearest(placesOf(systems, staves, top, foot).filter((p) => p.k === 0), (p) => Math.abs(p.y + STAFF / 2 - y)).system;
       if (first) movements.push({ mi: first, title: words });
     } else if (size < TITLE && x > sheet.left && x < sheet.right && !inMiddle(x)) {
-      const middle = y - (words.split('\n').length * size * LEADING) / 2;
-      const places = systems.flatMap((system, i) => staves.map((s, k) => ({ ...s, system, y: top - i * drop - k * PITCH - STAFF / 2 })));
-      const place = nearest(places, (p) => Math.abs(p.y - middle));
-      if (Math.abs(place.y - middle) > NEAR + STAFF / 2) continue; // eslint-disable-line no-continue
-      const left = sheet.left + (place.system === pages[0][0] ? INDENT : 0);
-      const at = x - (ASTERISK.test(words) ? BESIDE : 0);
-      const columns = columnsOf(place.system, { ...sheet, left }, parts);
-      if (!columns.length) { report.add('text of the page left out', `page ${page}`); continue; } // eslint-disable-line no-continue
-      const { mi, beat } = nearest(columns, (c) => Math.abs(c.x - at));
-      const text = { part: place.part, staff: place.staff, mi, beat, element: { text: runs, placement: middle > place.y ? 'above' : 'below' } };
-      if (!ASTERISK.test(words) || !joinOctave(text)) texts.push(text);
+      const text = spotOf(credit, { systems, staves, sheet, top, foot, parts });
+      if (text && !(ASTERISK.test(words) && joinOctave(text))) texts.push(text);
     }
   }
   return { heading, movements, footnotes, texts };

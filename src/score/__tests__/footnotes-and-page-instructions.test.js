@@ -87,9 +87,10 @@ describe('footnotes', () => {
 const credit = (page, x, y, text, more = '') => `<credit page="${page}"><credit-words default-x="${x}" default-y="${y}" font-size="10" font-family="Times" ${more}>${text}</credit-words></credit>`;
 const quarters = '<note><pitch><step>B</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>'.repeat(4);
 /** Two pages of two staves: three systems of four bars, then two. Page 1 begins at 1500, page 2 at 1665; the last system stands at 320 and 185. */
-const file = (credits, { breaks = true, opening = '' } = {}) => {
-  const part = (id) => `<part id="${id}">${Array.from({ length: 20 }, (_, i) => `<measure number="${i + 1}">${breaks && i && i % 4 === 0 ? `<print new-${i === 12 ? 'page' : 'system'}="yes"/>` : ''}${i ? '' : `<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>${id === 'P1' ? opening : ''}`}${quarters}</measure>`).join('')}</part>`;
-  return `<score-partwise><defaults><scaling><millimeters>7</millimeters><tenths>40</tenths></scaling><page-layout><page-height>1800</page-height><page-width>1400</page-width><page-margins><left-margin>80</left-margin><right-margin>80</right-margin><top-margin>100</top-margin><bottom-margin>100</bottom-margin></page-margins></page-layout><system-layout><top-system-distance>200</top-system-distance></system-layout></defaults>${credits}<part-list><score-part id="P1"><part-name/></score-part><score-part id="P2"><part-name/></score-part></part-list>${part('P1')}${part('P2')}</score-partwise>`;
+const file = (credits, { breaks = true, opening = '', height = 1800, bare = [] } = {}) => {
+  const notes = (id, i) => (id === 'P2' && bare.includes(i) ? quarters.replaceAll('<note>', '<note print-object="no">') : quarters);
+  const part = (id) => `<part id="${id}">${Array.from({ length: 20 }, (_, i) => `<measure number="${i + 1}">${breaks && i && i % 4 === 0 ? `<print new-${i === 12 ? 'page' : 'system'}="yes"/>` : ''}${i ? '' : `<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>${id === 'P1' ? opening : ''}`}${notes(id, i)}</measure>`).join('')}</part>`;
+  return `<score-partwise><defaults><scaling><millimeters>7</millimeters><tenths>40</tenths></scaling><page-layout><page-height>${height}</page-height><page-width>1400</page-width><page-margins><left-margin>80</left-margin><right-margin>80</right-margin><top-margin>100</top-margin><bottom-margin>100</bottom-margin></page-margins></page-layout><system-layout><top-system-distance>200</top-system-distance></system-layout></defaults>${credits}<part-list><score-part id="P1"><part-name/></score-part><score-part id="P2"><part-name/></score-part></part-list>${part('P1')}${part('P2')}</score-partwise>`;
 };
 const read = (credits, options) => importMusicXml(file(credits, options));
 /** Every text of the song: its voice, bar, beat and side. */
@@ -136,10 +137,52 @@ describe('texts that a file puts on the page', () => {
     expect(textsOf(s).map(({ bar, words }) => [bar, words])).toEqual([[0, 'ottavaAlta *'], [12, '*']]);
   });
 
-  it('are reported and left out where the file does not say how its lines break', () => {
-    const { song: s, report } = read(credit(1, 160, 1550, 'freely'), { breaks: false });
+  it('are reported and left out if the file says nothing of its page', () => {
+    const { song: s, report } = importMusicXml(file(credit(1, 160, 1550, 'freely')).replace(/<page-layout>.*<\/page-layout>/, ''));
     expect(textsOf(s)).toEqual([]);
     expect(report.gaps).toContainEqual(expect.objectContaining({ feature: 'text of the page left out' }));
+  });
+});
+
+// One page of 20 equal bars with room for six and a half on the first line and seven on the others: 0-5, 6-12, 13-19.
+describe('texts of a page whose file does not state its lines', () => {
+  const place = (credits, options) => textsOf(read(credits, { breaks: false, ...options }).song);
+  const [upper, lower] = ['P1-1', 'P2-1'];
+
+  it('stand at the note that the page has them at, every line being full', () => {
+    const found = place(credit(1, 160, 1550, 'one') + credit(1, 160, 960, 'two') + credit(1, 1000, 960, 'three') + credit(1, 160, 370, 'four'));
+    expect(found).toEqual([
+      { voice: upper, bar: 0, beat: 0, side: 'above', words: 'one' },
+      { voice: upper, bar: 6, beat: 0, side: 'above', words: 'two' },
+      expect.objectContaining({ bar: 11, words: 'three' }),
+      { voice: upper, bar: 13, beat: 0, side: 'above', words: 'four' },
+    ]);
+    expect(read(credit(1, 160, 960, 'two'), { breaks: false }).report.gaps).toEqual([]);
+  });
+
+  it('are over the lower one of two systems, if not much nearer to the upper one', () => {
+    // The staves around the text have their middle lines at 845 and 640.
+    expect(place(credit(1, 160, 760, 'over'), { height: 1300 })).toEqual([expect.objectContaining({ voice: upper, bar: 6, side: 'above' })]);
+    expect(place(credit(1, 160, 820, 'under'), { height: 1300 })).toEqual([expect.objectContaining({ voice: lower, bar: 0, side: 'below' })]);
+  });
+
+  it('do not count a staff that prints nothing in a system', () => {
+    // Without the lower staff the second system stands lower, and nothing is where that staff would be.
+    const [text] = place(credit(1, 160, 780, 'here'), { bare: [6, 7, 8, 9, 10, 11, 12] });
+    expect(text).toMatchObject({ voice: upper, bar: 6, side: 'below' });
+  });
+
+  it('at the height of a staff are where that staff prints nothing', () => {
+    const at = credit(1, 640, 1356, 'goes on');
+    expect(place(at)).toEqual([expect.objectContaining({ voice: lower, bar: 2 })]);
+    expect(place(at, { bare: [3, 4, 5] })).toEqual([{ voice: lower, bar: 3, beat: 0, side: 'above', words: 'goes on' }]);
+  });
+
+  it('beside a rest are at the note after it', () => {
+    const rests = (xml) => xml.replaceAll(/<note><pitch>.*?<\/pitch>/g, (note, at, all) => (all.slice(0, at).split('<note').length % 2 ? '<note><rest/>' : note));
+    const at = credit(1, 265, 1550, 'sing');
+    expect(place(at)).toEqual([expect.objectContaining({ bar: 0, beat: 0 })]);
+    expect(textsOf(importMusicXml(rests(file(at, { breaks: false }))).song)).toEqual([expect.objectContaining({ bar: 0, beat: 1 })]);
   });
 });
 

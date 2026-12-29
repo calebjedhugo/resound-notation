@@ -52,6 +52,12 @@ describe.each(WIDTHS)('texts over one note, %i px wide', (width) => {
     expectStack(baselines(song([`${words('soft mallets')}${boxed('sus. cym.')}${four('A4')}`]), width), ['sus.', 'mallets']);
   });
 
+  test('a quotation stands over the tempo and how to play, and leaves the tempo on its line', () => {
+    const y = baselines(song([`${tempo('a tempo')}${four('A4')}`, `${words('&quot;Create in me a pure heart&quot;')}${words('slowly')}${tempo('molto accel.')}${four('A4')}`]), width);
+    expectStack(y, ['Create', 'molto', 'slowly']);
+    expect(y('a tempo')).toBeGreaterThan(y('Create') + 10);
+  });
+
   test('two of a kind read from the top down as in the file', () => {
     expectStack(baselines(song([`${words('first words')}${words('second words')}${four('A4')}`]), width), ['first', 'second']);
   });

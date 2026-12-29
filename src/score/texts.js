@@ -59,10 +59,11 @@ export const isTitle = (el) => /^(movement|mvmt|mvt)\b/i.test(wordsOf(el));
 /** Words that go back to a tempo. */
 export const isReturn = (el) => /^(a tempo|in tempo|in time|tempo primo|tempo i)\b/i.test(wordsOf(el));
 
-/** Texts over one place, from the staff outward: signs that belong to a note, how to play it, then the tempo and what heads the section. */
+/** Texts over one place, from the staff outward: signs that belong to a note, how to play it, then the tempo and what heads the section, last a line of the poem behind the music. */
 export const LAYER = {
-  sign: 0, words: 1, aside: 2, boxed: 3, line: 4, tempo: 5, heading: 6, letter: 7,
+  sign: 0, words: 1, aside: 2, boxed: 3, line: 4, tempo: 5, heading: 6, quotation: 7, letter: 8,
 };
+const QUOTATION = /^["“„«].*[a-z].*["”“»]$/i;
 const ASIDE = /^(\(.*\)|((molto|poco|much|sempre) )?ad lib\.?)$/i;
 
 export function layerOf(el) {
@@ -73,6 +74,7 @@ export function layerOf(el) {
   if (runs.some((r) => r.kind === 'note')) return LAYER.tempo;
   if (/^\**$/.test(words)) return LAYER.sign;
   if (runs.some((r) => r.enclosure)) return LAYER.boxed;
+  if (QUOTATION.test(words)) return LAYER.quotation;
   if (ASIDE.test(words)) return LAYER.aside;
   if (CHANGE.test(words) && !LOUDER.test(words)) return LAYER.tempo;
   return isHeading(el) || el.style === 'bold' || runs.some((r) => r.bold) ? LAYER.heading : LAYER.words;
