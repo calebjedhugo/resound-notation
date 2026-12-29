@@ -968,6 +968,30 @@ function returnHairpins(parts, measures) {
   });
 }
 
+/**
+ * A fingered tremolo can come as two short notes under one beam with hollow
+ * heads, which leave the rest of the bar empty. Such pairs share the bar
+ * equally; a mark at one of their notes goes along with it.
+ */
+function spreadHollowPairs(m, barBeats) {
+  for (const list of m.voices.values()) {
+    const share = barBeats / (list.length / 2); // beats to a pair
+    const dotted = !Number.isInteger(Math.log2(share));
+    const length = Object.values(LENGTHS).find((l) => Math.abs(fractionToBeats(l) * (dotted ? 1.5 : 1) - share) < EPS);
+    const short = list.reduce((sum, e) => sum + e.dur, 0) < barBeats - ROUNDING;
+    const hollow = list.every((e, i) => e.notes.every((n) => n.filled === false && !n.hidden)
+      && beamMark(e) === (i % 2 ? 'end' : 'start') && e.beams.length === list[i - (i % 2)].beams.length);
+    if (list.length % 2 || !short || !hollow || !length || share < 2) continue; // eslint-disable-line no-continue
+    list.forEach((e, i) => {
+      const beat = (i * share) / 2;
+      for (const x of m.markers) if (!x.spread && x.staff === e.staff && Math.abs(x.beat - e.beat) < EPS) Object.assign(x, { beat, spread: true });
+      e.props.tremolo = { strokes: e.beams.length, type: i % 2 ? 'stop' : 'start' };
+      Object.assign(e, { beat, dur: share / 2, ratio: [2, 1], beams: [] });
+      for (const n of e.notes) { Object.assign(n, { length, ...(dotted ? { dotted: true } : {}) }); delete n.filled; }
+    });
+  }
+}
+
 /** Put a staff's directions, clefs and keys into its first voice's stream. */
 function withMarkers(items, markers) {
   const pending = [...markers].sort((a, b) => a.beat - b.beat);
@@ -1104,6 +1128,7 @@ export function importMusicXml(xml) {
     return { beats, ...rest };
   });
   for (const part of parts) {
+    part.measures.forEach((m, mi) => spreadHollowPairs(m, measures[mi].beats));
     settleMarkers(part.measures, measures, fullBeats);
     part.measures.forEach(joinTrillAccidentals);
     joinParentheses(part, measures);
