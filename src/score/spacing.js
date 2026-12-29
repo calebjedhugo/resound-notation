@@ -1277,11 +1277,11 @@ const roomFor = ({ ideal, min }, { col, w }) => solveStretch([{ ideal: ideal.sli
 /**
  * How wide the gaps of a bar should be for its texts: all opened alike, until the
  * text that needs most ends before the barline. For a text over a later note that
- * would be in vain if it took more than the bar may give.
+ * would be in vain if it took more than the bar may give, `most`.
  */
-function wordRoom(bar, texts) {
+function wordRoom(bar, texts, most = WORDS_WIDEN) {
   const needs = texts.map((t) => ({ col: t.col, by: roomFor(bar, t) }));
-  const by = Math.max(0, ...needs.filter((t) => !t.col || t.by <= WORDS_WIDEN).map((t) => t.by));
+  const by = Math.max(0, ...needs.filter((t) => !t.col || t.by <= most).map((t) => t.by));
   return bar.ideal.map((w) => w * by);
 }
 
@@ -1289,9 +1289,21 @@ function wordRoom(bar, texts) {
  * A bar that ends its line: its texts cannot pass over the next one, so it is as wide as they need. One
  * over a later note, without the room to begin there, has at least the room to begin in its bar.
  */
-export function atLineEnd(s) {
+function atLineEnd(s, most = WORDS_WIDEN) {
   if (!s.lastTexts.length) return s;
-  return { ...s, words: wordRoom(s, [...s.texts, ...s.lastTexts.map((t) => (roomFor(s, t) > WORDS_WIDEN ? { ...t, col: 0 } : t))]) };
+  return { ...s, words: wordRoom(s, [...s.texts, ...s.lastTexts.map((t) => (roomFor(s, t) > most ? { ...t, col: 0 } : t))], most) };
+}
+
+/** The bars of a line with the last one opened for its texts, on a loose line for those that need more too. */
+export function openedAtEnd(bars, room) {
+  const last = bars[bars.length - 1];
+  const ending = (s) => (s === last ? bars : [...bars.slice(0, -1), s]);
+  const needs = last.lastTexts.filter((t) => t.col).map((t) => roomFor(last, t)).filter((by) => by > WORDS_WIDEN);
+  for (const by of needs.sort((a, b) => b - a)) {
+    const line = ending(atLineEnd(last, by));
+    if (by <= solveStretch(line, room) * WORDS_WIDEN) return line;
+  }
+  return ending(atLineEnd(last));
 }
 
 /** A bar of rests is about half as wide as the music around it. */
@@ -1445,12 +1457,14 @@ export function fitLine(sizes, room) {
 const BEAM_CUT = 0.5;
 /** And one that leaves a text so little room that it begins over the bar before its own: 2.4 times. */
 const HEAD_LOST = 2;
+/** One that makes it begin at the note before its own: 1.7 times. */
+const NOTE_LOST = 0.5;
 
 /**
  * Break bars into systems: least total squared deviation from ideal. A bar that
  * would squeeze its line below TIGHTEST goes to the next, even if one bar is left alone.
  * No line ends inside a beam that runs over the barline where another way is nearly as good,
- * nor so soon after a text that it has to begin over the bar before its own.
+ * nor so soon after a text that it has to begin over the bar, or the note, before its own.
  * A bar that `begins` a movement begins a line.
  */
 export function breakSystems(sizes, available, begins) {
@@ -1459,26 +1473,37 @@ export function breakSystems(sizes, available, begins) {
   const courtesy = (i) => (sizes[i] ? signatureWidth(sizes[i].keyW, sizes[i].timeW) : 0);
   const airy = sizes.map((b) => stretched([b], AIR));
   const tight = sizes.map((b) => stretched([b], TIGHTEST));
-  const ends = sizes.map(atLineEnd);
+  const ends = sizes.map((b) => atLineEnd(b));
   /** How much wider a bar is as the last of a line stretched by `f`. */
   const more = (j, f, w) => (ends[j] === sizes[j] ? 0 : stretched([ends[j]], f) - w);
   const [airier, tighter] = [airy.map((w, j) => more(j, AIR, w)), tight.map((w, j) => more(j, TIGHTEST, w))];
   const widths = sizes.map((b) => Math.max(0, ...b.lastTexts.map((t) => t.whole)));
-  const widest = Math.max(...widths);
-  /** Whether a text is wider than its bar and what follows it in the line, however that is stretched. */
-  const loses = (i, j, room) => {
-    const beyond = (width) => {
-      let own = -sizes[j].tail;
-      for (let k = j; k > i && own < widest; k -= 1) {
-        own += width(k) + fixed(k, false);
-        if (widths[k] > own) return true;
+  /** How much farther than its bar, stretched by `f`, a text over a later note reaches from there. */
+  const past = (b, f) => {
+    const later = b.lastTexts.filter((t) => t.col);
+    if (!later.length) return 0;
+    const lift = liftAt(b, f);
+    const rest = (col) => b.ideal.reduce((sum, _, k) => (k < col ? sum : sum + gapWidth(b, k, f, lift)), 0);
+    return Math.max(0, ...later.map((t) => t.w - HEAD_W - rest(t.col)));
+  };
+  const reach = sizes.map((b) => past(b, TIGHTEST));
+  const widest = Math.max(...widths, ...reach);
+  /** The cost of a line whose texts have not the room to begin at their places, however it is stretched. */
+  const lost = (i, j, room) => {
+    const most = (width, beyond) => {
+      let worst = 0;
+      let after = -sizes[j].tail;
+      for (let k = j; k >= i && after < widest; k -= 1) {
+        if (beyond(k) > after + sizes[k].tail) worst = Math.max(worst, NOTE_LOST);
+        after += width(k) + fixed(k, false);
+        if (k > i && widths[k] > after) return HEAD_LOST;
       }
-      return false;
+      return worst;
     };
-    if (!beyond((k) => tight[k])) return false;
-    const bars = [...sizes.slice(i, j), ends[j]];
+    if (!most((k) => tight[k], (k) => reach[k])) return 0;
+    const bars = openedAtEnd(sizes.slice(i, j + 1), room);
     const f = solveStretch(bars, room);
-    return beyond((k) => stretched([bars[k - i]], f));
+    return most((k) => stretched([bars[k - i]], f), (k) => past(bars[k - i], f));
   };
   const cost = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
@@ -1501,7 +1526,7 @@ export function breakSystems(sizes, available, begins) {
       if (!fits) bad += 50;
       if (sizes[j].goesOn) bad += 100; // two notes in tremolo stay in one line
       if (sizes[j].beamGoesOn) bad += BEAM_CUT;
-      if (loses(i, j, room)) bad += HEAD_LOST;
+      bad += lost(i, j, room);
       // A hole at the end is worse than two loose lines, and the wider the worse.
       if (j === n - 1 && stretched(sizes.slice(i), LOOSEST) < room) bad = r;
       const c = cost[i] + bad + 0.02;

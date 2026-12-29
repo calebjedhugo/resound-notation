@@ -136,6 +136,27 @@ describe.each(WIDTHS)('the last bar of a line, %i px wide', (width) => {
     expect(past(2, 'above')).toBeGreaterThanOrEqual(-HALF_HEAD - 1);
   });
 
+  test('on a loose line words over a later note have what the line gives too', () => {
+    const late = width === 375 ? 'a tempo' : 'without vib.';
+    const music = [...Array(full / 2).fill(four('A4')), note('A4').repeat(3) + words(late) + note('A4')];
+    const { text, heads: [xs] } = draw(song(music), width);
+    expect(text(late).x).toBeCloseTo(xs[xs.length - 1].x, 0);
+  });
+
+  test('where the lines break freely, none ends so soon after words that they begin at the note before', () => {
+    const music = (at) => song(Array.from({ length: 24 }, (_, i) => note('A4').repeat(3) + (i === at ? words('Majestically') : '') + note('A4')));
+    const renderer = new ScoreRenderer();
+    const last = renderer.setSong(music()).layout(width).systems[0].lastBar;
+    const div = document.createElement('div');
+    div.innerHTML = renderer.setSong(music(last)).toSvg(null, width);
+    const { systems: [{ firstBar, lastBar }] } = renderer.layout(width);
+    expect([firstBar, lastBar]).not.toEqual([0, last]);
+    const line = [...div.querySelectorAll('.system')].find((q) => q.textContent.includes('Majestically'));
+    const from = lastBar < last ? lastBar + 1 : 0;
+    const own = line.querySelectorAll('.note-head')[4 * (last - from) + 3];
+    expect(numbers([...line.querySelectorAll('.text, .system-text')].find((q) => q.textContent === 'Majestically'), 'transform')[0]).toBeCloseTo(Number(own.getAttribute('x')), 0);
+  });
+
   test('but gets no more than half as much again', () => {
     const last = width === 375 ? 3 : 9;
     const [plain, wide] = ['Slow', 'With growing unrest, but never faster than before'].map((text) => {
