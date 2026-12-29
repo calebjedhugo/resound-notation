@@ -5625,7 +5625,7 @@ export class SystemDrawer {
     for (const c of crossed) need = Math.max(need, c.apart);
     if (crossed.length) return need;
     const facing = (pick) => {
-      const ink = (t, faces) => t.sky.boxes.filter((b) => faces(b) && pick(b)).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k, heading: b.heading }));
+      const ink = (t, faces) => t.sky.boxes.filter((b) => faces(b) && pick(b)).map((b) => ({ x0: b.x0 * t.k, x1: b.x1 * t.k, y0: b.y0 * t.k, y1: b.y1 * t.k, off: (b.off || 0) * t.k, heading: b.heading, octave: b.octave }));
       return [ink(up, (b) => b.y1 > 80), ink(s, (b) => b.y0 < 0)];
     };
     const keepApart = (over, under, aside) => {
@@ -5636,11 +5636,12 @@ export class SystemDrawer {
     keepApart(over, under, MARK_CLEAR);
     // A mark that stands far from its own ink must not come nearer to that of the next staff.
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.off, MARK_CLEAR) - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
-    // Between two hands a mark may be for both, but it must not seem to belong to another player.
-    if (this.areHands(up, s)) return need;
+    // Between two hands a mark may be for both, but an octave line is not, and no mark must seem to belong to another player.
+    const ownLines = (b) => Math.min(-b.y1, NEXT_LINES);
+    if (this.areHands(up, s)) return Math.max(need, ...under.filter((b) => b.octave).map((b) => 80 * up.k + ownLines(b) - b.y0));
     for (const a of over) need = Math.max(need, a.y1 + Math.min(a.y0 - 80 * up.k, NEXT_LINES), a.y1 + NEXT_INK - s.sky.topIn(a.x0 / s.k, a.x1 / s.k) * s.k);
     for (const b of under) {
-      const [lines, ink] = b.heading ? [NEXT_LINES, MARK_CLEAR] : [Math.min(-b.y1, NEXT_LINES), NEXT_INK];
+      const [lines, ink] = b.heading ? [NEXT_LINES, MARK_CLEAR] : [ownLines(b), NEXT_INK];
       need = Math.max(need, 80 * up.k + lines - b.y0, up.sky.bottomIn(b.x0 / up.k, b.x1 / up.k) * up.k + ink - b.y0);
     }
     return need;

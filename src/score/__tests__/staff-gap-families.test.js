@@ -162,8 +162,8 @@ describe('marks of neighbouring staves', () => {
     const y = Number(/class="ottava".*?<path d="M-?[\d.]+ (-?[\d.]+)H/.exec(staves[i].svg)[1]) + staves[i].y;
     return [{ up: (y - staves[0].y) / SP - 4, down: (staves[1].y - y) / SP }];
   });
-  const lined = (parts, i, type) => {
-    const music = song(parts, []);
+  const lined = (parts, i, type, groups = [], named = true) => {
+    const music = song(parts, groups, named);
     music.voices[i].notes = [{ ottava: type }, ...music.voices[i].notes, { ottava: 'stop' }];
     return music;
   };
@@ -171,6 +171,16 @@ describe('marks of neighbouring staves', () => {
   test.each(WIDTHS)('an octave line keeps as far from the next player, below and above, at %i px', (width) => {
     for (const { up, down } of dashed(lined([low('F3'), plain], 0, '8vb'), width, 0)) expect(down).toBeGreaterThan(Math.min(up, 4) - 0.2);
     for (const { up, down } of dashed(lined([plain, low('D6')], 1, '8va'), width, 1)) expect(up).toBeGreaterThan(Math.min(down - 1, 4) - 0.2);
+  });
+
+  test.each(WIDTHS)('that of the lower hand is no nearer to the upper one, at %i px', (width) => {
+    for (const [pitch, most] of [['D6', 5], ['D7', 5], ['B7', 4.5]]) {
+      const music = lined([plain, low(pitch)], 1, '8va', [['brace', 0, 1]], false);
+      for (const { up, down } of dashed(music, width, 1)) {
+        expect(up).toBeGreaterThan(Math.min(down - 1, 4) - 0.2);
+        expect(up).toBeLessThan(most);
+      }
+    }
   });
 
   test.each(WIDTHS)('the articulations of two hands stay two spaces apart, at %i px', (width) => {
