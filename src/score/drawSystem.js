@@ -142,8 +142,10 @@ const GRACE_FLAG = { left: 8, right: 23, down: 23 }; // a slur's end beside the 
 const GRACE_HOOK = 2.5 * SP; // a slur at a flagged grace that is shorter than this and too steep stays level
 const GRACE_MEET = 0.35; // and the steepest that one climbs to a note from which another slur starts
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
+const OUTER_TIE = 4; // steps from a head to the next one over which a tie still has its place outside the first
 const TIE_PAST = 1.8; // a tie whose top would come so far over a staff line goes past it, else it stays short of it
 const TIE_NEAR = ARC_EDGE / 2 + 0.05 * SP; // from the middle of a tie's outline to a signature it would touch
+const TIE_LIFT = 0.1 * SP; // so much higher its control points may go to pass clear of one
 const STUB_AIR = 0.35 * SP; // from a signature at the start of a line to half a tie at its height
 const TIE_CUT = SP / 2; // from its blunt end to the signature that interrupts it
 /** How far a tie that rings on into the next bar has to reach to show behind the signatures there. A large one does not interrupt it. */
@@ -358,6 +360,15 @@ const marksOf = (e) => e.el || e.src;
 
 /** How far along a tie, from 0 to 1, the point t of its curve lies: its arms are 0.2 of its length. */
 const tieRun = (t) => 0.6 * t + 1.2 * t * t - 0.8 * t ** 3;
+/** Where on a tie from xa to xz it stands at x: from 0 to 1. */
+const tieTime = (xa, xz, x) => {
+  let [lo, hi] = [0, 1];
+  for (let i = 0; i < 16; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (xa + (xz - xa) * tieRun(mid) < x) lo = mid; else hi = mid;
+  }
+  return hi;
+};
 /** The control values of the part of a cubic curve between t0 and t1. */
 const curvePart = ([p, q, r, s], t0, t1) => {
   const between = (a, b, t) => a + (b - a) * t;
@@ -370,6 +381,12 @@ const curvePart = ([p, q, r, s], t0, t1) => {
 
 /** Is the note printed with a stem? */
 const hasStem = (e) => e.value.stem && marksOf(e).stem !== 'none';
+/** Steps from a note to the nearest head beyond it, above or below, of all that sound with it on its staff. */
+const stepsBeyond = (e, note, up) => {
+  const sounding = e.staff.bars[e.bar].entries.filter((o) => o.heads && !o.rest && !o.hidden && o.at < e.at + EPS && o.at + o.dur > e.at + EPS);
+  const away = sounding.flatMap((o) => o.notes.filter((n) => n.staff === note.staff).map((n) => (up ? n.pos - note.pos : note.pos - n.pos)));
+  return Math.min(Infinity, ...away.filter((v) => v > 0));
+};
 /** Has this grace a flag of its own, on a stem that points to this side? */
 const graceFlag = (g, up) => g.value.flags > 0 && !g.beam && g.tip !== undefined && g.src.stem !== 'none' && up !== Boolean(g.stemDown);
 
@@ -2038,7 +2055,7 @@ export class SystemDrawer {
     const own = src.heads.find((h) => h.note === note);
     const ya = y + d * (inner ? 5 : 15.6 + (own ? own.r - 10 : 0)) * (small ? 1 : src.scale);
     let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
-    let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
+    let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.lineEnd;
     if (!t.to) xz = end ?? this.ringEnd(t, { target, xa, ya, d });
     // From the line before: from just after the signatures, nearer to them when its note is close, but free of a sign beside it.
     if (!a) {
@@ -2050,7 +2067,10 @@ export class SystemDrawer {
     const lack = Math.max(0, TIE_MIN - (xz - xa));
     if (a) xa -= Math.min(10, z ? lack / 2 : lack);
     if (z) xz += Math.min(10, a ? lack / 2 : lack);
-    return { up, d, y, inner, xa, xz, ya, h: this.tieHeight(target.staff, ya, d, (xz - xa) / SP) };
+    const tie = { up, d, y, inner, xa, xz, ya, h: this.tieHeight(target.staff, ya, d, (xz - xa) / SP) };
+    // It stays whole if a hair more height keeps it clear of a signature.
+    const over = { ...tie, h: tie.h + TIE_LIFT };
+    return this.signsMet(target, tie).length && !this.signsMet(target, over).length ? over : tie;
   }
 
   /**
@@ -2073,37 +2093,34 @@ export class SystemDrawer {
     return ((voice !== null && voice !== own.up) || across || met(own)) && !met(other);
   }
 
+  /** The signatures of new bars that a tie touches, for each barline all that stand there. */
+  signsMet(s, { xa, xz, ya, d, h }) {
+    const meets = ({ x0, x1, y0, y1 }) => {
+      if (x1 < xa || x0 > xz) return false;
+      const [from, to] = [tieTime(xa, xz, x0), tieTime(xa, xz, x1)];
+      const bows = [from, to, Math.max(from, Math.min(to, 0.5))].map((t) => 3 * t * (1 - t));
+      const ys = [h, h - ARC_THICK].flatMap((v) => bows.map((k) => ya + d * v * k));
+      return Math.min(...ys) - TIE_NEAR < y1 && Math.max(...ys) + TIE_NEAR > y0;
+    };
+    return s.openings.filter((signs) => signs.some(meets));
+  }
+
   /**
    * The outline of a tie whose edges have control points `outer` and `inner` off its
    * level. Where it would touch the key or time signature of a new bar it is
    * interrupted for all the signatures there; each part keeps its place on the curve.
    */
   tiePath(s, [xa, xz], y, outer, inner) {
-    const timeAt = (x) => {
-      let [lo, hi] = [0, 1];
-      for (let i = 0; i < 16; i += 1) {
-        const mid = (lo + hi) / 2;
-        if (xa + (xz - xa) * tieRun(mid) < x) lo = mid; else hi = mid;
-      }
-      return hi;
-    };
-    const meets = ({ x0, x1, y0, y1 }) => {
-      if (x1 < xa || x0 > xz) return false;
-      const [from, to] = [timeAt(x0), timeAt(x1)];
-      const bows = [from, to, Math.max(from, Math.min(to, 0.5))].map((t) => 3 * t * (1 - t));
-      const ys = [outer, inner].flatMap((v) => bows.map((k) => y + v * k));
-      return Math.min(...ys) - TIE_NEAR < y1 && Math.max(...ys) + TIE_NEAR > y0;
-    };
     const parts = [];
     let from = xa;
-    for (const signs of s.openings) if (signs.some(meets)) {
+    for (const signs of this.signsMet(s, { xa, xz, ya: y, d: Math.sign(outer), h: Math.abs(outer) })) {
       parts.push([from, signs[0].x0 - TIE_CUT]);
       from = signs[signs.length - 1].x1 + TIE_CUT;
     }
     parts.push([from, xz]);
     const arm = (xz - xa) * 0.2;
     return parts.filter(([x0, x1]) => x1 - x0 > TIE_CUT / 2).map(([x0, x1]) => {
-      const [t0, t1] = [x0 === xa ? 0 : timeAt(x0), x1 === xz ? 1 : timeAt(x1)];
+      const [t0, t1] = [x0 === xa ? 0 : tieTime(xa, xz, x0), x1 === xz ? 1 : tieTime(xa, xz, x1)];
       const xs = curvePart([xa, xa + arm, xz - arm, xz], t0, t1).map(r1);
       const [far, near] = [outer, inner].map((v) => curvePart([y, y + v, y + v, y], t0, t1).map((v1, i) => `${xs[i]} ${r1(v1)}`));
       return `M${far[0]}C${far.slice(1).join(' ')}${t1 < 1 ? `L${near[3]}` : ''}C${near.slice(0, 3).reverse().join(' ')}Z`;
@@ -2117,12 +2134,14 @@ export class SystemDrawer {
    * tied note of a single voice has its tie away from the stem, above if the stems
    * change; but the half that ends a line (`lands` is false) knows only the stem it
    * leaves. From a note alone it does not run into the chord it reaches, nor from a
-   * chord into the glissando of another note to the same one.
+   * chord into the glissando of another note to the same one, nor, where the two voices
+   * change places on the way, against the head now beyond it if the other side has more room.
    */
   tieUp({ from, to, note, toNote }, lands) {
     const divided = (e) => Boolean(e.forced) && !e.alone;
     const role = (e) => this.tieRole(e);
-    if (role(from) !== null) return role(from);
+    const own = role(from);
+    if (own !== null) return own !== (role(to) === !own && stepsBeyond(to, toNote, own) < Math.min(OUTER_TIE, stepsBeyond(from, note, !own)));
     const heads = from.notes.filter((n) => n.staff === note.staff);
     const tied = heads.filter((n) => tiedOn(n) || n === note);
     if (tied.length > 1) return divided(from) ? !from.stemDown : this.chordTieUp(tied, note);
@@ -2225,6 +2244,9 @@ export class SystemDrawer {
 
   /** The first line of the barline that ends a bar. */
   barlineOf(b) { return b.x1 - Math.max(3, b.size.barlineW / this.k); }
+
+  /** Where a tie or a slur ends that goes on in the next line. */
+  get lineEnd() { return this.barlineOf(this.bars[this.bars.length - 1]); }
 
   /**
    * Where a tie ends that rings to the end of a bar: a little inside the next one, before
@@ -3260,7 +3282,7 @@ export class SystemDrawer {
         // An open end stands at the barline, or just clear of the signatures: nearer
         // to them when the first note is close, but never on them.
         const music = this.x0 + this.preludeW;
-        const xz = Z ? Z.x : this.x1 - 3;
+        const xz = Z ? Z.x : this.lineEnd;
         const xa = A ? (Z ? A.x : Math.min(A.x, xz - SP)) : Math.max(music - SP / 2, Math.min(music, Z ? Z.x - 2 * SP : music));
         const reach = (x0, x1) => {
           const sky = new Skyline(0, this.endX + 40);

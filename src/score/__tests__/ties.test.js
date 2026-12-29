@@ -230,6 +230,27 @@ describe('the side of a tie', () => {
     expect(sides(into('down', 'F5'))).toEqual(['down']);
   });
 
+  test('where the voices change places it goes round the head that is now beyond its note, if the other side has more room', () => {
+    const song = (over, under) => two(
+      [half('C5', { stem: 'up', ...start }), half('C5', { stem: 'down', ...stop })],
+      [half(under, { stem: 'down' }), half(over, { stem: 'up' })],
+    );
+    expect(sides(song('F5', 'E4'))).toEqual(['down']);
+    // Room for it under the higher head, or none on either side: it stays with the voice it leaves.
+    expect(sides(song('B5', 'E4'))).toEqual(['up']);
+    expect(sides(song('E5', 'A4'))).toEqual(['up']);
+  });
+
+  test.each([['final', 15], ['double', 8]])('at the end of a line half a tie or a slur ends at the first line of a %s barline', (barline, back) => {
+    const song = one([{ pitch: 'E5', length: '1/1', slur: 'start', ...start }, { barline }, { pitch: 'E5', length: '1/1', slur: 'stop', ...stop }]);
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer({ lineBreaks: [0, 1] }).setSong(song).toSvg(null, 500);
+    const first = div.querySelector('.system');
+    const lines = [...first.querySelectorAll('.barlines line')].map((l) => Number(l.getAttribute('x1')));
+    const end = (css) => Number(first.querySelector(css).getAttribute('d').match(/-?[\d.]+/g)[6]);
+    for (const css of ['.tie', '.slur']) expect(Math.max(...lines) - end(css)).toBeGreaterThan(back);
+  });
+
   // Between opposite stems a whole tie lies above; the half that ends a line knows only the stem it leaves.
   test.each([['up', 'up', [false, false]], ['down', 'down', [true, true]], ['down', 'up', [true, true]], ['up', 'down', [false, true]]])('a broken tie leaves its note away from the stem, and arrives as a whole one does (%s, %s)', (first, second, sidesUp) => {
     const song = one([half('D5'), half('B4', { stem: first, ...start }), half('B4', { stem: second, ...stop }), half('D5')]);

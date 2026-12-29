@@ -83,6 +83,20 @@ describe('ties over signatures', () => {
     expect(whole).toBeGreaterThan(0);
   });
 
+  test('a tie that all but clears the figures rises a hair and stays whole', () => {
+    const voice = (id, notes) => ({ id, staff: id, clef: 'treble', keySignature: 'C', notes });
+    const meter = { timeSignature: [3, 2] };
+    const signs = ['F#4', 'G#4', 'A#4'].map((pitch) => note(pitch, { length: '3/2' })); // they hold the note off
+    const parts = (pitch, width) => read({ timeSignature: [4, 4], voices: [
+      voice('a', [note(pitch, start), meter, note(pitch, { length: '3/2', ...stop })]),
+      voice('b', [{ rest: true, length: '1/1' }, meter, signs]),
+    ] }, width).ties[0].length;
+    for (const pitch of ['A4', 'C5']) {
+      for (const width of [560, 600, 625]) expect(parts(pitch, width)).toBe(1);
+      expect(parts(pitch, 700)).toBe(2); // so near to them it is cut
+    }
+  });
+
   test('one gap spans key and meter, also where the tie would touch only one of them', () => {
     // Well below the one sharp on the top line, the tie meets the digits alone.
     const { ties: [tie], keys, digits } = read(held(['A4'], { keySignature: 'G', timeSignature: [3, 2] }));
