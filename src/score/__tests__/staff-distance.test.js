@@ -96,3 +96,22 @@ describe('the space between two staves', () => {
     expect(draw(pair(plain, plain, brace), 1000, { braceGap: 140 })[0].gap).toBe(140);
   });
 });
+
+test.each(WIDTHS)('two systems stand farther apart than any two staves inside them (%i px)', (width) => {
+  const low = [1, 2, 3, 4].map(() => q('E3'));
+  const high = [1, 2, 3, 4].map(() => q('E6'));
+  const bars = { ...pair(plain, plain) };
+  bars.voices = [plain, low, high, plain].map((notes, i) => ({ id: `v${i}`, clef: 'treble', keySignature: 'C', notes: [1, 2, 3, 4, 5, 6].flatMap(() => notes) }));
+  const div = document.createElement('div');
+  div.innerHTML = new ScoreRenderer({ lineBreaks: [0, 2, 4] }).toSvg(bars, width);
+  const offset = (el) => Number(el.getAttribute('transform').match(/translate\([^ ,]+[ ,]+(-?[\d.]+)/)[1]);
+  const systems = [...div.querySelectorAll('.system')].map((sys) => {
+    const scale = Number((/scale\(([\d.]+)/.exec(sys.getAttribute('transform')) || [0, 1])[1]);
+    return [...sys.querySelectorAll('.staff')].map((s) => offset(sys) + scale * offset(s));
+  });
+  const foot = (y) => y + 80;
+  const inside = Math.max(...systems.flatMap((ys) => ys.slice(1).map((y, i) => y - foot(ys[i]))));
+  expect(systems).toHaveLength(3);
+  expect(inside).toBeGreaterThan(8 * SP);
+  systems.slice(1).forEach((ys, i) => expect(ys[0] - foot(systems[i][3])).toBeGreaterThan(1.05 * inside));
+});

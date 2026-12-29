@@ -103,6 +103,8 @@ const firstWhere = (list, passes) => {
   return lo;
 };
 
+const SYSTEMS_APART = 1.1; // from the last staff of a system to the next system, of the widest gap between staves in the two
+
 export class ScoreRenderer {
   /**
    * @param {Object} [options]
@@ -922,8 +924,13 @@ export class ScoreRenderer {
   /** Sets the lines of a plan, each with its footnotes, one under the other. Returns the height of the whole. */
   stack({ lines, start }) {
     let y = start;
+    let before = null; // the last staff line of the line before, and its widest gap
     for (const line of lines) {
       line.y = y - line.top + 6;
+      const own = line.sys && line.sys.lines;
+      // Farther apart than any two staves inside them, or the eye finds no end of a system.
+      if (own && before) line.y = Math.max(line.y, before.y + SYSTEMS_APART * Math.max(before.gap, own.gap * line.scale) - own.top * line.scale);
+      before = own && { y: line.y + own.bottom * line.scale, gap: own.gap * line.scale };
       line.foot = line.y + line.low;
       line.notes.forEach((note, i) => {
         note.y = line.foot + (i ? FOOTNOTE_AIR.note : FOOTNOTE_AIR.music);

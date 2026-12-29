@@ -5537,8 +5537,12 @@ export class SystemDrawer {
     const barlines = this.drawBarlines();
     const brackets = this.drawBrackets();
     const staves = this.shown().map((s) => `<g class="staff" data-staff-id="${esc(s.staff.key)}" transform="translate(0 ${r1(s.y)})${s.k === 1 ? '' : ` scale(${s.k})`}">${s.out.join('')}${[...s.voices].map(([id, out]) => `<g class="voice" data-voice-id="${esc(id)}">${out.join('')}</g>`).join('')}${s.late.join('')}</g>`);
+    const shown = this.shown();
+    const foot = (s) => s.y + 80 * s.k;
     return {
       svg: brackets + staves.join('') + barlines + this.overlay.join(''), top: this.top, bottom: this.bottom, right: this.endX, firstBar: this.first, lastBar: this.last,
+      // Its first and last staff line, and the widest gap between two of its staves.
+      lines: { top: shown[0].y, bottom: foot(shown[shown.length - 1]), gap: Math.max(0, ...shown.slice(1).map((s, i) => s.y - foot(shown[i]))) },
     };
   }
 }
