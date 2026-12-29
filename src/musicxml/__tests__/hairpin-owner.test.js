@@ -34,6 +34,12 @@ describe('two hairpins at once on the staff of one player', () => {
     expect(sides([both])).toEqual({ 'P1-1': ['above', 'below'] });
   });
 
+  test('one after the other: each belongs to the player over it, unless the first has nowhere to go', () => {
+    const [f, stray] = ['<direction placement="below"><direction-type><dynamics><f/></dynamics></direction-type></direction>', wedge('above', 1)];
+    expect(sides([f + four], [f + stray], [both])).toEqual({ 'P1-1': ['below'], 'P2-1': ['below'], 'P3-1': ['below'] });
+    expect(sides([rest], [f + stray], [both])).toEqual({ 'P1-1': [], 'P2-1': ['above'], 'P3-1': ['above', 'below'] });
+  });
+
   test('two voices have one each, and a single hairpin above stays above', () => {
     expect(sides([four], [both + second])['P2-1']).toEqual(['above', 'below']);
     expect(sides([four], [wedge('above', 1)])).toEqual({ 'P1-1': [], 'P2-1': ['above'] });

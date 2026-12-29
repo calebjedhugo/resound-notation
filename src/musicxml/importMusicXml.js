@@ -936,8 +936,9 @@ const isSpacer = (part) => part.staffCount === 1 && ((part.measures[0] || {}).st
 /**
  * One player cannot have two hairpins at once. Of a pair on a staff with one
  * voice, the one above belongs to the player over it, if that one plays there
- * without a hairpin: Finale tied it to the staff it was nearer to. So does one
- * that leads from a dynamic of that player to his next, if the staff itself has none.
+ * without a hairpin, or with one that goes back in the same way: Finale tied it
+ * to the staff it was nearer to. So does one that leads from a dynamic of
+ * that player to his next, if the staff itself has none.
  */
 function returnHairpins(parts, measures) {
   const starts = [];
@@ -963,19 +964,27 @@ function returnHairpins(parts, measures) {
     const after = (d) => d.at > to.at - 0.5 && d.at < to.at + 0.5;
     return [before, after].every((there) => dynamics[i - 1].some((d) => !d.above && there(d)) && !dynamics[i].some(there));
   };
-  parts.forEach((part, i) => {
-    const up = parts[i - 1];
-    if (!up || part.staffCount > 1 || up.staffCount > 1) return;
-    for (const h of hairpins[i].filter(({ from }) => from.mark.element.placement === 'above')) {
-      const strays = (joins(h, i) || hairpins[i].some((o) => together(h)(o) && o.from.mark.element.placement !== 'above')) && !hairpins[i - 1].some(together(h))
-        && playing(part, h).every((n) => n < 2) && playing(up, h).some((n) => n > 0);
-      if (!strays) continue; // eslint-disable-line no-continue
+  const above = ({ from }) => from.mark.element.placement === 'above';
+  /** `second`: its staff gets another one back from the staff below. */
+  const strays = (h, i, second) => {
+    const [up, part] = [parts[i - 1], parts[i]];
+    return above(h) && Boolean(up) && part.staffCount < 2 && up.staffCount < 2
+      && (second || joins(h, i) || hairpins[i].some((o) => together(h)(o) && !above(o)))
+      && hairpins[i - 1].filter(together(h)).every((o) => strays(o, i - 1, true))
+      && playing(part, h).every((n) => n < 2) && playing(up, h).some((n) => n > 0);
+  };
+  // From the lowest staff up: one that goes back may send on the one that is there.
+  for (let i = parts.length - 1; i > 0; i -= 1) {
+    for (const h of hairpins[i].filter((o) => strays(o, i))) {
       for (const { mark, mi } of [h.from, h.to]) {
-        part.measures[mi].markers = part.measures[mi].markers.filter((k) => k !== mark);
-        up.measures[mi].markers.push({ ...mark, element: { ...mark.element, id: `${mark.element.id}-${part.id}`, placement: 'below' } });
+        const [from, to] = [parts[i].measures[mi], parts[i - 1].measures[mi]];
+        from.markers = from.markers.filter((k) => k !== mark);
+        mark.element = { ...mark.element, id: `${mark.element.id}-${parts[i].id}`, placement: 'below' };
+        to.markers.push(mark);
       }
+      hairpins[i - 1].push(h);
     }
-  });
+  }
 }
 
 /**
