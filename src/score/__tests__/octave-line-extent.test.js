@@ -31,8 +31,8 @@ const draw = (music, width, options = {}) => {
         x0, x1, y, dash: Number(path.getAttribute('stroke-dasharray')), weight: num(path, 'stroke-width'), hook: hook && num(hook, 'x1'),
         signs: [...el.querySelectorAll('use')].map((u) => {
           const name = u.getAttribute('href').slice(4);
-          const [x, , k] = u.getAttribute('transform').match(/-?[\d.]+/g).map(Number);
-          return { name, x0: x + box(name).x0 * k, x1: x + box(name).x1 * k, k };
+          const [x, at, k] = u.getAttribute('transform').match(/-?[\d.]+/g).map(Number);
+          return { name, x0: x + box(name).x0 * k, x1: x + box(name).x1 * k, y0: at + box(name).y0 * k, y1: at + box(name).y1 * k, k };
         }),
         text: el.textContent,
       };
@@ -116,6 +116,17 @@ test('after a line break it says so in brackets', () => {
   expect(figure.x1).toBeLessThan(right.x0 + 2);
   expect(again.x0).toBeGreaterThan(right.x1);
   expect(again.hook).toBeCloseTo(again.x1, 1);
+});
+
+test.each(WIDTHS)('its brackets are as tall as the figure, stand clear of it and reach below it, at %i px', (width) => {
+  const systems = draw(score([`${shift('down')}${four('C6')}`, `${four('C6')}${shift('stop')}`]), width, { lineBreaks: [0, 1] });
+  const [left, figure, right] = systems[1].octaves[0].signs;
+  for (const bracket of [left, right]) {
+    expect((bracket.y1 - bracket.y0) / (figure.y1 - figure.y0)).toBeCloseTo(1, 1);
+    expect(bracket.y1).toBeGreaterThan(figure.y1 + 0.05 * SP);
+  }
+  expect(figure.x0 - left.x1).toBeGreaterThan(0.1 * SP);
+  expect(right.x0 - figure.x1).toBeGreaterThan(0.1 * SP);
 });
 
 describe('a note that crosses over from the other staff', () => {

@@ -1,5 +1,6 @@
 import { importMusicXml } from '../../musicxml/importMusicXml.js';
 import { ScoreRenderer } from '../ScoreRenderer.js';
+import { box } from '../metrics.js';
 
 const rests = (n) => Array.from({ length: n }, () => ({ length: '1/1', fullMeasure: true }));
 const quarters = (pitch, n) => Array.from({ length: n * 4 }, () => ({ pitch, length: '1/4' }));
@@ -112,5 +113,18 @@ describe('large time signatures', () => {
     expect(over[1]).toBeCloseTo(plain[1], 0);
     expect(over[7]).toBeCloseTo(plain[7], 0);
     expect(Math.min(over[3], over[5])).toBeGreaterThan(-90);
+  });
+
+  test.each([[2, [4, 4]], [3, [4, 4]], [3, [3, 4]], [3, [12, 8]]])('at %i times the normal size the figures of %j leave a hairline between them', (timeSize, timeSignature) => {
+    const { own } = staves(draw({ ...score([voice('a', rests(1), { largeTime: true })], { timeSize }), timeSignature })).find((s) => s.times.length);
+    const digits = [...own.split('<g class="time-large"')[1].matchAll(/<use href="#rs-(time-\d)"[^>]*?transform="translate\(([\d.-]+) ([\d.-]+)\)|<use href="#rs-(time-\d)" x="([\d.-]+)" y="([\d.-]+)"/g)]
+      .map((m) => ({ name: m[1] || m[4], y: Number(m[3] || m[6]) }));
+    const upper = digits.filter((d) => d.y < 40);
+    const lower = digits.filter((d) => d.y > 40);
+    expect([upper.length, lower.length]).toEqual(timeSignature.map((n) => String(n).length));
+    const white = (Math.min(...lower.map((d) => d.y + box(d.name).y0)) - Math.max(...upper.map((d) => d.y + box(d.name).y1))) * timeSize;
+    expect(white).toBeGreaterThan(2);
+    expect(white).toBeLessThan(5);
+    for (const d of digits) expect(Math.abs(Math.abs(d.y - 40) - 20) * timeSize).toBeLessThan(4); // still 2.0 or 3.0 from the middle line
   });
 });

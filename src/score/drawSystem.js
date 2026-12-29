@@ -204,7 +204,10 @@ const STEM_IN = SP; // from the left edge of a note in a text to its stem, at le
 const DOT_AIR = 0.25 * SP; // from a note in a text to its dot, at the size of the music
 const BOX_TEXT_AIR = 0.5 * SP; // round other words in a box
 const LETTER_AIR = { least: SP, share: 0.28 }; // round a rehearsal letter, `share` in sizes of its type
+const LEADING = 2 / TYPE.usual; // from line to line of a text, times its size
+const DIGITS_APART = 3; // the figures of a large time signature, which no staff line keeps apart
 const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes as text
+const OTTAVA_PARENS = { size: 0.9, air: 2.5, drop: 2.5 }; // as tall as the figure, a little apart from it and lower
 const OTTAVA_RISE = 23; // its dashes lie this far above the foot of the figure
 const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
 const OTTAVA_STEP = 2 * DASH; // a dash of the line and the gap after it
@@ -800,7 +803,7 @@ export class SystemDrawer {
       if (!this.largeTimes.includes(s)) return null;
       const k = meter.timeScale / this.k;
       const pen = { out: [] };
-      this.drawTime(pen, { ...meter, timeScale: 0 }, 0);
+      this.drawTime(pen, { ...meter, timeScale: 0, apart: DIGITS_APART / meter.timeScale }, 0);
       s.out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(40 - 40 * k)}) scale(${r1(k)})">${pen.out.join('')}</g>`);
       s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k, { largeTime: true });
       return null;
@@ -823,8 +826,11 @@ export class SystemDrawer {
         cx += wd[i];
       });
     };
-    row(timeText(meter), 20);
-    row(String(meter.time[1]).split(''), 60);
+    const [upper, lower] = [timeText(meter), String(meter.time[1]).split('')];
+    const ink = (digits, edge) => Math.max(...digits.map((d) => Math.abs(box(`time-${d === '+' ? 'plus' : d}`)[edge])));
+    const aside = meter.apart ? (ink(upper, 'y1') + ink(lower, 'y0') - 40 + meter.apart) / 2 : 0;
+    row(upper, 20 - aside);
+    row(lower, 60 + aside);
     const edge = this.pen.staff / 2; // the outer lines of the staff, on which the figures stand
     return { ...space, y0: -edge, y1: 80 + edge };
   }
@@ -3942,13 +3948,15 @@ export class SystemDrawer {
   ottavaLabel(type, again) {
     const name = { '8va': 'ottavaAlta', '8vb': 'ottavaBassaVb' }[type];
     const w = name ? width(name) * OTTAVA : textWidth(type, 30);
-    const bracket = again ? width('accidentalParensLeft') * OTTAVA : 0;
+    const { size, air, drop } = OTTAVA_PARENS;
+    const paren = width('accidentalParensLeft') * size;
+    const bracket = again ? paren + air : 0;
     return {
       w: w + 2 * bracket,
       draw: (x, y) => {
         const figure = name ? this.glyph(name, x + bracket, y, OTTAVA) : `<text x="${r1(x + bracket)}" y="${r1(y)}" font-size="30" font-style="italic">${type}</text>`;
-        const middle = y + ((box('ottavaAlta').y0 + box('ottavaAlta').y1) / 2) * OTTAVA;
-        return again ? this.glyph('accidentalParensLeft', x, middle, OTTAVA) + figure + this.glyph('accidentalParensRight', x + bracket + w, middle, OTTAVA) : figure;
+        const middle = y + ((box('ottavaAlta').y0 + box('ottavaAlta').y1) / 2) * OTTAVA + drop;
+        return again ? this.glyph('accidentalParensLeft', x, middle, size) + figure + this.glyph('accidentalParensRight', x + w + 2 * bracket - paren, middle, size) : figure;
       },
     };
   }
@@ -4810,7 +4818,7 @@ export class SystemDrawer {
     const svg = [];
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       svg.unshift(up ? `<g transform="translate(0 ${r1(-up)})">${rows[i].svg}</g>` : rows[i].svg);
-      if (i) up += rows[i].h - rows[i].low + rows[i - 1].low + 4;
+      if (i) up += Math.max(rows[i].h - rows[i].low + rows[i - 1].low + 4, ...full[i].filter((r) => !r.glyph).map((r) => LEADING * textSize(r.size)));
     }
     return { w, ...this.boxed(svg, w, up + rows[0].h - rows[0].low, rows[rows.length - 1].low, enclosure) };
   }

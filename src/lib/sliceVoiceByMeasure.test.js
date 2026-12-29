@@ -159,6 +159,7 @@ describe('MARKER_KEYS / isMarker', () => {
       'line',
       'pedal',
       'staffLines',
+      'staffSize',
     ]);
   });
 

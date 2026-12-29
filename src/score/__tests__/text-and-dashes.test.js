@@ -173,6 +173,11 @@ describe('texts of several lines', () => {
     expect(up).toBeGreaterThan(-2.5 * SP);
     expect(lines[1].parentNode).toBe(texts[0].el); // the last line stands on the baseline
   });
+
+  test.each([[8.75, 2], [12, 2.74], [15, 3.43]])('at %d points stand %d spaces apart', (points, apart) => {
+    const [{ texts }] = draw(song([`${direction(`<words font-size="${points}">Play these notes\nrapidly and quietly</words>`)}${four('A4')}`]), 1000);
+    expect(at(texts[0].el.querySelector('text').parentNode)[1] / -SP).toBeCloseTo(apart, 1);
+  });
 });
 
 describe('"cresc." on the line of the dynamics', () => {
