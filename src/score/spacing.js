@@ -157,17 +157,17 @@ const TIE_ROOM = 14;
 const TIE_ROOM_BESIDE = 30;
 const GRACE_TIE_GAP = 4; // steps between two heads that a grace note's tie can pass through
 
-/** The glyph (or drawn shape) for one notehead. */
+/** The glyph (or drawn shape) for one notehead; `tall`: it reaches farther up and down than a space, as the strokes of a breve do. */
 export function headFor(note, value) {
   const shape = headShape(note, value);
   const open = shape !== 'black';
   switch (note.head) {
     case 'x': case 'cross': return { glyph: { black: 'noteheadX', half: 'noteheadXHalf' }[shape] || 'noteheadXWhole' };
-    case 'circle-x': return { glyph: 'noteheadCircleX', round: true };
+    case 'circle-x': return { glyph: 'noteheadCircleX', round: true, tall: true };
     case 'diamond': case 'triangle': return { glyph: open ? 'noteheadDiamondWhite' : 'noteheadDiamondBlack' };
     case 'slash': return { glyph: 'noteheadSlashHorizontalEnds' };
     case 'none': return { glyph: 'noteheadBlack', invisible: true };
-    default: return { glyph: headGlyph(shape) };
+    default: return { glyph: headGlyph(shape), ...(headGlyph(shape) === 'noteheadBreve' && { tall: true }) };
   }
 }
 
@@ -198,7 +198,7 @@ function placeHeads(entry, notes, scale = 1) {
       displaced = prev !== null && Math.abs(n.pos - prev) <= 1 && !displaced;
       prev = n.pos;
       return {
-        note: n, shape: headShape(n, entry.value), ...h, w, r: h.round ? w / 2 : 10, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
+        note: n, shape: headShape(n, entry.value), ...h, w, r: h.tall ? box(h.glyph).y1 * scale : 10, dx: displaced ? (down ? -w + 2 : w - 2) : 0, y: yOf(n.pos),
       };
     });
   };
@@ -219,14 +219,14 @@ export function signBox({
 
 /** The heads of one voice in boxes, each with the height of its ledger lines. */
 const headBoxes = (entry) => entry.heads.map(({
-  note: { staff, pos }, dx, w, y, r, round,
+  note: { staff, pos }, dx, w, y, r, tall,
 }) => ({
   entry,
   staff,
   x0: entry.dx + dx,
   x1: entry.dx + dx + w,
-  y0: Math.min(y - (round ? r : 10 * entry.scale), pos <= -6 ? yOf(-6) : y),
-  y1: Math.max(y + (round ? r : 10 * entry.scale), pos >= 6 ? yOf(6) : y),
+  y0: Math.min(y - (tall ? r : 10 * entry.scale), pos <= -6 ? yOf(-6) : y),
+  y1: Math.max(y + (tall ? r : 10 * entry.scale), pos >= 6 ? yOf(6) : y),
 }));
 
 /**
@@ -362,7 +362,7 @@ export function headInk(entry, scale, flagged, dx = 0) {
     const { staff, pos } = h.note;
     const x = dx + h.dx;
     const over = Math.abs(pos) >= 6 && staff.lines === 5 ? 7 * scale : 0;
-    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - (h.round ? h.r : 10 * scale), y1: h.y + (h.round ? h.r : 10 * scale) });
+    ink.push({ staff, x0: x - over, x1: x + h.w + over, y0: h.y - (h.tall ? h.r : 10 * scale), y1: h.y + (h.tall ? h.r : 10 * scale) });
     if (flagged && !entry.stemDown) ink.push({ staff, x0: x, x1: dx + (HEAD_W + 21) * scale, y0: h.y - 70 * scale, y1: h.y - 5 * scale });
     const a = h.accidental;
     if (a) ink.push({ staff, ...signBox({ ...a, dx: dx + a.dx }) });

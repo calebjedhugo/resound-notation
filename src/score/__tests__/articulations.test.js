@@ -394,3 +394,37 @@ describe('a single stem that points away from the staff', () => {
     expect(above([e8('E4', { stem: 'down', articulation: 'accent' }), e8('E4', { stem: 'down' }), q('B4'), q('B4'), q('B4')])).toEqual([true]);
   });
 });
+
+describe('a slur that climbs steeply to a note with marks', () => {
+  test.each(WIDTHS)('leaves each of them only the white it needs over its own width, at %i px', (width) => {
+    const pair = (articulation) => draw(song(voice([e8('G3', { stem: 'up', beam: 'start', slurs: { id: 1, type: 'start', side: 'below' } }), e8('C5', { stem: 'up', beam: 'end', articulation, slurs: { id: 1, type: 'stop' } }), q('B4'), q('B4'), q('B4')])), width);
+    const { marks, slurs: [arc] } = pair(['staccato', 'accent']);
+    const [accent, dot] = ['accent', 'staccato'].map((name) => marks.find((m) => m.name.startsWith(name)));
+    const white = (m) => m.y0 - Math.max(...arc.points.filter((p) => p.x > m.x0 && p.x < m.x1).map((p) => p.y));
+    expect(crosses(arc, accent) || crosses(arc, dot)).toBe(false);
+    expect(Math.min(white(accent), white(dot)) / SP).toBeGreaterThan(0.3);
+    expect(Math.min(white(accent), white(dot)) / SP).toBeLessThan(0.75);
+  });
+});
+
+test.each(WIDTHS)('a slur out of an accented note starts at the note, also where that of its grace note ends there, at %i px', (width) => {
+  const { marks: [accent], slurs } = draw(song(voice([
+    e8('B4', { stem: 'up', beam: 'start', articulation: 'accent', grace: [{ pitch: 'A4', length: '1/8', type: 'acciaccatura', slurs: { id: 2, type: 'start', side: 'below' } }], slurs: [{ id: 2, type: 'stop' }, { id: 1, type: 'start', side: 'below' }] }),
+    e8('F4', { stem: 'up', beam: 'end', slurs: { id: 1, type: 'stop' } }), q('B4'), q('B4'), q('B4')])), width);
+  expect(slurs).toHaveLength(2);
+  slurs.forEach((arc) => expect(cuts(arc, accent)).toBe(false));
+  const out = slurs.find((arc) => arc.xa > accent.x0);
+  expect(out.ya).toBeLessThan(accent.y0);
+});
+
+// Lines of one bar each, full of short notes or not: the slur down from the accent is shorter in some than in others.
+test.each([['A3', [1, 0, 0], 'under'], ['F3', [0, 1, 1], 'beyond']])('like figures have like slurs in every line, however wide it is: down to %s, dense lines %j, they start %s the accent', (low, lines, place) => {
+  const bar = (dense) => [
+    q('E4', { articulation: 'accent', slurs: { id: 1, type: 'start', side: 'below' } }), q(low, { slurs: { id: 1, type: 'stop' } }),
+    ...(dense ? Array.from({ length: 16 }, () => ({ pitch: 'B4', length: '1/32' })) : [q('B4'), q('B4')]),
+  ];
+  const { marks, slurs } = draw(song(voice(lines.flatMap(bar))), 260, { lineBreaks: lines.map((_, i) => i) });
+  const lengths = slurs.map((arc) => arc.xz - arc.xa);
+  expect(Math.max(...lengths)).toBeGreaterThan(1.3 * Math.min(...lengths));
+  expect(slurs.map((arc) => (arc.ya < marks[0].y1 ? 'under' : 'beyond'))).toEqual([place, place, place]);
+});

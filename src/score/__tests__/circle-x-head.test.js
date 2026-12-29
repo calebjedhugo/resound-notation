@@ -78,3 +78,19 @@ test('the strokes of a breve are two spaces tall, so that those of a fifth join,
   const [accent] = ink('articulation');
   expect(accent.y1 < upper.y0 || accent.y0 > lower.y1).toBe(true);
 });
+
+test.each([375, 1000])('an accent and a tie stand beyond the strokes of a breve, not beside them, at %i px', (width) => {
+  for (const pitch of ['C4', 'B3', 'G4']) {
+    const song = (extra) => ({ timeSignature: [8, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: [{ pitch, length: '2/1', stem: 'up', ...extra }, { pitch, length: '2/1' }] }] });
+    const body = (extra) => new ScoreRenderer().setSong(song(extra)).layout(width).body;
+    const ink = (svg, cls, edge) => { const [use] = new RegExp(`<use [^>]*class="${cls}"[^>]*>`).exec(svg); return num(use, 'y') + box(/#rs-([^"]+)"/.exec(use)[1])[edge]; };
+    const accented = body({ articulation: 'accent' });
+    const above = /accentAbove/.test(accented);
+    const white = above ? ink(accented, 'note-head', 'y0') - ink(accented, 'articulation', 'y1') : ink(accented, 'articulation', 'y0') - ink(accented, 'note-head', 'y1');
+    expect(white / SP).toBeGreaterThan(0.35);
+    const tied = body({ tie: 'start' });
+    const [, y0, y1] = /class="tie" d="M[-\d.]+ ([-\d.]+)C[-\d.]+ ([-\d.]+)/.exec(tied).map(Number);
+    const [top, bottom] = [ink(tied, 'note-head', 'y0'), ink(tied, 'note-head', 'y1')];
+    expect(y1 < y0 ? top - y0 : y0 - bottom).toBeGreaterThan(2);
+  }
+});

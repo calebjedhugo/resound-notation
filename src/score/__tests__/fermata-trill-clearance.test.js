@@ -84,3 +84,28 @@ describe('a slur from the left hand to a note of the right one with a fermata', 
     }
   });
 });
+
+describe('a fermata in the middle of a slur', () => {
+  const phrase = (middle) => [
+    { pitch: 'E5', length: '1/4', stem: 'down', slurs: { id: 1, type: 'start', side: 'above' } }, { pitch: 'C6', length: '1/4', stem: 'down' },
+    { pitch: middle, length: '1/4', stem: 'down', articulation: 'fermata' }, { pitch: 'C6', length: '1/8', stem: 'down' }, { pitch: 'E5', length: '1/8', stem: 'down', slurs: { id: 1, type: 'stop' } },
+  ];
+  const arc = (width, middle) => {
+    const { signs: [sign], heads } = draw(phrase(middle), width);
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer().toSvg({ timeSignature: [4, 4], voices: [{ clef: 'treble', keySignature: 'C', notes: phrase(middle) }] }, width);
+    const [, y0, , y1, , y2, , y3] = div.querySelector('.slur').getAttribute('d').match(/-?[\d.]+/g).map(Number);
+    return { sign, head: heads[2], middle: (y0 + 3 * y1 + 3 * y2 + y3) / 8 };
+  };
+
+  test.each([375, 1000])('stands under it, near its note, where there is room, at %i px', (width) => {
+    const { sign, middle } = arc(width, 'A4');
+    expect(sign.y0).toBeGreaterThan(middle + 0.3 * SP);
+    expect(sign.y1).toBeLessThan(0);
+  });
+
+  test.each([375, 1000])('stands over it where there is none, at %i px', (width) => {
+    const { sign, middle } = arc(width, 'C6');
+    expect(sign.y1).toBeLessThan(middle);
+  });
+});

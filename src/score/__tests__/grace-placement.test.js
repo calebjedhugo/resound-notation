@@ -135,3 +135,28 @@ test('MusicXML graces keep their beam groups; hidden ones are not drawn', () => 
   expect(s.graces).toHaveLength(4);
   expect(s.beams).toBe(4);
 });
+
+describe('a beam over graces', () => {
+  /** How far its strokes reach up and down, and where the stems of the graces end: at the feet of their flags. */
+  const drawn = (notes, width) => {
+    const music = { timeSignature: [2, 4], voices: [voice(notes)] };
+    const { body } = new ScoreRenderer().setSong(music).layout(width);
+    const edges = [...body.matchAll(/class="beam" d="M[-\d.]+ ([-\d.]+)L[-\d.]+ [-\d.]+v([-\d.]+)/g)].flatMap(([, y, thick]) => [Number(y), Number(y) + Number(thick)]);
+    const tips = lines(music, width).flatMap(({ staves: [top] }) => top.ink.filter((i) => /^flag/.test(i.name)).map((i) => i.y1));
+    return { upper: Math.min(...edges), lower: Math.max(...edges), tips };
+  };
+  const run = (grace) => Array.from({ length: 8 }, (_, i) => n('E4', '1/16', { stem: 'up', beam: i ? (i === 7 ? 'end' : 'continue') : 'start', ...(i && grace ? { grace: [slashed(grace)] } : {}) }));
+
+  test.each([375, 1000])('moves out by half spaces until they stand free of it, at %i px', (width) => {
+    const plain = drawn(run(), width);
+    const { upper, lower, tips } = drawn(run('F4'), width);
+    expect(tips).toHaveLength(7);
+    expect((Math.min(...tips) - lower) / SP).toBeGreaterThan(0.1);
+    expect(((plain.upper - upper) / SP) * 2).toBeCloseTo(Math.round(((plain.upper - upper) / SP) * 2));
+    expect(upper).toBeLessThan(plain.upper);
+  });
+
+  test('stays where it is if they do', () => {
+    expect(drawn(run('C4'), 1000).upper).toBe(drawn(run(), 1000).upper);
+  });
+});

@@ -655,6 +655,30 @@ export class ScoreRenderer {
     byStaff('lines', this.lines, own, (q) => q.from, (q) => q.to);
     byStaff('boxes', this.model.boxes, own, (q) => q.entries[0].at, (q) => q.entries[q.entries.length - 1].at);
     byStaff('durations', this.model.durations, own, (q) => q.from + SNAP, (q) => q.to - SNAP);
+    this.likeSlurs(lines);
+  }
+
+  /**
+   * How much longer the usual slur of a figure is than each one, negative if it is
+   * shorter: the same notes with the same marks look alike in every line, however wide
+   * their bars are there (`spare`, see SystemDrawer.underStacks).
+   */
+  likeSlurs(lines) {
+    const figures = new Map();
+    for (const line of lines) {
+      line.spare = new Map();
+      for (const q of line.spanners.slurs) {
+        const notes = [q.from.e, q.to.e];
+        if (q.from.g || q.to.g || !notes.some((e) => e.articulations.length) || notes.some((e) => e.at < line.start - EPS || e.at > line.end - EPS)) continue; // eslint-disable-line no-continue
+        const key = [q.up, Math.round((q.to.e.at - q.from.e.at) * 1024), ...notes.map((e) => `${e.stemDown} ${e.articulations} ${e.notes.map((n) => n.pos)}`)].join('|');
+        if (!figures.has(key)) figures.set(key, []);
+        figures.get(key).push({ q, line, span: line.entryX(q.to.e) - line.entryX(q.from.e) });
+      }
+    }
+    for (const like of figures.values()) {
+      const usual = like.map(({ span }) => span).sort((a, b) => a - b)[like.length >> 1];
+      for (const { q, line, span } of like) line.spare.set(q, usual - span);
+    }
   }
 
   /** The part a voice belongs to; without `part`, its brace, else its staff. */

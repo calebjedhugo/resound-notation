@@ -204,3 +204,15 @@ test('an imported score follows the same rule', () => {
   </measure></part></score-partwise>`;
   expect(names(draw(importMusicXml(xml).song))).toEqual(['tenutoBelow', 'accentBelow']);
 });
+
+describe('a tenuto of a note without a stem', () => {
+  const chord = (step) => staffOf([4, 4], [['A3', 'C5'].map((pitch) => n(pitch, '1/1', 'up', 'tenuto'))], [{ ...rest('1/4'), restAt: step }, n('B4', '1/4', 'down'), n('B4', '1/2', 'down')]);
+
+  test.each(WIDTHS)('goes to the other side where a rest of the other voice leaves it no room, at %i px', (width) => {
+    expect(names(draw(chord('A5'), width))).toEqual(['tenutoBelow']);
+  });
+
+  test('keeps the side of its voice before a rest farther off', () => {
+    expect(names(draw(chord('E6')))).toEqual(['tenutoAbove']);
+  });
+});

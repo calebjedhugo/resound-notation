@@ -37,6 +37,7 @@ const BEAM = 10;
 const BEAM_GAP = 5;
 const STUB = 23; // the stub of a lone short note in a beam
 const REST_CLEAR = 0.4 * SP; // between a rest and the beam that runs over it
+const GRACE_CLEAR = 0.15 * SP; // between a grace note and the beam over it, at least
 const REST_LIFT = 3 * SP; // how far the rests of two voices stand from the usual height, one up and one down
 const REST_AIR = 0.1 * SP; // between a rest and the ink of another voice
 const CROSS_CLEAR = 0.5 * SP; // from a beam between two staves down to a dynamic
@@ -101,6 +102,7 @@ const stackOf = (e) => e.articulations.flatMap((a) => MARKS[a] || []);
 /** Marcato and dot as two signs, not the one with the dot inside: they go to the notehead's side, the dot next to the head. */
 const dotApart = (e) => Boolean(e.el.dotApart) && ['marcato', 'staccato'].every((a) => e.articulations.includes(a));
 const MARK_ROOM = 3.5 * SP; // from a head out to another voice, or the marks go to the stem's side
+const MARK_SPACE = 2 * SP; // from the middle of a head to a rest, for a dot or tenuto in the space between them
 const MARK_LOST = 4 * SP; // a mark so far from its note, past a note another voice holds, would be read as that note's
 const MARK_ACROSS = 4 * SP; // from a head across the staff to its other edge
 const MARK_FAR = { space: 3.5 * SP, out: 4.5 * SP }; // from the staff's edge to a head in its far space, and to one wholly beyond the staff
@@ -130,6 +132,7 @@ const STACK_SLOPE = 0.7; // the steepest way out from under them
 const SHORT_SLUR = 6 * SP; // so short a slur does not dip round an accidental to keep under them
 const ASIDE_SLOPE = 0.6; // and goes outside them instead if it is no steeper there
 const STACK_LEFT = 1.5 * SP; // what must be left of a slur that makes way for such marks
+const LIKE_LEFT = 1.1 * SP; // of one that is shorter than others of its figure, which leave enough
 const GRACE_LEFT = 1.25 * SP; // the same for the small slur of a grace note, and for a short half at the start of a line
 const [NEST_NEAR, NEST_FAR] = [0.25 * SP, 0.6 * SP]; // from a tie to a slur over it: near the slur's end, and far from it
 const LONG_SLUR = 30 * SP; // over ties a longer one arches higher, so that it is not taken for one more tie
@@ -1270,7 +1273,9 @@ export class SystemDrawer {
     const dir = notes[0].stemDown ? 1 : -1; // not the beam's: one between staves may have only one staff's notes in this line
     // A rest with another voice beyond it has nowhere to go: the beam clears it.
     const rests = home === s.staff ? beam.entries.filter((e) => e.rest && !e.hidden && !e.alone && e.restPos === undefined && e.top !== undefined && e.bar >= this.first && e.bar <= this.last) : [];
-    const out = this.beamInk(notes, dir, (e, y) => y, ends, rests);
+    const stems = notes.map((e) => e.stemX);
+    const graces = notes.flatMap((e) => e.graces).filter((g) => g.sys === this && g.tip !== undefined && g.notes[0].staff === home && Boolean(g.stemDown) === dir > 0 && g.stemX > stems[0] && g.stemX < stems[stems.length - 1]);
+    const out = this.beamInk(notes, dir, (e, y) => y, ends, { rests, graces });
     if (home === s.staff) Object.assign(beam, { strokes: out.strokes, edge: out.yAt });
     const target = home === s.staff ? this.voiceOut(s, beam.voice) : t.late;
     target.push(out.svg);
@@ -1339,7 +1344,7 @@ export class SystemDrawer {
   }
 
   /** The beam's slope and height, then its stems and strokes. */
-  beamInk(notes, dir, toY, ends, rests = []) {
+  beamInk(notes, dir, toY, ends, { rests = [], graces = [] } = {}) {
     const near = notes.map((e) => {
       const ys = e.heads.map((h) => toY(e, h.y, h));
       return dir > 0 ? Math.max(...ys) : Math.min(...ys);
@@ -1366,6 +1371,15 @@ export class SystemDrawer {
     for (const e of rests) {
       const gap = REST_CLEAR + stack + BEAM * small - dir * at(e.x);
       y0 = dir > 0 ? Math.max(y0, e.bottom + gap) : Math.min(y0, e.top - gap);
+    }
+    // Nor do graces under it run into it: it moves out by half spaces.
+    if (graces.length) {
+      const runs = this.beamRuns(notes, xs, { small, ends });
+      const pierced = Math.max(...graces.map(({ stemX, tip }) => {
+        const level = Math.max(...runs.filter(({ xa, xb }) => xa < stemX + SP / 2 && xb > stemX).map((run) => run.level));
+        return GRACE_CLEAR + (level * (BEAM + BEAM_GAP) + BEAM) * small - dir * (y0 + at(stemX) - tip);
+      }));
+      y0 += dir * Math.max(0, Math.ceil(pierced / (SP / 2))) * (SP / 2);
     }
     const yAt = (x) => y0 + at(x);
     const svg = [];
@@ -2315,8 +2329,8 @@ export class SystemDrawer {
    * one beam together, and where two notes of a voice must, or one amid the others,
    * all its marks in the bar, or where the mark would be lost among another voice's
    * notes (markLost).
-   * A note without a stem keeps its voice's side. Two notes of one beat never
-   * share a side. `marksNear`: see nearMarks.
+   * A note without a stem keeps its voice's side, unless a rest stands close there.
+   * Two notes of one beat never share a side. `marksNear`: see nearMarks.
    */
   sideMarks(s) {
     for (const b of this.bars) {
@@ -2337,10 +2351,12 @@ export class SystemDrawer {
           if (!marcato && this.marksAcross(s, e)) e.marksUp = !e.stemDown;
           continue; // eslint-disable-line no-continue
         }
+        const bare = !e.value.stem && !e.alone;
+        if (bare) e.marksUp = e.forced === 'up';
         const place = this.markPlace(e, all, this.staffEdges(s, e.x));
         const follows = Boolean(e.value.stem) && !marcato;
         shared.push({ e, follows });
-        if (!e.value.stem && !e.alone) e.marksUp = e.forced === 'up';
+        if (bare) e.marksUp = e.marksUp !== place.shut;
         else if (follows && (place.near || place.off)) moved.push(e);
         else if (place.near || (place.blocked && !marcato)) e.marksUp = !e.marksUp;
         else {
@@ -2428,7 +2444,8 @@ export class SystemDrawer {
    * stack with an accent would, outside the staff; `between`: that stack finds
    * room before a rest, and would not stand beyond a slur of the note. `off`: the
    * note stands a ledger line or more beyond the other edge of the staff, or a slur
-   * that starts under it is in the way of an accent.
+   * that starts under it is in the way of an accent. `shut`: a rest of theirs leaves
+   * no room for any mark there.
    */
   markPlace(e, all, [top, bottom]) {
     const others = all.filter((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < LATE && !o.fullMeasure);
@@ -2437,15 +2454,16 @@ export class SystemDrawer {
     const room = (up) => {
       const own = edge(up);
       const from = (y) => (up ? -1 : 1) * (y - yOf(own.pos));
-      let [gap, air, marked] = [Infinity, Infinity, false];
+      let [gap, air, rest, marked] = [Infinity, Infinity, Infinity, false];
       for (const o of others) {
         const ys = (o.rest ? [o.top, o.bottom] : o.notes.filter((n) => n.staff === own.staff).map((n) => yOf(n.pos))).filter((y) => from(y) > -1);
         gap = Math.min(gap, ...ys.map(from));
         // Before a head the staff's edge and its ledger lines leave none.
         air = Math.min(air, ...ys.map((y) => (o.rest ? from(y) : 0)));
+        if (o.rest) rest = Math.min(rest, ...ys.map(from));
         marked = marked || (ys.length > 0 && stackOf(o).length > 0);
       }
-      return { gap, air, marked };
+      return { gap, air, rest, marked };
     };
     const [here, there] = [room(e.marksUp), room(!e.marksUp)];
     const y = yOf(edge(e.marksUp).pos);
@@ -2459,6 +2477,7 @@ export class SystemDrawer {
       near: free && (here.gap <= MARK_ROOM || here.marked),
       blocked: free && strong && !fits,
       between: strong && fits && here.air < Infinity,
+      shut: free && here.rest < (strong ? SP / 2 + stackRoom(stackOf(e)) : MARK_SPACE),
       off: e.marksUp ? y >= bottom + SP : (y <= top - SP || (strong && this.slursAt(e, false).some((q) => q.from.e === e))),
     };
   }
@@ -2538,14 +2557,24 @@ export class SystemDrawer {
       const stepOut = () => {
         // Clear of the staff and of what stands right over the note, not of what is beside it, even if a sign's tip just touches that.
         // A diamond is pointed: what is beside its point is not under it.
-        const half = Math.max(...list.map((a) => (a === 'harmonic' ? width(HARMONIC) / 4 : (width(`${a}Above`) / 2) * sizeOf(a) - 1)));
-        const [from, ink] = [above ? Math.min(y, top) : Math.max(y, bottom), [mx - half, mx + half, above, e]];
+        const half = (a) => (a === 'harmonic' ? width(HARMONIC) / 4 : (width(`${a}Above`) / 2) * sizeOf(a) - 1);
+        const widest = Math.max(...list.map(half));
+        const [from, ink] = [above ? Math.min(y, top) : Math.max(y, bottom), [mx - widest, mx + widest, above, e]];
         if (e.marksNear) {
           // Past the ledger lines, but for the one the note itself stands on or over.
           const ledger = (above ? bottom : top) - dir * (SP + MARK_GAP - BETWEEN);
           y = t.sky.slot(...ink, dir * Math.max(dir * y, dir * ledger), stackRoom(list) + (list.length > 1 ? SP / 2 : 0));
         } else if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
-        else y = above ? Math.min(from, t.sky.reach(...ink)) : Math.max(from, t.sky.reach(...ink));
+        else if (harmonic || marcato) y = dir * Math.max(dir * from, dir * t.sky.reach(...ink));
+        else {
+          // Each mark clears what stands over its own width: a dot comes nearer than an accent to a slur that rises beside it.
+          let depth = 0;
+          y = dir * Math.max(dir * from, ...list.map((a) => {
+            const reach = dir * t.sky.reach(mx - half(a), mx + half(a), above, e) - depth;
+            depth += (box(`${a}Above`).y1 - box(`${a}Above`).y0) * sizeOf(a) + BETWEEN;
+            return reach;
+          }));
+        }
       };
       if (strong && !dotAtHead) stepOut();
       const tied = above ? e.tieAbove : e.tieBelow;
@@ -2741,8 +2770,9 @@ export class SystemDrawer {
    * moves toward the slur's middle until the marks are clear. The start may pass over
    * the accidental of the last note on its way. Where that leaves no
    * clean way, at an end it comes down to, and over a run with such marks on every
-   * note it goes outside them. The small slur of a grace note either clears them so
-   * or leaves it to them to go outside. Null: no such marks, or left to them.
+   * note it goes outside them. How long and how steep it is there is judged by the
+   * usual slur of its figure (`spare`, see ScoreRenderer.likeSlurs). The small slur of a
+   * grace note either clears them so or leaves it to them to go outside. Null: no such marks, or left to them.
    */
   underStacks(q, { s, from: start, to: stop, A, Z, off, plain, bend, ease, climbs, stub, wait }) {
     const { up } = q;
@@ -2751,6 +2781,7 @@ export class SystemDrawer {
     const all = [A, Z].map((end) => (end && end.stack) || null);
     if (!all[0] && !all[1]) return null;
     const cleared = all[1] && all[1].cleared;
+    const spare = this.spare.get(q) || 0;
     if (cleared && (!climbs || wait)) return null;
     const reach = ({ e, g }) => Math.max(...(g ? g.notes : e.notes).map((n) => -d * n.pos));
     // Below the staff it also ends under an accent with a tenuto or a dot, on a higher note: outside both it would be far from that.
@@ -2778,8 +2809,8 @@ export class SystemDrawer {
     const around = () => bend(outside(start, 0), outside(stop, 1), []).shape;
     // Below the staff a short slur does not dip round an accidental to start under two marks, if it is a plain arc outside them.
     const bends = ([one, other, , ...h], by) => mean(h) > by * mean(plain(one, other));
-    const aside = !up && signs.length && all[0].marks.length > 1 && !cleared && stop[0] - start[0] < SHORT_SLUR ? around() : null;
-    const plainer = aside && !bends(aside, 1.05) && Math.abs(aside[1][1] - aside[0][1]) < ASIDE_SLOPE * (aside[1][0] - aside[0][0]);
+    const aside = !up && signs.length && all[0].marks.length > 1 && !cleared && stop[0] - start[0] + spare < SHORT_SLUR ? around() : null;
+    const plainer = aside && !bends(aside, 1.05) && Math.abs(aside[1][1] - aside[0][1]) < ASIDE_SLOPE * (aside[1][0] - aside[0][0] + spare);
     for (const [stacks, from, to, ahead = []] of run ? [] : ways) {
       const shift = [0, 0];
       const tip = (i) => {
@@ -2798,10 +2829,12 @@ export class SystemDrawer {
       };
       for (let k = 0; k < 24 && (stacks[0] || stacks[1]); k += 1) {
         const [one, other] = ease(tip(0), tip(1));
-        if (k && other[0] - one[0] < Math.min(cleared || stub ? GRACE_LEFT : STACK_LEFT, to[0] - from[0])) break;
+        const left = other[0] - one[0];
+        const most = to[0] - from[0];
+        if (k && (left < Math.min(LIKE_LEFT, most) || left + spare < Math.min(cleared || stub ? GRACE_LEFT : STACK_LEFT, most))) break;
         if (shift[1] && mids.some((mid) => Math.abs(mid - other[0]) < Math.abs(to[0] - other[0]) - 1)) break;
         // Down to a note far outside the first one it would run steeply along the accent.
-        if (stacks[0] && d * (other[1] - one[1]) > STACK_SLOPE * (other[0] - one[0])) break;
+        if (stacks[0] && d * (other[1] - one[1]) > STACK_SLOPE * (left + spare)) break;
         const { shape, ink } = bend(one, other, stacks.filter(Boolean));
         const own = stacks.map((stack, i) => Boolean(stack && shift[i]) && this.meetsOwn(shape, ends[i].e, !i, off(ends[i])));
         const points = this.slurPoints(...shape, 1);
@@ -2992,6 +3025,8 @@ export class SystemDrawer {
     // Near an end it shares with a slur inside it the two may touch.
     const same = (end, o) => end.e === o.e && end.g === o.g;
     const meeting = ({ slur, x0, x1 }) => slur && ((same(slur.from, q.from) && x0 < xa + 3 * SP) || (same(slur.to, q.to) && x1 > xz - 3 * SP));
+    // One that ends where this one starts, or starts where it ends, lies beside it.
+    const next = ({ slur }) => slur && (same(slur.to, q.from) || same(slur.from, q.to));
     for (const e of this.staffEntries(s)) {
       if (!this.ownInk(q, e) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
       const under = own(e); // the slur ends under its marks
@@ -3008,7 +3043,7 @@ export class SystemDrawer {
       }
     }
     for (const b of s.sky.boxes) {
-      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0) || (b.markOf && own(b.markOf)) || this.besideEnd(q, b) || (b.largeTime && others !== 'all')) continue; // eslint-disable-line no-continue
+      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0) || (b.markOf && own(b.markOf)) || next(b) || this.besideEnd(q, b) || (b.largeTime && others !== 'all')) continue; // eslint-disable-line no-continue
       if (graces.some((g) => b.x0 === g.absX || Math.abs(b.x0 - g.stemX) < 2)) continue; // eslint-disable-line no-continue
       if (b.atBeam && this.graceSlur(q)) continue; // it lies at the heads, inside the beam
       const chord = ya + (yz - ya) * (((b.x0 + b.x1) / 2 - xa) / Math.max(1, xz - xa));
@@ -3564,10 +3599,20 @@ export class SystemDrawer {
     s.numbers.push(number);
   }
 
-  /** Put a mark just outside everything drawn so far, or with `air` only what is nearer than that to it sideways. */
-  outside(s, x0, x1, above, h, pad = 7, floor = 6, air = null, tag = undefined) {
-    const ink = air !== null ? (above ? Math.min : Math.max)(above ? 0 : 80, s.sky.edge(x0 - air, x1 + air, above)) : above ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1);
-    const y = above ? Math.min(-floor, ink - pad) : Math.max(80 + floor, ink + pad);
+  /**
+   * Put a mark just outside everything drawn so far, or with `air` only what is nearer
+   * than that to it sideways. It stands inside the slurs that are `passing`, if there is room.
+   */
+  outside(s, x0, x1, above, h, pad = 7, floor = 6, air = null, tag = undefined, passing = null) {
+    const d = above ? -1 : 1;
+    const past = (ink) => d * Math.max(d * (above ? -floor : 80 + floor), d * ink + pad);
+    const edge = (skip) => d * Math.max(above ? 0 : 80, d * s.sky.edge(x0 - air, x1 + air, above, skip));
+    let y = past(air !== null ? edge() : above ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1));
+    if (passing) {
+      const inner = past(edge(passing));
+      const end = d * inner + h + pad;
+      if (!s.sky.boxes.some((b) => passing(b) && b.x1 > x0 && b.x0 < x1 && d * (above ? b.y1 : b.y0) < end)) y = inner;
+    }
     const box_ = above ? [y - h, y] : [y, y + h];
     s.sky.add(x0, x1, box_[0], box_[1], tag);
     return box_;
@@ -3600,7 +3645,8 @@ export class SystemDrawer {
         e.fermata = under ? 'below' : 'above';
         // It leaves room for a slur that will come down under it at 45 degrees.
         const slurred = this.waiting.some((q) => q.up === !under && [q.from, q.to].some((o) => o.e === e && !o.g));
-        if (!held.has(spot)) this.putOrnament(s, name, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2, off: clear(e, !under, slurred ? (width(name) / 2) * e.scale : 0) });
+        const passing = ({ slur }) => slur && slur.up === !under && slur.from.e.at < e.at - EPS && slur.to.e.at > e.at + EPS;
+        if (!held.has(spot)) this.putOrnament(s, name, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2, off: clear(e, !under, slurred ? (width(name) / 2) * e.scale : 0), passing });
         held.add(spot); // two voices may share one fermata
       }
     }
@@ -3634,11 +3680,11 @@ export class SystemDrawer {
     for (const g of this.spanners.glisses.get(s.staff) || []) this.drawGliss(s, g);
   }
 
-  /** An ornament or the like centred on cx, at least `off` from the staff; `air` as in `outside`. Returns the baseline. */
-  putOrnament(s, name, cx, above, { off = 6, air = null, scale = 1 } = {}) {
+  /** An ornament or the like centred on cx, at least `off` from the staff; `air` and `passing` as in `outside`. Returns the baseline. */
+  putOrnament(s, name, cx, above, { off = 6, air = null, scale = 1, passing = null } = {}) {
     const b = box(name, scale);
     const w = b.x1 - b.x0;
-    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, off, air);
+    const [y0] = this.outside(s, cx - w / 2, cx + w / 2, above, b.y1 - b.y0, 7, off, air, undefined, passing);
     s.out.push(this.glyph(name, cx - w / 2 - b.x0, y0 - b.y0, scale, ' class="ornament"'));
     return y0 - b.y0;
   }
