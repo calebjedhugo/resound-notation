@@ -210,6 +210,14 @@ describe.each([375, 1000])('the asterisk of a footnote, at %i px', (width) => {
     expect(headY - inkBottom(y)).toBeLessThan(SP);
   });
 
+  test('behind an octave sign it keeps the place of that sign, clear of the head', () => {
+    const top = (text) => {
+      const l = new ScoreRenderer({ title: false }).setSong({ measures: [{ beats: 4 }], voices: [{ id: 'a', clef: 'treble', notes: [{ text, placement: 'above' }, { pitch: 'D6', length: '1/1' }] }] }).layout(width);
+      return /<g class="text" transform="translate\([\d.-]+ ([\d.-]+)\)">/.exec(l.body)[1];
+    };
+    expect(top([{ glyph: 'ottavaAlta', size: 2 }, { text: ' *', size: 2 }])).toBe(top([{ glyph: 'ottavaAlta', size: 2 }]));
+  });
+
   test('leaves the other texts of the beat over it', () => {
     const { y, body } = place({}, { more: [{ text: 'loco', placement: 'above' }] });
     const [, loco] = /translate\([\d.-]+ ([\d.-]+)\)"><text[^>]*>loco/.exec(body);

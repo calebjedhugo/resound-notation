@@ -21,8 +21,8 @@ export const wordsOf = (el) => (Array.isArray(el.text) ? el.text.map((r) => r.te
 export const isSeconds = (el) => /^[a-z. ]*\d+["″]( ?[-–] ?\d+["″])?$/i.test(wordsOf(el));
 /** The name of a scale and nothing else: "B Ionian". */
 export const isMode = (el) => /^[A-G][#b♯♭]? ?(ionian|dorian|phrygian|lydian|mixolydian|aeolian|locrian|major|minor)$/i.test(wordsOf(el));
-/** The sign of a footnote at a note. */
-export const isAsterisk = (el) => /^\*+$/.test(wordsOf(el));
+/** The sign of a footnote at a note, and nothing else: not "8va *". */
+export const isAsterisk = (el) => /^\*+$/.test(wordsOf(el)) && !runsOf(el).some((r) => r.glyph);
 /** Words of a glissando that say no more than its line does. */
 export const isGliss = (words) => /^gliss(ando)?\.?$/i.test(words);
 /** The runs a text mark is printed with. */
