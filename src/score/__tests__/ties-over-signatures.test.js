@@ -18,7 +18,10 @@ const read = (score, width = 700) => {
     const v = part.match(/-?[\d.]+/g).map(Number);
     const [px, py] = [[v[0], v[2], v[4], v[6]], [v[1], v[3], v[5], v[7]]];
     // A blunt end has a straight edge down to the inner curve.
-    return { x0: v[0], x1: v[6], blunt: part.includes('L') ? Math.abs(v[9] - v[7]) : 0, points: Array.from({ length: 41 }, (_, i) => [cubic(px, i / 40), cubic(py, i / 40)]) };
+    const along = (xs1, ys1, n) => Array.from({ length: n + 1 }, (_, i) => [cubic(xs1, i / n), cubic(ys1, i / n)]);
+    const back = part.includes('L') ? v.slice(8) : v.slice(6);
+    const inner = along([back[0], back[2], back[4], back[6]], [back[1], back[3], back[5], back[7]], 200);
+    return { x0: v[0], x1: v[6], blunt: part.includes('L') ? Math.abs(v[9] - v[7]) : 0, points: along(px, py, 40), inner };
   }));
   return { ties: curves('.tie'), slurs: curves('.slur'), digits: xs('.time-digit').slice(2), keys: xs('.key-accidental'), heads: xs('.note-head') };
 };
@@ -59,6 +62,25 @@ describe('ties over signatures', () => {
   test('a tie that only grazes the foot of the meter is cut too', () => {
     // Its top lies just outside the staff.
     for (const width of [300, 340, 400, 500]) expect(read(held(['A4'], { timeSignature: [3, 2] }), width).ties[0]).toHaveLength(2);
+  });
+
+  test('a whole tie leaves white between itself and the staff line on which the figures stand', () => {
+    // The signs of the other staff hold the note off, so that the tie is deep where the figures are.
+    const signs = [['F#4', 'G#4', 'A#4'].map((pitch) => note(pitch, { length: '3/2' }))];
+    const voice = (id, notes) => ({ id, staff: id, clef: 'treble', keySignature: 'C', notes });
+    const meter = { timeSignature: [3, 2] };
+    let whole = 0;
+    for (const pitch of ['A4', 'C5']) for (let width = 560; width < 720; width += 4) {
+      const { ties: [tie], digits } = read({ timeSignature: [4, 4], voices: [
+        voice('a', [note(pitch, start), meter, note(pitch, { length: '3/2', ...stop })]),
+        voice('b', [{ rest: true, length: '1/1' }, meter, ...signs]),
+      ] }, width);
+      if (tie.length > 1) continue; // eslint-disable-line no-continue
+      whole += 1;
+      const [x0, x1] = [digits[2], digits[5] + 28];
+      for (const [, y] of tie[0].inner.filter(([x]) => x > x0 && x < x1)) expect(Math.max(-y, y - 80)).toBeGreaterThan(3);
+    }
+    expect(whole).toBeGreaterThan(0);
   });
 
   test('one gap spans key and meter, also where the tie would touch only one of them', () => {

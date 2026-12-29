@@ -86,6 +86,16 @@ describe('a let-ring tie at the end of a bar', () => {
     }
   });
 
+  test.each([['a rest', rest('3/2')], ['another note', note('E5', '3/2')]])('goes on behind a large meter to %s', (_, next) => {
+    const large = { ...song([note('B4', '1/1', ring), { timeSignature: [3, 2] }, next]), timeDisplay: 'large' };
+    for (const width of WIDTHS) {
+      const { ties: [tie], barlines, heads, rests } = draw(large, width);
+      expect(tie.parts).toHaveLength(1);
+      expect(tie.x1).toBeGreaterThan(barlines[0] + 80);
+      expect(tie.x1).toBeLessThan((heads[1] || rests[0]).x - 4);
+    }
+  });
+
   test('the rests and later notes of the other voice do not stop it', () => {
     const { ties: [tie], barlines } = draw(song(
       [note('E5', '1/4', { stem: 'up' }), note('E5', '1/4', { stem: 'up' }), rest('1/4'), note('E5', '1/4', { stem: 'up' }), rest('1/1')],
@@ -103,4 +113,31 @@ test('ties that ring on from one chord end together', () => {
     expect(ties).toHaveLength(3);
     ties.forEach((t) => expect(t.x1).toBeCloseTo(ties[0].x1, 1));
   }
+});
+
+describe('ties that ring on in both hands of a keyboard', () => {
+  const hands = (right, left) => ({
+    timeSignature: [4, 4],
+    voices: [['r', 'treble', right], ['l', 'bass', left]].map(([id, clef, notes]) => ({ id, staff: id, clef, keySignature: 'C', notes })),
+    staffGroups: [{ voiceIds: ['r', 'l'], type: 'brace' }],
+  });
+
+  test.each([
+    ['a sign after the barline', [note('F#3', '1/1')]],
+    ['a clef before it', [{ clef: 'treble' }, note('G4', '1/1')]],
+  ])('end together, though %s stops those of one hand', (_, next) => {
+    for (const width of WIDTHS) {
+      const { ties } = draw(hands([note('C4', '1/1', ring), rest('1/1')], [chord(['F2', 'C3'], '1/1', ring), ...next]), width);
+      expect(ties).toHaveLength(3);
+      ties.forEach((t) => expect(t.x1).toBeCloseTo(ties[0].x1, 1));
+    }
+  });
+
+  test('keep their own ends if they do not strike together', () => {
+    const { ties, barlines } = draw(hands([note('C4', '1/1', ring), rest('1/1')], [note('C3', '1/2', ring), rest('1/2'), note('F3', '1/1')]));
+    const [short, long] = ties.map((t) => t.x1).sort((a, b) => a - b);
+    const bar = barlines.find((x) => x > 100);
+    expect(short).toBeLessThan(bar - 40);
+    expect(long).toBeGreaterThan(bar);
+  });
 });

@@ -138,6 +138,25 @@ describe('ties', () => {
     expect(out.x1).toBeGreaterThan(640);
   });
 
+  test('half a tie at the start of a line does not touch the signature beside it', () => {
+    // The digits, and the last flat, stand at the height of the ties inside the chord.
+    for (const pitches of [['E4', 'F4', 'A4'], ['E4', 'G4', 'C5'], ['A3', 'E4', 'F5']]) for (const signature of [{ timeSignature: [5, 4] }, { keySignature: 'Db' }]) {
+      const full = (extra) => pitches.map((pitch) => ({ pitch, length: '1/1', ...extra }));
+      const div = document.createElement('div');
+      div.innerHTML = new ScoreRenderer({ lineBreaks: [0, 1] }).toSvg(one([full(start), signature, full(stop), ...(signature.timeSignature ? [q('B4')] : [])]), 375);
+      const line = div.querySelectorAll('.system')[1];
+      const at = (el, a) => Number(el.getAttribute(a));
+      const signs = [...line.querySelectorAll('.time-digit')].map((el) => ({ x1: at(el, 'x') + 25, y0: at(el, 'y') - 20, y1: at(el, 'y') + 20 }))
+        .concat([...line.querySelectorAll('.key-accidental')].map((el) => ({ x1: at(el, 'x') + 18, y0: at(el, 'y') - 35, y1: at(el, 'y') + 14 })));
+      const halves = [...line.querySelectorAll('.tie')].map((el) => el.getAttribute('d').match(/-?[\d.]+/g).map(Number));
+      expect(halves).toHaveLength(3);
+      for (const [x0, y0, , , , , x1] of halves) {
+        expect(x1 - x0).toBeGreaterThan(16);
+        for (const b of signs) if (y0 > b.y0 && y0 < b.y1) expect(x0 - b.x1).toBeGreaterThan(5);
+      }
+    }
+  });
+
   test('a hidden rest between two tied notes does not lose the tie', () => {
     const { ties } = draw(one([q('C5', start), { rest: true, hidden: true, length: '1/4' }, q('C5', { ...stop, length: '1/2' })]));
     expect(ties).toHaveLength(1);

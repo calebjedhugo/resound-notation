@@ -142,7 +142,10 @@ const GRACE_MEET = 0.35; // and the steepest that one climbs to a note from whic
 const TIE_MIN = 24; // a shorter tie comes nearer to its notes
 const TIE_PAST = 1.8; // a tie whose top would come so far over a staff line goes past it, else it stays short of it
 const TIE_NEAR = ARC_EDGE / 2 + 0.05 * SP; // from the middle of a tie's outline to a signature it would touch
+const STUB_AIR = 0.35 * SP; // from a signature at the start of a line to half a tie at its height
 const TIE_CUT = SP / 2; // from its blunt end to the signature that interrupts it
+/** How far a tie that rings on into the next bar has to reach to show behind the signatures there. A large one does not interrupt it. */
+const behindSigns = (signs) => Math.max(...signs.map((b) => b.x1 + (b.largeTime ? 0.4 * SP : TIE_CUT + 0.8 * SP)));
 const ASTERISK = { top: 0.68, bottom: 0.26 }; // its ink over the baseline, in sizes of the type
 const ASTERISK_AIR = 0.25 * SP; // between it and any other ink
 const ASTERISK_LIFT = 8 * SP; // farther from its note it stands with the texts
@@ -424,7 +427,7 @@ export class SystemDrawer {
   // What it finds out by and by. Every drawer has all of it from the start, in one order: objects of one shape are read much faster.
   staves; clefW; keyW; preludeW; nameW; x0; ledgerReach; x1; endX; shrink; start; end; views; k; pen;
 
-  spanners; later; waves; crossBeams; entries; signs; largeTimes; apart; crossRoom; left; headingMarks; overlay; top; bottom; passes;
+  spanners; rings; later; waves; crossBeams; entries; signs; largeTimes; apart; crossRoom; left; headingMarks; overlay; top; bottom; passes;
 
   constructor(score, range, options) {
     Object.assign(this, { score, options });
@@ -791,7 +794,8 @@ export class SystemDrawer {
     };
     row(timeText(meter), 20);
     row(String(meter.time[1]).split(''), 60);
-    return space;
+    const edge = this.pen.staff / 2; // the outer lines of the staff, on which the figures stand
+    return { ...space, y0: -edge, y1: 80 + edge };
   }
 
   linesAt(staff, at) { return linesOf(staff, at); }
@@ -1928,19 +1932,13 @@ export class SystemDrawer {
   }
 
   drawTies(s) {
-    const list = this.spanners.ties.get(s.staff) || [];
-    // What rings on in one chord ends together.
-    const ends = new Map();
-    for (const t of list) if (!t.to) {
-      const here = this.tieHere(s, t);
-      const chord = t.g || t.from;
-      if (here) ends.set(chord, Math.min(ends.get(chord) ?? Infinity, here.shape(here.up).xz));
-    }
-    for (const t of list) {
+    const hands = this.instrument(s).filter((q) => q.k === s.k);
+    if (s === hands[0]) this.rings = this.ringsOf(hands);
+    for (const t of this.spanners.ties.get(s.staff) || []) {
       const here = this.tieHere(s, t);
       if (!here) continue; // eslint-disable-line no-continue
       const { a, z, origin, src, target, small, shape } = here;
-      let tie = shape(here.up, ends.get(t.g || t.from));
+      let tie = shape(here.up, this.rings.get(t.g || t.from));
       if (t.to && !small && a !== z) {
         const other = shape(!tie.up);
         if (this.tieTurns(target, t, a, tie, other)) tie = other;
@@ -1956,6 +1954,39 @@ export class SystemDrawer {
       }
       target.ties.push({ x0: xa, x1: xz, up, points: () => Array.from({ length: 41 }, (_, i) => at(i / 40)) });
     }
+  }
+
+  /**
+   * Where the ties end that only ring on, on the staves of one instrument. Those of one
+   * chord end together; so do those of both hands if they strike and last to the end of
+   * a bar as one, except where a signature of the next bar would leave too little of one.
+   */
+  ringsOf(staves) {
+    const ends = new Map();
+    const chords = new Map();
+    for (const s of staves) for (const t of this.spanners.ties.get(s.staff) || []) if (!t.to) {
+      const here = this.tieHere(s, t);
+      if (!here) continue; // eslint-disable-line no-continue
+      const chord = t.g || t.from;
+      ends.set(chord, Math.min(ends.get(chord) ?? Infinity, here.shape(here.up).xz));
+      const i = this.bars.findIndex((b) => Math.abs(chord.at + chord.dur - b.bar.start - b.bar.beats) < EPS);
+      if (t.g || i < 0) continue; // eslint-disable-line no-continue
+      const as = `${i} ${Math.round(chord.at / EPS)}`;
+      if (!chords.has(as)) chords.set(as, new Map());
+      chords.get(as).set(chord, { i, signs: this.signsAfter(here.target, i) });
+    }
+    for (const as of chords.values()) if (as.size > 1) {
+      const end = Math.min(...[...as.keys()].map((e) => ends.get(e)));
+      const fits = ({ i, signs }) => end <= this.bars[i].x1 || end >= behindSigns(signs);
+      if ([...as.values()].every(fits)) for (const e of as.keys()) ends.set(e, end);
+    }
+    return ends;
+  }
+
+  /** The signatures on a staff at the start of the bar after the i-th one of this line. */
+  signsAfter(s, i) {
+    if (!this.bars[i + 1]) return [];
+    return [...s.openings[i], ...s.sky.boxes.filter((k) => k.largeTime && k.x0 > this.bars[i].x1 && k.x0 < this.bars[i + 1].x1)];
   }
 
   /** The outer edge of a tie: its point at k, from 0 to 1. */
@@ -1975,8 +2006,12 @@ export class SystemDrawer {
     let xa = a ? this.tieEnd(origin, t.note, up, inner, true) : 0;
     let xz = z ? this.tieEnd(t.to, t.toNote, up, inner, false) : this.x1 - 3;
     if (!t.to) xz = end ?? this.ringEnd(t, { target, xa, ya, d });
-    // From the line before: from just after the signatures, nearer to them when its note is close.
-    if (!a) xa = Math.max(this.x0 + this.preludeW - 13, Math.min(this.x0 + this.preludeW, xz - 1.5 * SP));
+    // From the line before: from just after the signatures, nearer to them when its note is close, but free of a sign beside it.
+    if (!a) {
+      const music = this.x0 + this.preludeW;
+      const beside = [...target.sky.boxes, ...target.times].filter((b) => b.x1 < music && b.y0 < ya + 0.2 * SP && b.y1 > ya - 0.2 * SP);
+      xa = Math.min(music, Math.max(music - 13, xz - 1.5 * SP, ...beside.map((b) => b.x1 + STUB_AIR)));
+    }
     // Where the notes stand close it comes nearer to them, but is always there to see.
     const lack = Math.max(0, TIE_MIN - (xz - xa));
     if (a) xa -= Math.min(10, z ? lack / 2 : lack);
@@ -2143,8 +2178,8 @@ export class SystemDrawer {
     for (const k of target.sky.boxes) if (k.floatsFrom >= e.at - EPS && k.y0 < ya + SP && k.y1 > ya - SP) end = Math.min(end, stop(k.x0));
     const ahead = target.sky.boxes.filter((k) => !k.tie && k.x0 > xa + SP / 2 && k.x0 < b.x1).sort((p, q) => p.x0 - q.x0).map((box) => ({ box, to: stop(box.x0) }));
     // Past the signatures of the next bar only if enough of it shows after them.
-    const signs = this.bars[i + 1] ? target.openings[i] : [];
-    if (signs.length && end < signs[signs.length - 1].x1 + TIE_CUT + 0.8 * SP) ahead.push(...signs.map((box) => ({ box, to: this.barlineOf(b) })));
+    const signs = this.signsAfter(target, i);
+    if (end < behindSigns(signs)) ahead.push(...signs.map((box) => ({ box, to: this.barlineOf(b) })));
     for (let met = true; met;) {
       const at = this.tieCurve({ d, xa, xz: end, ya, h: this.tieHeight(staff, ya, d, (end - xa) / SP) });
       const points = Array.from({ length: 33 }, (_, k) => at(k / 32));
@@ -2168,7 +2203,7 @@ export class SystemDrawer {
     const barline = this.barlineOf(b);
     if (after && after.clefBefore) return barline - clefWidth(after.clefBefore) * 0.7 - 10;
     if (!next || b.bar.repeatEnd) return barline;
-    const from = Math.max(b.x1, ...target.openings[i].map((k) => k.x1));
+    const from = Math.max(b.x1, ...this.signsAfter(target, i).map((k) => k.x1));
     const end = stop(Math.min(next.colX[0], ...target.sky.boxes.filter((k) => !k.tie && k.x0 >= from).map((k) => k.x0)));
     return end < from + 0.4 * SP ? barline : end;
   }
