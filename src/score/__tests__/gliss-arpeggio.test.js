@@ -259,6 +259,12 @@ test.each([250, 1000])('a glissando past a tied note shows on both sides of it (
   expect(last.x - tied.x - HEAD).toBeGreaterThan(29);
 });
 
+test('the notes of a written-out glissando keep their even spacing', () => {
+  const run = (first, last) => oneStaff([{ pitch: 'E5', length: '1/16', ...first }, ...['D5', 'C5'].map((pitch) => ({ pitch, length: '1/16' })), { pitch: 'B4', length: '1/16', ...last }, rest('3/4')]);
+  const places = (music) => ink(draw(music, 250), 'note-head').map((h) => h.x);
+  expect(places(run(start(), stop()))).toEqual(places(run({}, {})));
+});
+
 describe('a plain solid line from one note to the next', () => {
   const WIDTHS = [320, 1000];
   const bend = (type, offset = 0) => ({ line: type, id: 'b', dash: 'solid', placement: 'above', ...(offset ? { offset } : {}) });
