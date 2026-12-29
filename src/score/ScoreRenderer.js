@@ -24,6 +24,7 @@ import { noteMarkOf } from '../lib/noteMarks.js';
 import { defsOf, lineSvg, openSvg } from './svgText.js';
 import { ScoreView } from './ScoreView.js';
 import { splitLines } from './printLines.js';
+import { listen } from './listen.js';
 
 export { FONT_STACK } from './svgText.js';
 
@@ -140,8 +141,6 @@ export class ScoreRenderer {
       scale: 1, measureNumbers: true, title: true, multiMeasureRests: false, hideEmptyStaves: false, minScale: 0.75, staffGap: 120, braceGap: 88, systemGap: 90, ...options,
     };
     this.container = options.container || null;
-    this.beforePrint = this.beforePrint.bind(this);
-    this.afterPrint = this.afterPrint.bind(this);
   }
 
   setSong(song) {
@@ -979,7 +978,8 @@ export class ScoreRenderer {
   render(song) {
     const { container, view } = this;
     if (view) view.stop();
-    if (this.rejoin) this.rejoin();
+    const printing = Boolean(this.rejoin);
+    if (printing) this.rejoin();
     this.rejoin = null;
     this.view = null;
     if (song) this.setSong(song);
@@ -998,8 +998,10 @@ export class ScoreRenderer {
     }
     this.svg = container.firstElementChild;
     this.cost = performance.now() - began;
-    window.addEventListener('beforeprint', this.beforePrint);
-    window.addEventListener('afterprint', this.afterPrint);
+    const { defaultView } = container.ownerDocument;
+    if (defaultView && !this.unlisten) {
+      this.unlisten = listen(defaultView, ['beforeprint', 'afterprint'], this, onPrint);
+    }
     if ((!this.options.width || this.view) && !this.observer && typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver(() => {
         if (this.view) this.view.update();
@@ -1018,12 +1020,13 @@ export class ScoreRenderer {
       this.observer.observe(container);
     }
     this.tellLines(linesIn(this.svg), removed);
+    if (printing) this.beforePrint();
     return this.svg;
   }
 
   /** While the page prints every line has an SVG of its own (see `splitLines()`). */
   beforePrint() {
-    if (this.rejoin) return;
+    if (this.rejoin || !this.svg.isConnected) return;
     if (this.view) this.view.showAll(true);
     this.rejoin = splitLines(this.svg, this.view ? this.view.extents() : this.extents);
   }
@@ -1052,7 +1055,7 @@ export class ScoreRenderer {
    */
   showBar(bar, { block = 'nearest', behavior = 'auto' } = {}) {
     const exact = !this.view || this.view.want(bar);
-    const line = linesIn(this.svg).find((g) => bar >= g.dataset.startMeasure && bar <= g.dataset.endMeasure);
+    const line = linesIn(this.svg && this.container).find((g) => bar >= g.dataset.startMeasure && bar <= g.dataset.endMeasure);
     if (!line) return null;
     if (line.scrollIntoView) line.scrollIntoView({ block, inline: 'nearest', behavior: exact ? behavior : 'instant' });
     if (this.view) this.view.update();
@@ -1060,10 +1063,7 @@ export class ScoreRenderer {
   }
 
   destroy() {
-    if (this.svg) {
-      window.removeEventListener('beforeprint', this.beforePrint);
-      window.removeEventListener('afterprint', this.afterPrint);
-    }
+    if (this.unlisten) this.unlisten();
     if (this.observer) this.observer.disconnect();
     if (this.frame) cancelAnimationFrame(this.frame);
     clearTimeout(this.timer);
@@ -1071,15 +1071,20 @@ export class ScoreRenderer {
     this.observer = null;
     this.frame = null;
     this.view = null;
+    this.unlisten = null;
+    if (this.rejoin) this.rejoin();
     this.rejoin = null;
     this.svg = null;
     if (this.container) this.container.innerHTML = '';
   }
 }
 
+// Out here, as a function made in a method may keep its `this` alive.
+const onPrint = (score, { type }) => (type === 'beforeprint' ? score.beforePrint() : score.afterPrint());
+
 const svgOf = (layout) => `${openSvg(layout)}${layout.body}</svg>`;
 
-const linesIn = (svg) => (svg ? [...svg.querySelectorAll('.system')] : []);
+const linesIn = (element) => (element ? [...element.querySelectorAll('.system')] : []);
 
 /** Does a staff print no lines somewhere under this line? */
 function bareIn(staff, { from, to }) {

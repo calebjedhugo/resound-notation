@@ -59,10 +59,10 @@ import { importMusicXml } from 'resound-notation/importMusicXml';
 const { song, report } = importMusicXml(xmlText); // uncompressed .musicxml
 const score = new ScoreRenderer({ container, scale: 1 });
 score.render(song); // follows the container's width from here on
-score.destroy();
+score.destroy(); // when the score is taken out of the page
 ```
 
-When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit.
+When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit. Rules of your page such as `#score > svg` hold for these too, unless the container is a flex box; an `id` that you gave the SVG is not repeated on them.
 
 `report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`, `lineBreaks` (fixed line starts). `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
 

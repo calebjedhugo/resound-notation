@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { ScoreRenderer } from '../ScoreRenderer.js';
 
 /** A melody of so many bars, of one quarter-note figure; every bar is a little different in height. */
@@ -40,7 +42,7 @@ const whole = (theSong, width, options) => {
 };
 const texts = (svg) => [...svg.children].slice(1).map((e) => e.outerHTML);
 /** What the printer gets: the title and the lines, each line in an SVG of its own. */
-const pieces = (container) => [...container.querySelectorAll('.score-lines > svg')];
+const pieces = (container) => [...container.querySelectorAll('svg.score-line')];
 const onPaper = (container) => pieces(container).flatMap((svg) => [...svg.children].map((e) => e.outerHTML));
 const glyphs = (svg) => [...svg.querySelectorAll('defs path')].map((p) => p.id).sort();
 
@@ -345,10 +347,16 @@ describe('while the page prints', () => {
     expect(container.querySelector('.footnote').previousElementSibling.matches('.system')).toBe(true);
     // One under the other, with the gaps between them, they are as high as the score.
     const [width, height] = svg.getAttribute('viewBox').split(' ').slice(2).map(Number);
+    const extents = new ScoreRenderer().setSong(song(60, { footnotes })).layout(500).systems;
     let at = 0;
     for (const piece of pieces(container)) {
       const [, top, , high] = piece.getAttribute('viewBox').split(' ').map(Number);
       expect(top).toBeCloseTo(at, 3);
+      const line = piece.querySelector('.system');
+      // Ink may reach a little past the extent of a line; a page must not cut it off.
+      const { y, top: from, bottom } = extents.find((l) => l.firstBar === Number(line.dataset.startMeasure));
+      expect(y + from - top).toBeGreaterThan(3);
+      expect(top + high - (y + bottom)).toBeGreaterThan(3);
       at = top + high + (parseFloat(piece.style.marginBottom || 0) / 100) * width;
       expect(piece.getAttribute('width') / width).toBeCloseTo(svg.getAttribute('width') / width, 3);
     }
@@ -391,17 +399,108 @@ describe('while the page prints', () => {
     print();
     const there = lines();
     changes.length = 0;
-    renderer.render(song(20));
+    renderer.render(song(20)); // the printer gets this one, line by line too
     expect(new Set(changes[0].removed)).toEqual(new Set(there));
-    expect(pieces(container)).toEqual([]);
-    const { innerHTML } = container;
+    expect(onPaper(container)).toEqual(texts(whole(song(20), 500).svg));
     printed();
-    expect(container.innerHTML).toBe(innerHTML);
+    expect(pieces(container)).toEqual([]);
+    expect(texts(container.firstElementChild).slice(0, 3)).toEqual(texts(whole(song(20), 500).svg).slice(0, 3));
     print();
     renderer.destroy();
     printed();
     print();
     expect(container.innerHTML).toBe('');
+  });
+});
+
+describe('while the page prints, the page itself', () => {
+  const print = () => window.dispatchEvent(new Event('beforeprint'));
+  const printed = () => window.dispatchEvent(new Event('afterprint'));
+
+  test.each([true, false])('still finds the line of a bar (virtualize: %s)', (virtualize) => {
+    const { renderer, container } = mount({ virtualize });
+    renderer.render(song(60));
+    print();
+    const line = renderer.showBar(30);
+    expect(container.contains(line)).toBe(true);
+    expect(Number(line.dataset.endMeasure)).toBeGreaterThanOrEqual(30);
+    renderer.destroy();
+  });
+
+  test('has its rules for the SVG in the container hold, and no id twice', () => {
+    const { renderer, container } = mount({ virtualize: false });
+    renderer.render(song(30)).id = 'mine';
+    print();
+    expect(pieces(container).length).toBeGreaterThan(1);
+    expect(pieces(container).every((piece) => piece.parentNode === container)).toBe(true);
+    expect(document.querySelectorAll('#mine')).toHaveLength(1);
+    renderer.destroy();
+  });
+
+  test('may be a flex box: the lines do not get side by side', () => {
+    const { renderer, container } = mount({ virtualize: false });
+    container.style.display = 'flex';
+    renderer.render(song(30));
+    print();
+    expect([...container.children].filter((e) => e.matches('svg'))).toHaveLength(1);
+    expect(pieces(container).length).toBeGreaterThan(1);
+    printed();
+    expect(container.children).toHaveLength(1);
+    renderer.destroy();
+  });
+
+  test('may allow no <style>, where the browser has style sheets without one', () => {
+    const sheets = [];
+    document.adoptedStyleSheets = sheets;
+    window.CSSStyleSheet.prototype.replaceSync = function replaceSync(text) { this.text = text; };
+    const { renderer, container } = mount();
+    renderer.render(song(60));
+    print();
+    expect(container.querySelector('style')).toBeNull();
+    expect(document.adoptedStyleSheets.map((sheet) => sheet.text)).toEqual([expect.stringMatching(/@media print.*max-height/)]);
+    printed();
+    expect(document.adoptedStyleSheets).toEqual([]);
+    print();
+    renderer.destroy();
+    expect(document.adoptedStyleSheets).toEqual([]);
+    delete document.adoptedStyleSheets;
+    delete window.CSSStyleSheet.prototype.replaceSync;
+  });
+});
+
+describe('a renderer', () => {
+  test('that is dropped without destroy() can go, large or small', async () => {
+    jest.useRealTimers();
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc');
+    const make = (virtualize) => {
+      const container = document.body.appendChild(document.createElement('div'));
+      const renderer = new ScoreRenderer({ container, virtualize, width: 500 });
+      renderer.render(song(3));
+      container.remove();
+      return new WeakRef(renderer);
+    };
+    const dropped = [true, false, true, false].map(make);
+    rects.mockClear(); // it remembers the elements
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    collect();
+    expect(dropped.map((ref) => ref.deref() === undefined)).toEqual([true, true, true, true]);
+  });
+
+  test('draws in a document that has no window, or one that is not global', () => {
+    const other = document.implementation.createHTMLDocument();
+    const { renderer, lines } = mount({ virtualize: false }, other.body.appendChild(other.createElement('div')));
+    renderer.render(song(20));
+    expect(lines().length).toBeGreaterThan(1);
+    renderer.destroy();
+    const frame = document.body.appendChild(document.createElement('iframe')).contentWindow;
+    const framed = mount({ virtualize: false }, frame.document.body.appendChild(frame.document.createElement('div')));
+    framed.renderer.render(song(20));
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(pieces(framed.container)).toEqual([]);
+    frame.dispatchEvent(new frame.Event('beforeprint'));
+    expect(pieces(framed.container)).toHaveLength(framed.lines().length);
+    framed.renderer.destroy();
   });
 });
 

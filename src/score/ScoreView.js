@@ -4,6 +4,7 @@
  * the start, the exact heights only once a line is drawn: what shows is drawn at once,
  * the rest when the browser has time, and until then its height is an estimate.
  */
+import { listen } from './listen.js';
 import { defsOf, lineSvg, openSvg, sizeAttributes, transformsOf } from './svgText.js';
 
 // Window heights above and below the window
@@ -43,6 +44,8 @@ const heightOf = (line) => line.foot - topOf(line);
 const pageOf = () => document.scrollingElement || document.documentElement;
 const shows = (line, top, bottom) => topOf(line) < bottom && line.foot > top;
 
+const onMove = (view) => view.update(); // out here, as a function made in a method may keep its `this` alive
+
 export class ScoreView {
   /**
    * @param {import('./ScoreRenderer.js').ScoreRenderer} score
@@ -64,7 +67,8 @@ export class ScoreView {
     this.resizedAt = -Infinity;
     this.update = this.update.bind(this);
     this.work = this.work.bind(this);
-    this.on('addEventListener');
+    // Caught on the way down, as the scrolling of an element does not bubble.
+    this.unlisten = listen(window, ['scroll', 'resize'], this, onMove, { capture: true, passive: true });
     // Lines also come and go without a scroll: something above the score grows, a panel opens.
     if (typeof IntersectionObserver !== 'undefined') this.seen = new IntersectionObserver(this.update);
     this.show(place, { foot });
@@ -72,15 +76,9 @@ export class ScoreView {
     this.ready = true;
   }
 
-  on(method) {
-    // Caught on the way down, as the scrolling of an element does not bubble.
-    window[method]('scroll', this.update, { capture: true, passive: true });
-    window[method]('resize', this.update);
-  }
-
   stop() {
     this.stopped = true;
-    this.on('removeEventListener');
+    this.unlisten();
     if (this.seen) this.seen.disconnect();
     if (this.cancel) this.cancel();
   }
