@@ -171,6 +171,7 @@ const NUMBER_BEAM = 0.45 * SP; // from a beam to the number that counts its note
 const NUMBER_CLEAR = 0.5 * SP; // from a number to the staff and to other ink
 const NUMBER_TALL = 1.1 * SP;
 const NUMBER_ASIDE = SP; // between a number and a dynamic beside it
+const CORNER = 0.3 * SP; // and between the corners of other ink and of a dynamic
 const NUMBER_ROOM = NUMBER_BEAM + NUMBER_TALL + NUMBER_CLEAR; // what it takes between a beam and a staff
 const UNDER_SLUR = { length: 4 * SP, tip: 1.75 * SP, over: 2.5 }; // the shortest slur that goes round a number, how far its tip is from it; and round a bracket: how many times as long
 const BRACKET_CLEAR = 0.6 * SP; // from the line of a bracket to the ink it goes round
@@ -3938,7 +3939,8 @@ export class SystemDrawer {
    */
   spreadDynamics(items) {
     const bars = this.bars.map((b) => [b.x0, b.x1 - DYN_EDGE]);
-    const span = (it) => [it.bar ? bars[it.bar][0] + (it.lead ? WORD_EDGE : DYN_EDGE) : -Infinity, bars[it.bar][1]];
+    // One written at the end of its bar does not lean on the barline.
+    const span = (it) => [it.bar ? bars[it.bar][0] + (it.lead ? WORD_EDGE : DYN_EDGE) : -Infinity, bars[it.bar][1] - (it.el.atEnd ? HAIRPIN_EDGE - DYN_EDGE : 0)];
     const by = (it, d) => { it.x0 += d; it.x1 += d; };
     for (const side of [true, false]) {
       const joined = (a, b) => Boolean(a && b) && Math.abs(a.at - b.at) < EPS;
@@ -4200,16 +4202,19 @@ export class SystemDrawer {
 
   /** The height, for its middle, at which a dynamic or hairpin clears the ink on its side by `gap`. */
   dynamicLevel(s, it, gap) {
-    if (it.hairpin) {
-      const levels = hairpinBoxes(it).map(({ x0, x1, half }) => (it.above ? Math.min(0, s.sky.topIn(x0, x1)) - gap - half : Math.max(80, s.sky.bottomIn(x0, x1)) + gap + half));
-      return it.above ? Math.min(...levels) : Math.max(...levels);
-    }
+    const d = it.above ? -1 : 1;
+    const farthest = (a, b) => (d * a > d * b ? a : b);
+    const outer = (y, b) => farthest(y, it.above ? b.y0 : b.y1);
+    const reach = (x0, x1) => farthest(it.above ? 0 : 80, it.above ? s.sky.topIn(x0, x1) : s.sky.bottomIn(x0, x1));
+    // The lowest dot of a chord can lie lower than its heads.
+    const ink = (x0, x1) => s.dots.reduce((y, k) => (k.x0 < x1 && k.x1 > x0 ? outer(y, k) : y), reach(x0, x1));
+    if (it.hairpin) return hairpinBoxes(it).map(({ x0, x1, half }) => ink(x0, x1) + d * (gap + half)).reduce(farthest);
     const [top, bottom] = this.levelInk(it);
+    const inner = it.above ? bottom : top;
     const x1 = it.x1 + (it.size ? F_LEAN : 0);
     // Beside a dynamic the number of a tuplet would look like a part of it.
     const beside = it.size ? s.numbers.filter((n) => n.x1 > it.x0 - NUMBER_ASIDE && n.x0 < x1 + NUMBER_ASIDE) : [];
-    return it.above ? Math.min(0, s.sky.topIn(it.x0, x1), ...beside.map((n) => n.y0)) - gap - bottom
-      : Math.max(80, s.sky.bottomIn(it.x0, x1), ...beside.map((n) => n.y1)) + gap - top;
+    return beside.reduce(outer, ink(it.x0, x1)) + d * gap - inner;
   }
 
   /**
@@ -4258,6 +4263,25 @@ export class SystemDrawer {
         it.mid = d * g.want;
         it.off = d * (it.mid - this.dynamicLevel(s, it, 0)); // from its own staff's ink
       }
+    }
+  }
+
+  /**
+   * Marks of one height go a little farther out, together, where one of them
+   * would touch a corner of the ink beside it. Deeper ink stays beside it.
+   */
+  clearCorners(s, row) {
+    const past = (it) => {
+      if (!it.size) return 0;
+      const [top, bottom] = this.levelInk(it);
+      const ink = s.sky.edge(it.x0 - CORNER, it.x1 + it.size.lean + CORNER, it.above);
+      const by = CORNER + (it.above ? it.mid + bottom - ink : ink - it.mid - top);
+      return by > 0 && by <= CORNER ? by : 0;
+    };
+    for (const mid of new Set(row.map((it) => it.mid))) {
+      const level = row.filter((it) => it.mid === mid);
+      const by = level.some((it) => it.held) ? 0 : Math.max(...level.map(past));
+      for (const it of level) { it.mid += it.above ? -by : by; it.off += by; }
     }
   }
 
@@ -4637,7 +4661,7 @@ export class SystemDrawer {
       }
       return row;
     });
-    for (const { line: row } of rows) if (row.length) { this.dynamicLine(s, row); this.stepAside(s, row); }
+    for (const { line: row } of rows) if (row.length) { this.dynamicLine(s, row); this.stepAside(s, row); this.clearCorners(s, row); }
     s.levelMarks = rows[1].line;
     items.filter((it) => it.mid !== undefined && !it.done).forEach((it) => this.drawDynamic(s, it));
     for (const it of rows.flatMap((r) => r.over)) {

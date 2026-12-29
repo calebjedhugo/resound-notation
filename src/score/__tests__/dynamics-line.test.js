@@ -216,6 +216,33 @@ describe('beside a note', () => {
     }
   });
 
+  test('a hairpin keeps clear of the lowest dot of a chord, which can lie lower than its heads', () => {
+    const dotted = ['G3', 'A3', 'C4', 'D4'].map((n, i) => `<note>${i ? '<chord/>' : ''}${pitch(n)}<duration>192</duration><voice>1</voice><type>half</type><dot/><stem>up</stem></note>`).join('');
+    const music = song(bar(wedge('diminuendo'), dotted, wedge('stop'), note('A4')));
+    for (const width of WIDTHS) {
+      const [h] = draw(music, width)[0].hairpins;
+      const div = document.createElement('div');
+      div.innerHTML = new ScoreRenderer().toSvg(music, width);
+      const dots = [...div.querySelectorAll('use[href="#rs-dot"]')].map((el) => num(el, 'y'));
+      expect(dots).toHaveLength(4);
+      expect(h.y0 - Math.max(...dots)).toBeGreaterThan(SP);
+    }
+  });
+
+  test('a dynamic does not touch the corner of a head beside it', () => {
+    for (const name of ['mp', 'f']) {
+      for (const low of ['D4', 'C4', 'B3', 'A3']) {
+        for (let offset = 0; offset < 64; offset += 2) {
+          const late = dyn(name).replace('</direction>', `<offset>${offset}</offset></direction>`);
+          const [s] = draw(song(bar(note('A4'), late, note(low), note('A4'), note('A4'))), 700);
+          const [d] = s.dynamics;
+          const near = s.ink.filter((o) => Math.max(o.x0 - d.x1, d.x0 - o.x1) < 0.2 * SP && Math.abs(d.y0 - o.y1) < 0.2 * SP);
+          expect(near).toEqual([]);
+        }
+      }
+    }
+  });
+
   test.each([['quarter', 64], ['whole', 256], ['breve', 512]])('a dynamic stands under the middle of the head of a %s', (type, duration) => {
     const music = song(bar(dyn('p'), chord(type, duration))); // a bar of its own length
     const [s] = draw(music, 1000);
@@ -413,6 +440,7 @@ describe('a dynamic written after the last note of a bar', () => {
     const [line] = first.barlines.filter((x) => x > first.dynamics[0].x1);
     expect(first.dynamics.map((d) => d.text).slice(0, 2)).toEqual(['p', 'f']);
     expect(first.dynamics[1].x1).toBeLessThan(line);
+    expect(line - first.dynamics[1].x1).toBeGreaterThan(0.4 * SP);
     expect(line - first.dynamics[1].x1).toBeLessThan(1.5 * SP);
     expect(first.hairpins[0].x1).toBeLessThan(first.dynamics[1].x0);
     expect(systems.flatMap((s) => s.dynamics).map((d) => d.text)).toEqual(['p', 'f', 'mp', 'f']);
