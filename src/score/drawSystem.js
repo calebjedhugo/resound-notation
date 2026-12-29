@@ -3122,6 +3122,7 @@ export class SystemDrawer {
 
   drawSlurs() {
     const inside = (at) => at >= this.start - EPS && at < this.end - EPS;
+    this.waiting = []; // slurs drawn once the staves are placed
     const list = [...this.spanners.slurs].sort((a, b) => (a.to.e.at - a.from.e.at) - (b.to.e.at - b.from.e.at));
     for (const q of list) {
       const a = inside(q.from.e.at);
@@ -3205,15 +3206,18 @@ export class SystemDrawer {
         if (round[0]) from = [round[0].x - round[0].w - 8, from[1]];
         if (round[1]) to = [round[1].x + round[1].w + 8, to[1]];
         if (round.some(Boolean)) [from, to] = ease(from, to);
+        // Between two staves an end under a fermata, which is drawn already, stays under it: the bow rises instead.
+        const kept = [q.from, q.to].map(({ e, g }) => Boolean(wait) && !g && e.fermata === (up ? 'above' : 'below'));
         // The end nearer an obstacle moves. Over one in the middle the slur gets level first, then
         // both its ends move. Half a slur moves its open end alone, or both.
         const ends = (at, lag) => {
           const late = at > 0.5;
+          if (kept.includes(true)) return kept.map((k) => !k);
           if (!half) return cross || grace || Math.abs(at - 0.5) > 0.25 ? [!late, late] : [lag > -3, lag < 3];
           const alone = !short && Boolean(a) === late;
           return [!alone || z, !alone || a];
         };
-        const top = Math.min(110, cross ? 24 + span * 0.28 : grace ? 12 + span * 0.45 : 6 + Math.hypot(span, to[1] - from[1]) * 0.5);
+        const top = Math.min(kept.includes(true) ? Infinity : 110, cross ? 24 + span * 0.28 : grace ? 12 + span * 0.45 : 6 + Math.hypot(span, to[1] - from[1]) * 0.5);
         // An end beside a stem gives way to a neighbour's ink.
         const place = ([x, y], end, ink) => {
           if (cross || !end || !end.beside) return [x, y];
@@ -3254,7 +3258,7 @@ export class SystemDrawer {
           s.sky.add(Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1) - 3, Math.max(y0, y1) + 3, { voice: q.from.e.voice, at: q.from.e.at, slur: q });
         });
       };
-      if (wait) this.later.push(() => run()); else run();
+      if (wait) { this.waiting.push(q); this.later.push(() => run()); } else run();
     }
   }
 
@@ -3447,7 +3451,7 @@ export class SystemDrawer {
     for (const b of this.bars) for (const e of s.staff.bars[b.bi].entries) if (e.rest && !e.hidden && e.articulations.length && e.x !== undefined) all.push(e);
     const held = new Set();
     // How far off the staff a mark stands clear of the heads and the stem that sound with it.
-    const clear = (e, above) => Math.max(6, HELD_AIR + Math.max(...entries.filter((o) => Math.abs(o.at - e.at) < EPS).flatMap((o) => {
+    const clear = (e, above, more = 0) => Math.max(6, HELD_AIR + more + Math.max(...entries.filter((o) => Math.abs(o.at - e.at) < EPS).flatMap((o) => {
       const ys = o.heads.filter((h) => h.note.staff === s.staff).map((h) => h.y + (above ? -10 : 10) * o.scale);
       const stem = o.stemTip !== undefined && above !== o.stemDown && !(o.beam && o.beam.cross) ? [o.stemTip] : [];
       return [...ys, ...stem].map((y) => (above ? -y : y - 80));
@@ -3464,7 +3468,11 @@ export class SystemDrawer {
         const main = e.scale < 1 && all.find((o) => o.scale === 1 && Math.abs(o.at - e.at) < EPS && o.articulations.includes('fermata'));
         const under = main ? !holdsBelow(main) : holdsBelow(e);
         const spot = `${under}|${Math.round(e.at * 1000)}`;
-        if (!held.has(spot)) this.putOrnament(s, `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2, off: clear(e, !under) });
+        const name = `fermata${FERMATAS[e.el.fermata] || ''}${under ? 'Below' : 'Above'}`;
+        e.fermata = under ? 'below' : 'above';
+        // It leaves room for a slur that will come down under it at 45 degrees.
+        const slurred = this.waiting.some((q) => q.up === !under && [q.from, q.to].some((o) => o.e === e && !o.g));
+        if (!held.has(spot)) this.putOrnament(s, name, cx, !under, { scale: e.scale, air: FERMATA_AIR / 2, off: clear(e, !under, slurred ? (width(name) / 2) * e.scale : 0) });
         held.add(spot); // two voices may share one fermata
       }
     }

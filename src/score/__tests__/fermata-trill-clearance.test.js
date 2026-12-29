@@ -43,3 +43,44 @@ test('a fermata below keeps the same distance', () => {
   expect((signs[0].y0 - heads[0].y1) / SP).toBeGreaterThan(0.8);
   expect((signs[0].y0 - heads[0].y1) / SP).toBeLessThan(1.1);
 });
+
+describe('a slur from the left hand to a note of the right one with a fermata', () => {
+  /** Ink in the system's own coordinates. */
+  const hands = (last, width) => {
+    const div = document.createElement('div');
+    const n = (pitch, length, extra) => ({ pitch, length, ...extra });
+    const eighths = ['G2', 'B2', 'D3', 'G3'].map((pitch, i) => n(pitch, '1/8', { stem: 'up', beam: ['start', 'continue', 'continue', 'end'][i], ...(i ? {} : { slurs: { id: 1, type: 'start', side: 'above' } }) }));
+    const staff = (id, clef, notes) => ({ id, staff: id, part: 'P1', clef, keySignature: 'C', notes });
+    div.innerHTML = new ScoreRenderer().toSvg({
+      timeSignature: [4, 4],
+      staffGroups: [{ type: 'brace', voiceIds: ['r', 'l'] }],
+      voices: [
+        staff('r', 'treble', [{ length: '1/4' }, n('A4', '1/4', { stem: 'up' }), n(last, '1/2', { stem: 'down', articulation: 'fermata', slurs: { id: 1, type: 'stop' } })]),
+        staff('l', 'bass', [...eighths, n('G3', '1/2')]),
+      ],
+    }, width);
+    const num = (el, a) => Number(el.getAttribute(a));
+    const down = (el) => Number(/translate\([^ ,)]+[ ,]+([-\d.]+)\)/.exec(el.closest('.staff')?.getAttribute('transform') || '')?.[1] ?? 0);
+    const ink = (el) => {
+      const b = box(el.getAttribute('href').replace('#rs-', ''));
+      return { x0: num(el, 'x') + b.x0, x1: num(el, 'x') + b.x1, y0: num(el, 'y') + b.y0 + down(el), y1: num(el, 'y') + b.y1 + down(el) };
+    };
+    const el = div.querySelector('.slur');
+    const v = el.getAttribute('d').match(/-?[\d.]+/g).map(Number);
+    const at = (t, k) => (1 - t) ** 3 * v[k] + 3 * (1 - t) ** 2 * t * v[2 + k] + 3 * (1 - t) * t * t * v[4 + k] + t ** 3 * v[6 + k];
+    const sign = ink(div.querySelector('.ornament'));
+    const mid = (sign.x0 + sign.x1) / 2;
+    const head = [...div.querySelectorAll('.staff')[0].querySelectorAll('.note-head')].map(ink).find((h) => h.x0 < mid && h.x1 > mid);
+    return { sign, head, points: Array.from({ length: 201 }, (_, i) => [at(i / 200, 0), at(i / 200, 1) + down(el)]) };
+  };
+
+  test.each([375, 1000])('ends at its note, clear under the fermata, at %i px', (width) => {
+    for (const last of ['F4', 'A4', 'B5', 'D6']) {
+      const { sign, head, points } = hands(last, width);
+      expect((head.y0 - points[200][1]) / SP).toBeGreaterThan(0.3);
+      expect((head.y0 - points[200][1]) / SP).toBeLessThan(1);
+      // Its feet stand at both ends of the sign, the highest ink over the slur.
+      points.filter(([x]) => x > sign.x0 - 4 && x < sign.x1).forEach(([, y]) => expect(y - sign.y1).toBeGreaterThan(0.15 * SP));
+    }
+  });
+});
