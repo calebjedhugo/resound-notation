@@ -84,6 +84,13 @@ describe('a word at a hairpin', () => {
     expect(pin.x1).toBeLessThan(heads[1] + 1);
   });
 
+  test('which it stands beside, so that a low stem there does not send the row down', () => {
+    const notes = [{ dynamic: 'sffz' }, n('1/2', { pitch: 'D4', stem: 'down' }), start('crescendo', { offset: -1.6 }), word('molto.', { offset: -1 }), stop({ offset: -0.2 }), n('1/4', { pitch: 'D4', stem: 'down' }), n(), ...[1, 2, 3].map(() => n('1/1'))];
+    const [{ pins: [pin], heads }] = draw(notes, 1000);
+    expect(pin.x1).toBeLessThan(heads[1] - 0.35 * SP);
+    expect(pin.mid).toBeLessThan(80 + 5.4 * SP);
+  });
+
   test('is not stopped by a barline that is not drawn', () => {
     const notes = [word('much vib.'), start('crescendo'), n(), n(), n(), n(), { barline: 'none' }, n(), stop(), n('1/2'), n()];
     const [{ pins: [pin], texts: [ink] }] = draw(notes, 700);

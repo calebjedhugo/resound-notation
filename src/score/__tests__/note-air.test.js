@@ -53,3 +53,16 @@ test('equal notes do not open for it, nor move where they meet', () => {
   const gaps = [0, 1, 2, 5, 6, 7].map((i) => heads[i + 1] - heads[i]);
   expect(Math.max(...gaps) / Math.min(...gaps)).toBeLessThan(1.05);
 });
+
+test('the fermata over a rest keeps clear of the last note of a run on a full line too', () => {
+  const held = { length: '1/4', rest: true, articulation: 'fermata' };
+  for (const width of [200, 240, 280]) {
+    const { heads, fermatas } = line([n('1/4'), n('1/4'), ...Array.from({ length: 4 }, () => n('1/16')), held], width);
+    expect((fermatas[0] - heads[5] - HEAD) / SP).toBeGreaterThan(0.33);
+  }
+});
+
+test('the last note of a run has some air before the strokes of a tremolo', () => {
+  const { heads } = line([n('1/4', { dotted: true }), n('1/16'), n('1/16'), n('1/2', { pitch: 'D5', tremolo: 3 })], 330);
+  expect(heads[3] - heads[2]).toBeGreaterThan(44);
+});

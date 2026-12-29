@@ -12,7 +12,7 @@ import {
   SP, FU, CUE, GLYPHS, box, width, textWidth, Skyline, SIGNS, signScale, LETTER_GAP, CAPITAL,
 } from './metrics.js';
 import {
-  columnAt, GLISS_GAP, GLISS_START, GLISS_TEXT, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, openedAtEnd, fitLine, gapsOf, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, nextNote, PEDAL_GIVE, BARS_APART, headGap,
+  columnAt, GLISS_GAP, GLISS_START, GLISS_TEXT, HEAD_W, GRACE, graceScale, GRACE_STEM, FERMATA_AIR, yOf, restGlyph, restLevel, REST_BESIDE, keyRow, timeWidth, timeText, clefWidth, signatureWidth, openedAtEnd, fitLine, gapsOf, ledgerReach, graceTieSide, tiedOn, headInk, hasFlag, LOOSEST, FLAG_NAMES, SIG_GAP, SIG_PAD, REPEAT_START, LINES_BACK, DOT_PITCH, DOT_W, dotsWidth, dotsEnd, signBox, BOX_SIDE, signX, DYNAMIC_PARENS, F_LEAN, dynamicAdvance, dynamicSize, DYN_APART, DYN_GIVE, DYN_EDGE, WORD_EDGE, HAIRPIN_LEAST, HAIRPIN_AFTER, HAIRPIN_BEFORE, HAIRPIN_APART, HAIRPIN_EDGE, WORD_GAP, nearEnd, nextNote, PEDAL_GIVE, BARS_APART, headGap, STEM_CLEAR,
 } from './spacing.js';
 import {
   groupSpans, barlinesJoin, placeSigns, pedalStaves, hookOf, bracketPath, BRACE_WIDTH, LABEL_GAP, LABEL_SIZE, LABEL_DROP,
@@ -4316,8 +4316,9 @@ export class SystemDrawer {
       if (last && it.x0 - last.x1 < DYN_GESTURE) { last.marks.push(it); last.x1 = Math.max(last.x1, it.x1); } else gestures.push({ x1: it.x1, marks: [it] });
     }
     // A hairpin must not reach in between two notes either: the ink beside it counts, and the head before a dot there.
+    // One with a word, wide open at its end, stands `beside` the note it leads to, not under its stem.
     const start = (x) => Math.min(x - SP, ...s.dots.filter((k) => k.x0 < x && k.x1 > x - SP).map((k) => k.x0 - SP));
-    const reach = (it) => (it.hairpin ? { ...it, x0: start(it.x0), x1: it.x1 + SP } : it);
+    const reach = (it) => (it.hairpin ? { ...it, x0: start(it.x0), x1: it.x1 + (it.beside ? -SP / 2 : SP) } : it);
     const rest = above ? -Infinity : 80 + DYN_LINE;
     const deepest = (g, gap) => Math.max(rest, ...g.marks.map((it) => (it.held ? it.held.mid : d * this.dynamicLevel(s, reach(it), gap))));
     // Marks at a beam between two staves have a lowest place too. A gesture that has to go below it is level without them.
@@ -4553,7 +4554,7 @@ export class SystemDrawer {
       const last = this.bars.find((b) => b.x1 > it.x1);
       it.walls = [first ? first.x0 + HAIRPIN_EDGE : this.x0 + this.preludeW - 10, this.offBarline(last ? last.x1 : this.x1)];
       const note = this.holdsWord(h) && h.closes && nextNote(this.staffEntries(this.staves[h.hairpin.staff.index]), h.to);
-      if (note) it.walls.push(Math.max(it.x1, note.x));
+      if (note) it.walls.push(note.x - STEM_CLEAR);
       it.left = head || marks.findLast((p) => p !== tail && inkEnd(p) <= x0);
       it.right = tail || marks.find((p) => p !== head && p.x0 >= x1);
       return it;
@@ -4586,6 +4587,7 @@ export class SystemDrawer {
     row.forEach((it, i) => {
       it.x0 = Math.max(it.low, i ? row[i - 1].x1 + HAIRPIN_APART : -Infinity, Math.min(it.x0, it.latest));
       it.x1 = Math.max(it.x0 + HAIRPIN_CRUMB, Math.min(it.high, Math.max(it.x1, it.x0 + it.least)));
+      it.beside = it.x1 > it.walls[2] - EPS;
     });
     return row;
   }

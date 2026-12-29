@@ -50,6 +50,7 @@ const SIGNS = {
   breath: { glyph: 'breathMarkComma', next: 12, bar: 20 },
   caesura: { glyph: 'caesura', next: 12, bar: 12 },
 };
+const REST_HELD = 0.35 * SP; // from a note to the fermata over the rest after it, at least
 const BREATH_AWAY = 2 * SP; // from a breath mark to the next ink, where there is much room
 
 /**
@@ -107,7 +108,7 @@ export const HAIRPIN_APART = 0.6 * SP; // between two hairpins that follow each 
 export const HAIRPIN_EDGE = 0.5 * SP; // from the end of a hairpin to a barline
 export const WORD_GAP = 0.6 * SP; // from a dynamic to the word that is one mark with it
 const WORD_GIVE = 2 * SP; // after a word at the start of a bar, a dynamic may stand so far to the right of its note
-const STEM_CLEAR = 0.4 * SP; // from a dynamic to the stem of a beam between two staves
+export const STEM_CLEAR = 0.4 * SP; // from a dynamic to the stem of a beam between two staves, and from a hairpin with a word to the next note
 /** So near to an end of a hairpin, in beats, a dynamic is the one that it starts from, or leads to. */
 export const nearEnd = ({ from, to }) => Math.max(0.25, Math.min(1, (to - from) / 6));
 export const BARS_APART = 1.5 * SP; // between marks of the tempo in one line, or they read as one
@@ -464,6 +465,17 @@ function heldTo(e) {
   return last;
 }
 
+/**
+ * Whether a chord hangs with a head left of its stem from a beam between two staves, as all
+ * others do that hang from it, and one from above follows on one from below in turn.
+ */
+function hangsLeft({ beam, stemDown }) {
+  if (!stemDown || !beam || !beam.cross) return false;
+  const seconds = ({ notes }) => byStaff(notes, (n) => n).some((part) => part.some((a) => part.some((b) => a.pos - b.pos === 1)));
+  const notes = beam.entries.filter((e) => !e.rest);
+  return notes.some((e, i) => e.stemDown && notes[i + 2] && !notes[i + 1].stemDown && notes[i + 2].stemDown) && notes.every((e) => !e.stemDown || seconds(e));
+}
+
 /** Everything of one staff that sounds at one beat, laid out around x = 0. */
 function layoutStack(entries) {
   let left = 0;
@@ -509,6 +521,8 @@ function layoutStack(entries) {
       e.dx = Math.max(e.dx, shiftRight - Math.min(...pairs.map(([a]) => a.dx)));
     }
   }
+  // In a beam between two staves such chords stand by their left heads: then the stems from above and below are even.
+  if (sounding.length === 1 && hangsLeft(sounding[0])) sounding[0].dx = -Math.min(...sounding[0].heads.map((h) => h.dx));
   const accidentals = [];
   for (const e of sounding) {
     for (const h of e.heads) {
@@ -606,9 +620,10 @@ function layoutStack(entries) {
       right = Math.max(right, e.dx + restRoom(e));
     }
   }
+  let struck = false;
   for (const e of sounding) {
     const sign = stemmed(e) && tremoloSign(e);
-    if (sign && e.stemDown) left = Math.min(left, e.dx - sign.wide);
+    if (sign && e.stemDown) { left = Math.min(left, e.dx - sign.wide); struck = true; }
     else if (sign) right = Math.max(right, e.dx + e.headW + sign.wide);
   }
   // Strokes that float between two chords also leave room for a tie at the first one.
@@ -616,7 +631,7 @@ function layoutStack(entries) {
   const textL = Math.min(0, ...entries.map((e) => e.lyricL || 0));
   const textR = Math.max(0, ...entries.map((e) => e.lyricR || 0));
   return {
-    left, right, textL, textR, headLeft, headRight, markR, ledgerL, ledgers, signs, marks, graced, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
+    left, right, textL, textR, headLeft, headRight, markR, ledgerL, ledgers, signs, marks, graced, struck, fermata, rests: entries.filter((e) => e.rest && !e.hidden && !e.fullMeasure),
   };
 }
 
@@ -847,7 +862,7 @@ function levelNeeds(dynamics, hairpins, beats) {
   for (const { from, to, least, word, note, next } of hairpins) if (word && note && to < beats + EPS) {
     const p = marks.findLast(({ beat }) => beat < from + EPS);
     const start = p ? p.right - give(p) + HAIRPIN_AFTER.least : -HEAD_W / 2;
-    needs.push([p ? p.beat : note.beat, next ? next.beat : beats, start + least + HEAD_W / 2 + (next ? 0 : HAIRPIN_EDGE)]);
+    needs.push([p ? p.beat : note.beat, next ? next.beat : beats, start + least + HEAD_W / 2 + (next ? STEM_CLEAR : HAIRPIN_EDGE)]);
   }
   return needs;
 }
@@ -1185,7 +1200,7 @@ export function measureBar(model, bi) {
     }
   }
   const wishes = []; // needs that are met only where the gap beside has room to spare
-  const toRest = [];
+  const apart = []; // gaps that open for them in a run too: before a rest or the strokes of a tremolo
   const linesStop = new Map();
   for (const list of staffStacks) {
     list.forEach((s, k) => {
@@ -1194,11 +1209,13 @@ export function measureBar(model, bi) {
       if (i === n) return;
       const next = list[k + 1];
       if (next && next.breath) next.breath.after = { col: i, x: Math.max(s.right, s.markR + SIGN_MARK - SIGN_GAP) };
+      const rest = next && !next.signed && !next.graced && next.rests.length > 0 && !next.headRight;
+      const foot = next && next.fermata ? (HEAD_W - next.fermata) / 2 : Infinity;
       const clear = next && (next.signed ? Math.max(s.right + SIGN_GAP, s.markR + SIGN_MARK) : next.graced ? Math.max(s.right, s.markR) + GRACE_GAP : s.right + Math.max(5 / s.size, next.clefAir || 0));
       if (next) needs.push([i, index.get(next.key), (clear - next.left) * s.size, (s.textR - next.textL) * s.size]);
       if (next && !next.signed && !next.graced) {
-        if (next.rests.length && !next.headRight) toRest[index.get(next.key) - 1] = true;
-        const foot = next.fermata ? (HEAD_W - next.fermata) / 2 : Infinity;
+        if (rest || next.struck) apart[index.get(next.key) - 1] = true;
+        if (rest && next.fermata) needs.push([i, index.get(next.key), (s.right + REST_HELD - foot) * s.size, 0]);
         wishes.push([i, index.get(next.key), ((s.headRight || HEAD_W) + NOTE_AIR - Math.min(next.left, foot)) * s.size, 0]);
       }
       for (const side of ['above', 'below']) {
@@ -1313,7 +1330,7 @@ export function measureBar(model, bi) {
   if (bar.rests) { ideal[0] = 7 * SP; min[0] = 12 * SP; least[0] = 12 * SP; }
   const airy = [...min];
   meetNeeds(wishes, airy, ideal);
-  airy.forEach((_, i) => { if (!filled[i] || (alike[i] && !toRest[i])) airy[i] = min[i]; });
+  airy.forEach((_, i) => { if (!filled[i] || (alike[i] && !apart[i])) airy[i] = min[i]; });
   const empty = n === 0 && !bar.rests;
   // A mark over the time signature begins so much earlier.
   const early = (over) => (timeW && over ? timeW + SIG_PAD + lead : 0);

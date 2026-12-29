@@ -111,3 +111,26 @@ describe('a bar too full for its line', () => {
     expect(xs[0] - lines[0][0]).toBeCloseTo(7, 0);
   });
 });
+
+describe('chords with seconds that hang from a beam between two staves', () => {
+  const chord = (pitches, beam, extra = {}) => pitches.map((pitch) => ({ pitch, length: '1/16', beam, ...extra }));
+  const left = (first, third) => [0, 1, 2, 3].flatMap(() => ['start', 'continue', 'continue', 'end'].map((beam, i) => (i % 2 ? chord(['D3', 'F3', 'G3'], beam) : chord(i ? third : first, beam, { staffShift: -1 }))));
+  const piano = (first, third) => song(voice(run(1, '1/1', { hidden: true }), { id: 'r', staff: 'r' }), voice(left(first, third), { id: 'l', staff: 'l', clef: 'bass' }));
+  /** Where the stems stand, from left to right. */
+  const stems = (first, third = first) => {
+    const { body } = new ScoreRenderer({ lineBreaks: [0] }).setSong(piano(first, third)).layout(1000);
+    // From either staff to the beam: they end between the staves, where no barline does.
+    return [...body.matchAll(/<line x1="([\d.-]+)" y1="[\d.-]+" x2="\1" y2="([\d.-]+)"/g)].filter((m) => m[2] > 80 && m[2] < 200).map((m) => Number(m[1])).sort((a, b) => a - b);
+  };
+
+  test('stand by their left heads, so that the stems from both sides are even', () => {
+    const xs = stems(['A4', 'B4']);
+    expect(xs).toHaveLength(16);
+    expect(ratio(xs.slice(1).map((x, i) => x - xs[i]))).toBeLessThan(1.1);
+  });
+
+  test('stand by their regular heads where one without a second hangs beside them', () => {
+    const mixed = stems(['A4', 'B4'], ['A4', 'C5']);
+    expect(mixed[1] - mixed[0]).toBeGreaterThan(1.2 * (mixed[2] - mixed[1]));
+  });
+});
