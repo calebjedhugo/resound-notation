@@ -120,6 +120,22 @@ describe.each(WIDTHS)('the last bar of a line, %i px wide', (width) => {
     expect(text('With').x).toBeGreaterThan(barlines[last - 1]);
   });
 
+  const full = width === 375 ? 2 : 8;
+  /** Words over a note of the bar after `full` others: how far right of its first note they begin. */
+  const past = (at, place) => {
+    const music = [...Array(full).fill(four('A4')), note('A4').repeat(at) + words('let all of it ring on and on', place) + note('A4').repeat(4 - at)];
+    const { text, heads: [xs] } = draw(song(music), width);
+    return text('let').x - xs[4 * full].x;
+  };
+
+  test.each(['above', 'below'])('and for words on how to play, %s the staff', (place) => {
+    expect(past(0, place)).toBeGreaterThanOrEqual(-HALF_HEAD - 1);
+  });
+
+  test('words over a later note without the room to begin there begin in their bar', () => {
+    expect(past(2, 'above')).toBeGreaterThanOrEqual(-HALF_HEAD - 1);
+  });
+
   test('but gets no more than half as much again', () => {
     const last = width === 375 ? 3 : 9;
     const [plain, wide] = ['Slow', 'With growing unrest, but never faster than before'].map((text) => {

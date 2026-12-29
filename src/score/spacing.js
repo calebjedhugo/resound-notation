@@ -886,6 +886,8 @@ export function columnAt(cols, beat) {
   return places.find((i) => i >= 0);
 }
 
+const isText = (el) => [el.text, el.expression, el.tempoChange, el.tempo].some((v) => v !== undefined);
+
 /**
  * The texts of a bar that its closing barline must not cross, each with its
  * column and width: those between two staves that the barline joins, and all of
@@ -895,7 +897,7 @@ function textsInside(model, bi, cols, empty) {
   const { start } = model.bars[bi];
   const joins = barlinesJoin(model.groups, model.staves);
   return model.staves.flatMap((staff, i) => staff.bars[bi].markers
-    .filter(({ el, placed }) => !placed && (el.text !== undefined || el.expression !== undefined || el.tempoChange !== undefined || el.tempo !== undefined) && !levelWord(el))
+    .filter(({ el, placed }) => !placed && isText(el) && !levelWord(el))
     .filter(({ el }) => empty || (!el.system && joins[wordsAbove(el) || el.tempo !== undefined ? i - 1 : i]))
     .map(({ el, at }) => {
       const beat = at - start;
@@ -905,15 +907,16 @@ function textsInside(model, bi, cols, empty) {
 }
 
 /**
- * The marks of the tempo and headings of a bar, each with its column and width, together
+ * The texts of a bar outside the staff, each with its column and width, a mark of the tempo together
  * with the words that stand beside it or come later. Where the bar ends a line they have to end with it.
  */
-function headsOf(model, bi, cols) {
+function textsAtEnd(model, bi, cols) {
   const { start } = model.bars[bi];
   const wide = (staff, { el }) => runsWidth(runsOf(el)) * staff.size;
   return model.staves.flatMap((staff) => {
-    const marks = staff.bars[bi].markers.filter(({ el, placed }) => !placed && [LAYER.tempo, LAYER.heading].includes(layerOf(el)) && wordsAbove(el));
-    return marks.map((m) => {
+    const texts = staff.bars[bi].markers.filter(({ el, placed }) => !placed && isText(el) && !levelWord(el));
+    const marks = texts.filter(({ el }) => [LAYER.tempo, LAYER.heading].includes(layerOf(el)) && wordsAbove(el));
+    return texts.map((m) => {
       const beside = overTime(m.el) ? marks.filter((q) => q !== m && !isTitle(q.el) && (standsBeside(q.el, q.at, m) || q.at > m.at + ON_MARK)) : [];
       return { col: columnAt(cols, m.at - start), overTime: overTime(m.el), w: wide(staff, m) + WORDS_AIR + beside.reduce((w, q) => w + headGap(m.el, q.el) + wide(staff, q), 0) };
     });
@@ -1250,9 +1253,9 @@ export function measureBar(model, bi) {
   // A mark over the time signature begins so much earlier.
   const early = (over) => (timeW && over ? timeW + SIG_PAD + lead : 0);
   const texts = textsInside(model, bi, cols, n === 0).map((t) => ({ ...t, w: t.w - early(t.overTime && !t.col) }));
-  const heads = headsOf(model, bi, cols);
-  const meterFirst = heads.some((t) => t.overTime && !t.col); // then all of them start there
-  heads.forEach((t) => Object.assign(t, { whole: t.w, w: t.w - early(meterFirst && !t.col) }));
+  const lastTexts = textsAtEnd(model, bi, cols);
+  const meterFirst = lastTexts.some((t) => t.overTime && !t.col); // then all of them start there
+  lastTexts.forEach((t) => Object.assign(t, { whole: t.w, w: t.w - early(meterFirst && !t.col) }));
   const words = wordRoom({ ideal, min }, texts);
   const { rise, even } = evenRuns(ideal, min, runs);
   // A clef change at a barline prints before it, in the bar that ends there.
@@ -1260,23 +1263,32 @@ export function measureBar(model, bi) {
   const barlineW = barlineWidth(model, bi);
   const tail = nextClef + barlineW;
   return {
-    beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, heads, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
+    beats, cols, ideal, min, least, rise, even, lead, glissRoom, tail, head, clefW, keyW, timeW, barlineW, linesStop, goesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => e.pair && e.pair.to.bar > bi)), beamGoesOn: model.staves.some((s) => s.bars[bi].entries.some((e) => !e.hidden && leavesBar(e))), empty, texts, lastTexts, words, idealSum: stretched([{ ideal, min, rise, even, words }], 1), minSum: least.reduce((a, b) => a + b, 0),
   };
 }
+
+/** How far the gaps of a bar have to open until a text ends before the barline. */
+const roomFor = ({ ideal, min }, { col, w }) => solveStretch([{ ideal: ideal.slice(col), min: min.slice(col) }], w);
 
 /**
  * How wide the gaps of a bar should be for its texts: all opened alike, until the
  * text that needs most ends before the barline. For a text over a later note that
  * would be in vain if it took more than the bar may give.
  */
-function wordRoom({ ideal, min }, texts) {
-  const needs = texts.map(({ col, w }) => ({ col, by: solveStretch([{ ideal: ideal.slice(col), min: min.slice(col) }], w) }));
+function wordRoom(bar, texts) {
+  const needs = texts.map((t) => ({ col: t.col, by: roomFor(bar, t) }));
   const by = Math.max(0, ...needs.filter((t) => !t.col || t.by <= WORDS_WIDEN).map((t) => t.by));
-  return ideal.map((w) => w * by);
+  return bar.ideal.map((w) => w * by);
 }
 
-/** A bar that ends its line: its marks of the tempo cannot pass over the next one, so it is as wide as they need. */
-export const atLineEnd = (s) => (s.heads.length ? { ...s, words: wordRoom(s, [...s.texts, ...s.heads]) } : s);
+/**
+ * A bar that ends its line: its texts cannot pass over the next one, so it is as wide as they need. One
+ * over a later note, without the room to begin there, has at least the room to begin in its bar.
+ */
+export function atLineEnd(s) {
+  if (!s.lastTexts.length) return s;
+  return { ...s, words: wordRoom(s, [...s.texts, ...s.lastTexts.map((t) => (roomFor(s, t) > WORDS_WIDEN ? { ...t, col: 0 } : t))]) };
+}
 
 /** A bar of rests is about half as wide as the music around it. */
 export function sizeEmptyBars(model, sizes) {
@@ -1427,14 +1439,14 @@ export function fitLine(sizes, room) {
 
 /** What a line break inside a beam costs: as much as a line stretched 1.7 times. */
 const BEAM_CUT = 0.5;
-/** And one that leaves a mark of the tempo so little room that it begins over the bar before its own: 2.4 times. */
+/** And one that leaves a text so little room that it begins over the bar before its own: 2.4 times. */
 const HEAD_LOST = 2;
 
 /**
  * Break bars into systems: least total squared deviation from ideal. A bar that
  * would squeeze its line below TIGHTEST goes to the next, even if one bar is left alone.
  * No line ends inside a beam that runs over the barline where another way is nearly as good,
- * nor so soon after a mark of the tempo that it has to begin over the bar before its own.
+ * nor so soon after a text that it has to begin over the bar before its own.
  * A bar that `begins` a movement begins a line.
  */
 export function breakSystems(sizes, available, begins) {
@@ -1447,15 +1459,15 @@ export function breakSystems(sizes, available, begins) {
   /** How much wider a bar is as the last of a line stretched by `f`. */
   const more = (j, f, w) => (ends[j] === sizes[j] ? 0 : stretched([ends[j]], f) - w);
   const [airier, tighter] = [airy.map((w, j) => more(j, AIR, w)), tight.map((w, j) => more(j, TIGHTEST, w))];
-  const marked = sizes.map((b) => Math.max(0, ...b.heads.map((t) => t.whole)));
-  const widest = Math.max(...marked);
-  /** Whether a mark of the tempo is wider than its bar and what follows it in the line, however that is stretched. */
+  const widths = sizes.map((b) => Math.max(0, ...b.lastTexts.map((t) => t.whole)));
+  const widest = Math.max(...widths);
+  /** Whether a text is wider than its bar and what follows it in the line, however that is stretched. */
   const loses = (i, j, room) => {
     const beyond = (width) => {
       let own = -sizes[j].tail;
       for (let k = j; k > i && own < widest; k -= 1) {
         own += width(k) + fixed(k, false);
-        if (marked[k] > own) return true;
+        if (widths[k] > own) return true;
       }
       return false;
     };
