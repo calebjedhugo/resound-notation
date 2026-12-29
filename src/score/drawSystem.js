@@ -2679,7 +2679,8 @@ export class SystemDrawer {
   /**
    * A slur on notes with an accent, marcato or staccatissimo on its side. It starts
    * under these marks, and ends under them if it climbs to that note or is but its
-   * short half at the start of a line (`stub` tells how high that opens): the end
+   * short half at the start of a line (`stub` tells how high that opens), and below
+   * the staff under two marks on a higher note: the end
    * moves toward the slur's middle until the marks are clear. Where that leaves no
    * clean way, at an end it comes down to, and over a run with such marks on every
    * note it goes outside them. The small slur of a grace note either clears them so
@@ -2694,7 +2695,9 @@ export class SystemDrawer {
     const cleared = all[1] && all[1].cleared;
     if (cleared && (!climbs || wait)) return null;
     const reach = ({ e, g }) => Math.max(...(g ? g.notes : e.notes).map((n) => -d * n.pos));
-    const rises = climbs || stub || reach(q.to) > reach(q.from);
+    // Below the staff it also ends under an accent with a tenuto or a dot, on a higher note: outside both it would be far from that.
+    const nests = !up && all[1] && all[1].marks.length > 1 && reach(q.to) < reach(q.from);
+    const rises = climbs || stub || nests || reach(q.to) > reach(q.from);
     const near = this.allEntries().filter((e) => !e.rest && e.heads);
     // Marks that stand beyond a note of another voice on the same beat do not take the slur with them.
     const beyond = (stack, { e }) => near.some((o) => o.voice !== e.voice && Math.abs(o.at - e.at) < EPS && this.outerStaff(o, up) === this.outerStaff(e, up) && d * ((up ? o.top : o.bottom) - stack.edge) > SP / 4);

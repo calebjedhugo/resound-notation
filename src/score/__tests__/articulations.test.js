@@ -127,6 +127,28 @@ describe('accents, slurs and ties', () => {
     }
   });
 
+  test.each(WIDTHS)('a slur below to a higher note ends under an accent with a tenuto or a dot, outside an accent alone, at %i px', (width) => {
+    const up = { stem: 'up' };
+    const draws = (first, last, articulation) => draw(song(voice([q(first, { ...up, ...slur('start') }), q(last, { ...up, articulation, ...slur('stop') }), q('B4'), q('B4')])), width);
+    for (const [first, last] of [['G4', 'A4'], ['E4', 'G4'], ['C4', 'F4']]) {
+      for (const other of ['tenuto', 'staccato']) {
+        const { marks, heads, slurs } = draws(first, last, ['accent', other]);
+        expect(marks).toHaveLength(2);
+        marks.forEach((m) => expect(cuts(slurs[0], m)).toBe(false));
+        const { dx, up: rise } = from(slurs[0].xz, slurs[0].yz, heads[1]);
+        expect(Math.abs(dx)).toBeLessThan(26);
+        expect(-rise).toBeLessThan(26);
+      }
+      const { marks, slurs } = draws(first, last, 'accent');
+      expect(slurs[0].yz).toBeGreaterThan(marks[0].y1);
+    }
+    // Level with the note it stays outside.
+    for (const [first, last] of [['G4', 'G4'], ['A4', 'A4']]) {
+      const { marks, slurs } = draws(first, last, ['accent', 'tenuto']);
+      expect(slurs[0].yz).toBeGreaterThan(Math.max(...marks.map((m) => m.y1)));
+    }
+  });
+
   test.each([260, 280, 320])('a short slur to a flat starts inside the accent too, from 3.6 spaces between the notes, at %i px', (width) => {
     const notes = (pitch) => [e8(pitch, { articulation: 'accent', ...slur('start') }), e8(`${pitch[0]}b5`, slur('stop')), ...Array.from({ length: 6 }, () => e8('D5'))];
     for (const pitch of ['F5', 'G5', 'A5']) {
