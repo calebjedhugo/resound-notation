@@ -676,7 +676,10 @@ export class ScoreRenderer {
       }
     }
     for (const like of figures.values()) {
-      const usual = like.map(({ span }) => span).sort((a, b) => a - b)[like.length >> 1];
+      const spans = like.map(({ span }) => span).sort((a, b) => a - b);
+      const [short, middle] = [spans[(spans.length - 1) >> 1], spans[spans.length >> 1]];
+      // Where the middle two are far apart neither is usual: beside two marks the shorter would be a hook, so it decides.
+      const usual = middle - short > 10 && like[0].q.from.e.articulations.length > 1 ? short : middle;
       for (const { q, line, span } of like) line.spare.set(q, usual - span);
     }
   }

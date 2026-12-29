@@ -428,3 +428,14 @@ test.each([['A3', [1, 0, 0], 'under'], ['F3', [0, 1, 1], 'beyond']])('like figur
   expect(Math.max(...lengths)).toBeGreaterThan(1.3 * Math.min(...lengths));
   expect(slurs.map((arc) => (arc.ya < marks[0].y1 ? 'under' : 'beyond'))).toEqual([place, place, place]);
 });
+
+// Of two far apart neither is usual, and beside both marks there is no room for a slur so short.
+test.each([[[1, 0], 'beyond'], [[1, 0, 0], 'under']])('of like slurs over two marks, one much shorter than the others, a second one follows it and more do not: dense lines %j, they start %s the marks', (lines, place) => {
+  const bar = (dense) => [
+    e8('F5', { stem: 'down', beam: 'start', articulation: ['tenuto', 'accent'], slurs: { id: 1, type: 'start', side: 'above' } }), e8('E5', { stem: 'down', beam: 'end', slurs: { id: 1, type: 'stop' } }), q('B4'),
+    ...(dense ? Array.from({ length: 16 }, () => ({ pitch: 'B4', length: '1/32' })) : [q('B4'), q('B4')]),
+  ];
+  const { marks, slurs } = draw(song(voice(lines.flatMap(bar))), 260, { lineBreaks: lines.map((_, i) => i) });
+  const accent = marks.find((m) => m.name.startsWith('accent'));
+  expect(slurs.map((arc) => (arc.ya < accent.y0 ? 'beyond' : 'under'))).toEqual(lines.map(() => place));
+});
