@@ -25,7 +25,8 @@ const draw = (song, width) => {
     const at = (t, i) => (1 - t) ** 3 * v[i] + 3 * (1 - t) ** 2 * t * v[i + 2] + 3 * (1 - t) * t * t * v[i + 4] + t ** 3 * v[i + 6];
     return Array.from({ length: 101 }, (_, k) => ({ x: at(k / 100, 0), y: at(k / 100, 1) }));
   });
-  return { diamonds: glyphs('.harmonic'), heads: glyphs('.note-head'), slurs: arcs('.slur'), ties: arcs('.tie') };
+  const beams = [...div.querySelectorAll('.beam')].map((el) => [...el.getAttribute('d').matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map(([, x, y]) => ({ x: Number(x), y: Number(y) })));
+  return { beams, diamonds: glyphs('.harmonic'), heads: glyphs('.note-head'), slurs: arcs('.slur'), ties: arcs('.tie') };
 };
 const ends = (arc) => [arc[0], arc[arc.length - 1]];
 /** Does an arc run through a diamond (which is pointed) or through a head? */
@@ -61,6 +62,36 @@ describe('slurs and ties of harmonics', () => {
     }
     // A flag leaves no room there.
     clean(from(eighth('A5', { stem: 'up' })));
+  });
+
+  test.each(WIDTHS)('at a beamed note without a stem the diamond stands at the head, and the slur goes round the beam from beside it, at %i px', (width) => {
+    const eighth = (pitch, extra) => n(pitch, { stem: 'up', length: '1/8', ...extra });
+    const bare = (i, extra) => eighth('A5', { ...slur(i ? 'stop' : 'start', 'above'), ...extra });
+    const other = eighth('F6');
+    const pair = (i, extra) => (i ? [{ ...other, ...slur('start', 'above') }, DIAMOND, bare(1, extra)] : [DIAMOND, bare(0, extra), { ...other, ...slur('stop') }]);
+    const low = { id: 'v1', staff: 's', clef: 'treble', keySignature: 'C', notes: ['A5', 'B4', 'B4', 'B4'].map((p) => n(p, { stem: 'down' })) };
+    for (const i of [0, 1]) {
+      const drawnWith = (extra) => {
+        const song = staff([...pair(i, extra), n('B4', { stem: 'up' }), n('B4', { stem: 'up' }), n('B4', { stem: 'up' })]);
+        song.voices.push(low);
+        return draw(song, width);
+      };
+      const { diamonds: [d], heads, slurs: [arc], beams: [beam] } = drawnWith({ stem: 'none' });
+      const head = heads.filter((h) => Math.abs(h.middle - d.middle) < 3).sort((a, b) => a.y0 - b.y0)[0];
+      expect(head.y0 - d.y1).toBeGreaterThan(4);
+      expect(head.y0 - d.y1).toBeLessThan(12);
+      expect(d.y0).toBeGreaterThan(Math.max(...beam.map((p) => p.y)));
+      const end = ends(arc)[i];
+      expect(i ? end.x - d.x1 : d.x0 - end.x).toBeGreaterThan(2);
+      expect(end.y).toBeLessThan(d.y0);
+      const [from, to] = beam; // its upper edge
+      const over = arc.filter((p) => p.x > from.x && p.x < to.x);
+      expect(over.length).toBeGreaterThan(20);
+      for (const p of over) expect(p.y).toBeLessThan(from.y + ((to.y - from.y) * (p.x - from.x)) / (to.x - from.x) - 2);
+      // With a stem it stays over the beam.
+      const usual = drawnWith({});
+      expect(usual.diamonds[0].y1).toBeLessThan(Math.max(...usual.beams[0].map((p) => p.y)));
+    }
   });
 
   test.each(WIDTHS)('a tie runs from head to head, and the diamonds stay level, at %i px', (width) => {

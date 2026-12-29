@@ -110,7 +110,7 @@ const isStrong = (list) => list.some((a) => a !== 'staccato' && a !== 'tenuto');
 const MARK_GAP = 0.4 * SP; // from a note or the staff to a stack with an accent
 const BETWEEN = 0.15 * SP; // between the marks of such a stack
 /** What such a stack needs outside the staff, with the air on both sides of it. */
-const stackRoom = (list) => MARK_GAP + list.reduce((h, a) => h + box(`${a}Above`).y1 - box(`${a}Above`).y0 + BETWEEN, 0) + BETWEEN;
+const stackRoom = (list) => MARK_GAP + list.map((a) => box(a === 'harmonic' ? HARMONIC : `${a}Above`)).reduce((h, b) => h + b.y1 - b.y0 + BETWEEN, 0) + BETWEEN;
 /** The same to a dot or tenuto alone outside the staff: at the head, at a head that touches the staff's edge, and at a stem or beam. */
 const LONE_GAP = {
   staccato: { head: 0.6 * SP, edge: 0.6 * SP, stem: 0.75 * SP, beam: 0.6 * SP },
@@ -393,6 +393,8 @@ const stepsBeyond = (e, note, up) => {
   const away = sounding.flatMap((o) => o.notes.filter((n) => n.staff === note.staff).map((n) => (up ? n.pos - note.pos : note.pos - n.pos)));
   return Math.min(Infinity, ...away.filter((v) => v > 0));
 };
+/** A note under or over a beam that no stem joins it to: what stands at its head comes between the two. */
+const isBare = (e) => e.beam && !e.beam.cross && !hasStem(e);
 /** Has this grace a flag of its own, on a stem that points to this side? */
 const graceFlag = (g, up) => g.value.flags > 0 && !g.beam && g.tip !== undefined && g.src.stem !== 'none' && up !== Boolean(g.stemDown);
 
@@ -2534,7 +2536,8 @@ export class SystemDrawer {
       list.sort((a, b) => order.indexOf(a) - order.indexOf(b));
       const marcato = list.includes('marcato');
       const above = harmonic && !(e.beam && e.beam.cross) ? harmonic.above : e.marksUp;
-      const stemSide = e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
+      const bare = harmonic && isBare(e);
+      const stemSide = !bare && e.stemDown !== above && e.value.stem && e.stemTip !== undefined && !(e.beam && e.beam.cross);
       const dotted = marcato && !harmonic && list.includes('staccato') && !dotApart(e);
       const sizeOf = (a) => e.scale * ((dotted && NESTED[a]) || 1); // marks are as small as their note
       const dotAtHead = dotApart(e) && !harmonic && !stemSide;
@@ -2570,7 +2573,7 @@ export class SystemDrawer {
           // Past the ledger lines, but for the one the note itself stands on or over.
           const ledger = (above ? bottom : top) - dir * (SP + MARK_GAP - BETWEEN);
           y = t.sky.slot(...ink, dir * Math.max(dir * y, dir * ledger), stackRoom(list) + (list.length > 1 ? SP / 2 : 0));
-        } else if (e.marksBetween) y = t.sky.slot(...ink, from, stackRoom(list));
+        } else if (e.marksBetween || bare) y = t.sky.slot(...ink, from, stackRoom(list));
         else if (harmonic || marcato) y = dir * Math.max(dir * from, dir * t.sky.reach(...ink));
         else {
           // Each mark clears what stands over its own width: a dot comes nearer than an accent to a slur that rises beside it.
@@ -2732,7 +2735,9 @@ export class SystemDrawer {
     // A harmonic's diamond is the outermost head on its side.
     const diamond = e.diamond && e.diamond.above === up ? e.diamond : null;
     if (diamond && under && !stemThere) return { x: diamond.x + (isStart ? 8 : -8), y: this.offLine(diamond.foot + d * 8, up), under: diamond };
-    const outside = diamond && { x: diamond.x, y: this.offLine(diamond.edge + d * SLUR_GAP, up), diamond };
+    // With the beam over it there is no way up from its middle: the slur goes round the beam's end from beside it.
+    const aside = diamond && isBare(e) && stemThere && d * diamond.edge < d * stemTip ? (isStart ? -1 : 1) * (diamond.w + 8) : 0;
+    const outside = diamond && { x: diamond.x + aside, y: this.offLine(diamond.edge + d * SLUR_GAP, up), diamond };
     if (outside && !under) return outside;
     if (stemThere) {
       const beam = e.beam ? e.beam.entries.filter((o) => o.stemTip !== undefined && !o.hidden) : [];
@@ -3033,6 +3038,8 @@ export class SystemDrawer {
     const meeting = ({ slur, x0, x1 }) => slur && ((same(slur.from, q.from) && x0 < xa + 3 * SP) || (same(slur.to, q.to) && x1 > xz - 3 * SP));
     // One that ends where this one starts, or starts where it ends, lies beside it.
     const next = ({ slur }) => slur && (same(slur.to, q.from) || same(slur.from, q.to));
+    // From a head under a beam it has to go round that, on whichever side of its line it lies.
+    const round = [q.from.e, q.to.e].filter((e) => e.diamond && isBare(e)).map((e) => e.beam);
     for (const e of this.staffEntries(s)) {
       if (!this.ownInk(q, e) || e.at < q.from.e.at - EPS || e.at > q.to.e.at + EPS) continue; // eslint-disable-line no-continue
       const under = own(e); // the slur ends under its marks
@@ -3053,7 +3060,7 @@ export class SystemDrawer {
       if (graces.some((g) => b.x0 === g.absX || Math.abs(b.x0 - g.stemX) < 2)) continue; // eslint-disable-line no-continue
       if (b.atBeam && this.graceSlur(q)) continue; // it lies at the heads, inside the beam
       const chord = ya + (yz - ya) * (((b.x0 + b.x1) / 2 - xa) / Math.max(1, xz - xa));
-      if (!this.ownInk(q, b.markOf || b) && !(others && (up ? b.y1 > chord : b.y0 < chord))) continue; // eslint-disable-line no-continue
+      if (!this.ownInk(q, b.markOf || b) && !(b.beamOf && round.includes(b.beamOf)) && !(others && (up ? b.y1 > chord : b.y0 < chord))) continue; // eslint-disable-line no-continue
       const give = meeting(b) ? (up ? SP / 2 : -SP / 2) : 0;
       if (!b.tie || filled(b.tie)) { ink.add(b.x0, b.x1, b.y0 + give, b.y1 + give); continue; } // eslint-disable-line no-continue
       ink.ties = ink.ties || this.slurSky(q, 2);
