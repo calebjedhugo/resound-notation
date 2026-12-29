@@ -768,7 +768,7 @@ export class SystemDrawer {
       const pen = { out: [] };
       this.drawTime(pen, { ...meter, timeScale: 0 }, 0);
       s.out.push(`<g class="time-large" transform="translate(${r1(x)} ${r1(40 - 40 * k)}) scale(${r1(k)})">${pen.out.join('')}</g>`);
-      s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k);
+      s.sky.add(x, x + timeWidth(meter) / this.k, 40 - 40 * k, 40 + 40 * k, { largeTime: true });
       return null;
     }
     const w = timeWidth(meter);
@@ -2870,7 +2870,8 @@ export class SystemDrawer {
 
   /**
    * Ink an ordinary slur has to clear: that of its own voice, and with `others`
-   * all else on the staff that does not lie wholly beyond the slur. Never the staff lines.
+   * all else on the staff that does not lie wholly beyond the slur, a large time
+   * signature only if `others` is 'all'. Never the staff lines.
    * `ties` in it are those under it: it lies closer to them.
    */
   slurInk(q, s, up, [xa, ya], [xz, yz], others, stacks) {
@@ -2899,7 +2900,7 @@ export class SystemDrawer {
       }
     }
     for (const b of s.sky.boxes) {
-      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0) || (b.markOf && own(b.markOf)) || this.besideEnd(q, b)) continue; // eslint-disable-line no-continue
+      if (b.x1 < xa || b.x0 > xz || signs.includes(b.x0) || (b.markOf && own(b.markOf)) || this.besideEnd(q, b) || (b.largeTime && others !== 'all')) continue; // eslint-disable-line no-continue
       if (graces.some((g) => b.x0 === g.absX || Math.abs(b.x0 - g.stemX) < 2)) continue; // eslint-disable-line no-continue
       if (b.atBeam && this.graceSlur(q)) continue; // it lies at the heads, inside the beam
       const chord = ya + (yz - ya) * (((b.x0 + b.x1) / 2 - xa) / Math.max(1, xz - xa));
@@ -3247,10 +3248,12 @@ export class SystemDrawer {
         // On one staff the slur's own notes come first if there is no way round all voices.
         const bend = (one, other, stacks) => {
           // By half spaces first; where that leaves no way between two staves, by the notes' own width.
-          for (const others of wait ? [undefined, 2] : cross ? [undefined] : [!(Z && Z.under), false]) {
+          // It goes round a large signature only with an easy bow, and its ends at their notes; else it crosses it, as ties do.
+          const large = !cross && s.sky.boxes.some((b) => b.largeTime && b.x0 < other[0] && b.x1 > one[0]);
+          for (const others of wait ? [undefined, 2] : cross ? [undefined] : [...(large ? ['all'] : []), !(Z && Z.under), false]) {
             const ink = cross ? this.crossInk(q, wait ? null : s, others, stacks) : this.slurInk(q, s, up, one, other, others, stacks);
             for (const m of round) if (m) ink.add(m.x - m.w, m.x + m.w, Math.min(m.foot, m.edge), Math.max(m.foot, m.edge));
-            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : { tight: !grace && !stacks.length, ...(others && { limit: 2 * SP }) });
+            const shape = fit(one, other, ink, cross ? { pads: [6], limit: wait ? 3 * SP : Infinity, spare: others ? 1 : 0, tips: others ? [tip(q.from), tip(q.to)] : [] } : { tight: !grace && !stacks.length, ...(others && { limit: 2 * SP }), ...(others === 'all' && { limit: 0, top: Math.min(top, mean(plain(one, other)) * MODEST + 6) }) });
             if (shape) return { shape, ink: cross || others || (Z && Z.under) ? ink : null };
           }
           return { shape: fit(one, other, new Skyline(0, 1)), ink: null };

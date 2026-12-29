@@ -100,4 +100,17 @@ describe('large time signatures', () => {
     const ys = [...d.matchAll(/[ML ]?([\d.-]+)[ ,]([\d.-]+)/g)].map((m) => Number(m[2]));
     expect(Math.min(...ys)).toBeGreaterThan(120);
   });
+
+  test.each([2, 3])('a slur over one of %i times the size keeps its ends at its notes', (timeSize) => {
+    const notes = quarters('B4', 1);
+    notes[2].slurs = { id: 1, type: 'start', side: 'above' };
+    const after = quarters('B4', 1).slice(1);
+    after[0].slurs = { id: 1, type: 'stop' };
+    const line = (id, extra) => voice(id, [...notes, { timeSignature: [3, 4] }, ...after], extra);
+    const song = score([line('a'), line('b', { largeTime: true })], { timeSize, staffGroups: [family('a', 'b')], measures: [{ beats: 4, time: [4, 4] }, { beats: 3, time: [3, 4] }] });
+    const [plain, over] = staves(draw(song, 700)).map(({ own }) => own.match(/class="slur" d="([^"]*)"/)[1].match(/-?[\d.]+/g).slice(0, 8).map(Number));
+    expect(over[1]).toBeCloseTo(plain[1], 0);
+    expect(over[7]).toBeCloseTo(plain[7], 0);
+    expect(Math.min(over[3], over[5])).toBeGreaterThan(-90);
+  });
 });
