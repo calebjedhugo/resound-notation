@@ -8,6 +8,7 @@ import { sizeAttributes } from './svgText.js';
 // A line that is higher than the page gets smaller. Some room is left for the margin above the first one, or a blank page would come before it.
 const FIT = '@media print { .score-lines > svg { max-height: 97vh } }';
 const INK = 4; // units that ink may reach past the extent of a line, which the end of a page would cut off
+const PLACE = { position: 'static', float: 'none', minHeight: 0, margin: 0, padding: 0, border: 0 }; // a rule of the page for its SVGs places the score, not every line
 const LOOK = ['color', 'fill', 'font-family', 'font-style', 'font-weight', 'letter-spacing']; // what the drawing takes from its SVG; `color` first, as `fill` follows it
 
 /** Puts the rule in force, also where the page allows no <style> (Content-Security-Policy). Returns what ends that. */
@@ -65,7 +66,7 @@ export function splitLines(svg, lines) {
     one.removeAttribute('id');
     const size = { width: right * k, height: (foot - top) * k, viewBox: `0 ${top} ${right} ${foot - top}` };
     for (const [name, value] of Object.entries(sizeAttributes(size))) one.setAttribute(name, value);
-    Object.assign(one.style, { overflow: 'visible', breakInside: 'avoid', marginBottom: last ? 0 : `${((topOf(i + 1) - foot) / right) * 100}%` });
+    Object.assign(one.style, PLACE, { overflow: 'visible', breakInside: 'avoid', marginBottom: last ? 0 : `${((topOf(i + 1) - foot) / right) * 100}%` });
     one.append(...nodes.slice(i ? starts[i] : 0, starts[i + 1]));
     return one;
   });

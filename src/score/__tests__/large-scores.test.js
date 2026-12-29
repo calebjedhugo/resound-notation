@@ -449,6 +449,24 @@ describe('while the page prints, the page itself', () => {
     rules.remove();
   });
 
+  test('may place every SVG inside it: that places the score, not each of its lines', () => {
+    const rules = document.head.appendChild(document.createElement('style'));
+    rules.textContent = '#here svg { position: absolute; float: left; min-height: 80px; margin: 9px; padding: 9px; border: 1px solid }';
+    const { renderer, container } = mount({ virtualize: false });
+    container.id = 'here';
+    renderer.render(song(30));
+    print();
+    expect(pieces(container).length).toBeGreaterThan(1);
+    for (const piece of pieces(container)) {
+      const { position, cssFloat, minHeight, marginTop, paddingTop, borderTopWidth } = getComputedStyle(piece);
+      expect([position, cssFloat]).toEqual(['static', 'none']);
+      expect([minHeight, marginTop, paddingTop, borderTopWidth].map(parseFloat)).toEqual([0, 0, 0, 0]);
+    }
+    printed();
+    renderer.destroy();
+    rules.remove();
+  });
+
   test('may have another color on paper than on the screen', () => {
     const paper = new EventTarget();
     window.matchMedia = () => paper;
