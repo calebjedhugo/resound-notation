@@ -9,8 +9,8 @@ export const LEADING = /^(sub|subito|pi[uù]|meno|poco)\.?$/i;
 export const SUDDEN = /^sub(ito)?\.?$/i; // of these, no word for a hairpin
 export const DEGREE = /^molto\.?$/i; // belongs to a hairpin, and may come with the dynamic before it
 export const LASTING = /^sempre\.?$/i; // never on the line of the dynamics
-/** Words that go on with a pedal sign: how long it lasts, or how freely. */
-export const WITH_PEDAL = /^(sempre|simile|sim|ad lib|((leave|let|hold) )?sustain(ed)?( ad lib)?)\.?$/i;
+/** Words that go on with a pedal sign: how long it lasts, how freely, or what "for". */
+export const WITH_PEDAL = /^(sempre|simile|sim|ad lib|((leave|let|hold) )?sustain(ed)?( ad lib)?|(for|until) .+)\.?$/i;
 export const PEDALLING = /\bped(\b|al)/i;
 const LOUDER = /^((poco|molto|sempre|sub\.?|subito|e|a) )*(cresc|decresc|dim)/i;
 /** Words that say how to play, and for how long if a line follows. */
@@ -23,6 +23,8 @@ export const isSeconds = (el) => /^[a-z. ]*\d+["″]( ?[-–] ?\d+["″])?$/i.te
 export const isMode = (el) => /^[A-G][#b♯♭]? ?(ionian|dorian|phrygian|lydian|mixolydian|aeolian|locrian|major|minor)$/i.test(wordsOf(el));
 /** The sign of a footnote at a note, and nothing else: not "8va *". */
 export const isAsterisk = (el) => /^\*+$/.test(wordsOf(el)) && !runsOf(el).some((r) => r.glyph);
+/** The sign of an octave line, written as text. */
+export const isOctave = (el) => runsOf(el).some((r) => /^ottava/.test(r.glyph));
 /** How long a fermata lasts, and nothing else. */
 export const isPauseLength = (el) => /^((very|molto) )?(long|lunga|lungo|short|breve|corta)\.?$/i.test(wordsOf(el));
 /** Words of a glissando that say no more than its line does. */

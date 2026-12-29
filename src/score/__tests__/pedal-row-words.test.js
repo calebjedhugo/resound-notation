@@ -84,6 +84,19 @@ describe('a word that goes on with a pedal sign', () => {
   });
 });
 
+test.each(WIDTHS)('"for ..." after the sign says what the pedal is for, at %i px', (width) => {
+  const { signs: [sign], texts: [mark] } = draw(piano([ped, word('for sympathetic resonance'), ...four()]), width);
+  goWith(mark, sign);
+});
+
+test.each(WIDTHS)('a word belongs to a sign in the bar before, but to none with a whole bar between, at %i px', (width) => {
+  const bars = (left) => ({ ...piano(left, left.filter((e) => e.length).map(({ length }) => n(length, 'C5'))), timeSignature: [1, 4] });
+  const near = draw(bars([n('1/8'), ped, n('1/8'), word('Leave sustained'), n()]), width);
+  goWith(near.texts[0], near.signs[0]);
+  const far = draw(bars([n('1/8'), ped, n('1/8'), n(), word('Leave sustained'), n()]), width);
+  expect(far.texts[0].x - far.signs[0].x1).toBeGreaterThan(3 * SP);
+});
+
 test('dashes after a release lie on its row', () => {
   const { signs: [star], dashes: [line] } = draw(piano([n(), n(), up, n('1/8'), dashes(true), n('1/8'), n(), dashes(false), ...four()]));
   expect(star.y - line.y).toBeCloseTo(0.45 * SP, 0);

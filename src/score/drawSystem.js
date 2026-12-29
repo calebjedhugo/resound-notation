@@ -200,6 +200,7 @@ const DOT_AIR = 0.25 * SP; // from a note in a text to its dot, at the size of t
 const BOX_TEXT_AIR = 0.5 * SP; // round other words in a box
 const LETTER_AIR = { least: SP, share: 0.28 }; // round a rehearsal letter, `share` in sizes of its type
 const OTTAVA = 0.8; // size of the figure of an octave line, also where it comes as text
+const OTTAVA_RISE = 23; // its dashes lie this far above the foot of the figure
 const OTTAVA_GAP = 0.25 * SP; // from that figure to its dashes
 const OTTAVA_STEP = 2 * DASH; // a dash of the line and the gap after it
 // Boxes round free notes, and the lines that show how long these go on.
@@ -210,6 +211,7 @@ const LINE_GAP = 0.5 * SP; // from such a line to other ink
 const LINE_NAMED = 2.5 * SP; // what a name leaves of the line before it is at least so long
 const STAFF_BACK = SP; // staff lines that come back start so far before the note
 const PEDAL = 0.8; // size of the pedal signs
+const PEDAL_LINE = 88 + DYN_LINE; // their baseline, with nothing in the way
 export const PEDAL_GAP = 0.5 * SP; // between two pedal marks side by side
 const MULTI_REST = 2.7 * SP; // from a barline or signature to the thick bar of a rest over several bars
 /** What a heading says, in whatever type. */
@@ -309,6 +311,10 @@ const evenOut = (gaps) => {
 
 /** Whether a part of a row of texts is a solid line without hooks: with no word in its row it stands for a bend. */
 const isPlainLine = ({ l }) => Boolean(l) && l.dash === 'solid' && !l.begin && !l.end;
+/** Whether it is a bracket under the staff with both hooks up, which is the pedalling of a vibraphone too. */
+const isBracket = ({ l }) => Boolean(l) && !l.above && l.dash === 'solid' && l.begin === 'up' && l.end === 'up';
+/** How far a rule lies above the baseline of its row. */
+const riseOf = ({ l }) => (l.octave ? OTTAVA_RISE : RULE_RISE);
 
 /** One hairpin at a time on one side of a staff: one inside another goes, and one that runs into the next ends there. */
 const inTurn = (hairpins) => {
@@ -3855,7 +3861,7 @@ export class SystemDrawer {
     const over = ({ x1, next }) => (next - x1 < 2 * SP ? 0.5 * SP - s.sky.topIn(next, next + 1.5 * HEAD_W) - 24 : 0);
     for (const item of items) {
       const { label, x0, from, x1, closes } = item;
-      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, 8, Math.max(14, over(item)), null, OCTAVE) : [foot - 28, foot];
+      const [y0, y1] = above ? this.outside(s, x0, x1, true, 30, ROW_GAP, Math.max(14, over(item)), null, OCTAVE) : [foot - 28, foot];
       if (!above) { s.sky.add(x0, from, y0, y1, OCTAVE); s.sky.add(x0, x1, y1 - 7, y1 - 1, OCTAVE); if (closes) s.sky.add(x1 - 2, x1 + 2, y1 - 4 - HOOK, y1, OCTAVE); }
       const ly = above ? y0 + 6 : y1 - 4;
       // Whole dashes: one at the start, and one at a line break; before the hook a gap.
@@ -4896,7 +4902,9 @@ export class SystemDrawer {
           r.x1 = Math.min(stop, next.x - RULE_GAP);
         }
       }
-      const joined = rows.filter((row) => row.includes(word) || row.includes(next) || row.some((t) => t.l && t.l.head === r.l.head));
+      const sign = marks.find((t) => t.m === r.l.octave);
+      if (sign) r.x = Math.max(r.x, sign.x1 + RULE_GAP);
+      const joined = rows.filter((row) => row.includes(word) || row.includes(next) || row.includes(sign) || row.some((t) => t.l && t.l.head === r.l.head));
       joined.forEach((row) => rows.splice(rows.indexOf(row), 1));
       const crumb = !word && !(r.opens && r.closes) && (r.x1 - r.x < RULE_CRUMB || (!next && !r.opens && r.l.to - this.start <= LINE_LEAST));
       rows.push([...joined.flat(), ...((r.x1 - r.x >= SP && !crumb) || r.l.begin || r.l.end ? [r] : [])]);
@@ -4907,7 +4915,7 @@ export class SystemDrawer {
 
   /** The layer of a row: that of its tempo mark, if it has one, else that of its outermost part. */
   layer(row) {
-    const layers = row.map((t) => (t.item ? t.layer : Math.max(LAYER.line, t.l.head.word ? layerOf(t.l.head.word.el) : isHeading(t.l) ? LAYER.tempo : 0)));
+    const layers = row.map((t) => (t.item ? t.layer : t.l.octave ? LAYER.sign : Math.max(LAYER.line, t.l.head.word ? layerOf(t.l.head.word.el) : isHeading(t.l) ? LAYER.tempo : 0)));
     const tempo = layers.filter((n) => n >= LAYER.tempo);
     return tempo.length ? Math.min(...tempo) : Math.max(...layers);
   }
@@ -4964,7 +4972,7 @@ export class SystemDrawer {
     const bend = (row) => row.every(isPlainLine); // it goes with its notes, not with a text
     const free = (row) => !bend(row) && ![LAYER.sign, LAYER.boxed, LAYER.letter].includes(this.layer(row)) && !rows.some((q) => q !== row && this.layer(q) <= this.layer(row) && meet(q, row));
     const alone = new Map(rows.filter(free).map((row) => [row, this.placeRow(s, row)]));
-    const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= (ofTempo(p) && ofTempo(q) && nextBars(p, q) ? LEVEL_TEMPO : LEVEL);
+    const level = (p, q) => alone.has(p) && alone.has(q) && !meet(p, q, [...p, ...q].every(isBracket) ? 0 : TEXT_APART) && Math.abs(alone.get(p) - alone.get(q)) <= (ofTempo(p) && ofTempo(q) && nextBars(p, q) ? LEVEL_TEMPO : LEVEL);
     const lines = [];
     const start = (row) => Math.min(...row.map((t) => t.x));
     const late = (row) => Math.min(...row.map((t) => t.late || 0));
@@ -5074,15 +5082,16 @@ export class SystemDrawer {
         wants.push(baseline(t.item, most([ink(x0, x1) + (framed ? clear : pad) * out, ...edges(notes.filter((b) => b.x0 < x1 && b.x1 > x0))])));
         wants.push(above ? -WORD_RISE - (framed ? t.item.low : 0) : baseline(t.item, 80 + WORD_DROP));
       } else {
-        const far = (x0, x1, reach) => most([above ? 0 : 80, ink(x0, x1), ...s.dots.filter((b) => b.x0 < x1 && b.x1 > x0).map((b) => (above ? b.y0 : b.y1))]) + reach * out + RULE_RISE;
+        const far = (x0, x1, reach) => most([above ? 0 : 80, ink(x0, x1), ...s.dots.filter((b) => b.x0 < x1 && b.x1 > x0).map((b) => (above ? b.y0 : b.y1))]) + reach * out + riseOf(t);
         const passed = t.l.dash === 'solid' ? [] : s.sky.boxes.filter((b) => (b.row || b.octave) && b.x0 < t.x1 && b.x1 > t.x);
-        wants.push(...passed.map((b) => (above ? b.y0 : b.y1) + (b.rule || b.octave ? RULES_APART : RULE_WORDS) * out + RULE_RISE));
+        wants.push(...passed.map((b) => (above ? b.y0 : b.y1) + (b.rule || b.octave ? RULES_APART : RULE_WORDS) * out + riseOf(t)));
         wants.push(far(t.x, t.x1, RULE_CLEAR), ...this.hooks(t).filter((h) => h[1] === above).map((h) => far(h[0] - 4, h[0] + 4, RULE_CLEAR + HOOK)));
       }
     }
     if (above) wants.push(this.layer(row) >= LAYER.tempo ? -23 : -15);
     // Dashes alone stand where they would with their word: any nearer they look like one more line of the staff.
     if (row.every((t) => t.l && t.l.dash !== 'solid')) wants.push(above ? -WORD_RISE : 80 + WORD_DROP + 0.72 * textSize());
+    if (row.every(isBracket)) wants.push(PEDAL_LINE);
     const base = most(wants);
     // Words that would run right into the ink of the next note stand clear over it (or under it), and so do
     // those that would begin right at the dots of the one before, or so near a text of another row that both read as one.
@@ -5102,7 +5111,7 @@ export class SystemDrawer {
   }
 
   drawRule(s, t, base, tag = LABEL) {
-    const y = base - RULE_RISE;
+    const y = base - riseOf(t);
     const weight = this.pen.staff;
     const hooks = this.hooks(t).map(([x, down]) => line(x, y, x, y + (down ? HOOK : -HOOK), weight) + (s.sky.add(x - 2, x + 2, y - (down ? 0 : HOOK), y + (down ? HOOK : 0), tag) || ''));
     s.out.push(line(t.x, y, t.x1, y, weight, t.l.dash === 'solid' ? '' : dashes(t.x1 - t.x)) + hooks.join(''));
@@ -5166,24 +5175,27 @@ export class SystemDrawer {
       const x = Math.min(start, Math.max(this.x0, this.wordEnd - item.w - item.side));
       return { x, x1: x + item.w, pushed: start - x, by, late, opens, item, above, m, name: 'text' };
     });
-    // A text that would run into a beam between two staves goes below the lower one.
+    const lines = (t) => this.spanners.lines.get(t) || [];
+    const staves = this.pedalStaves(s);
+    const last = staves.filter((t) => !t.hidden).pop();
+    // A text that would run into a beam between two staves goes below the lower one, and
+    // words about the pedal to its row, rather than outside a dynamic in that space.
     const beams = this.crossBeams.filter((c) => c.upper === s.staff.index);
     const meets = (t) => !t.above && beams.find((c) => c.ink.some((k) => k.x1 > t.x - 4 && k.x0 < t.x1 + 4));
-    for (const t of marks.filter(meets)) {
+    const crowded = (t) => !t.above && s !== last && PEDALLING.test(wordsOf(t.m.el)) && !lines(s.staff).some((l) => l.head.word === t.m) && s.levelMarks.some((it) => it.x0 < t.x1 && it.x1 > t.x);
+    for (const t of marks.filter((q) => meets(q) || crowded(q))) {
       marks.splice(marks.indexOf(t), 1);
-      const low = this.staves[meets(t).lower];
+      const low = meets(t) ? this.staves[meets(t).lower] : last;
       (low.guestTexts = low.guestTexts || []).push(t);
     }
     marks.push(...(s.guestTexts || []), ...this.headings(s));
     marks.forEach((t, n) => Object.assign(t, { n, layer: layerOf(t.m.el) }));
     marks.sort((p, q) => p.x - q.x);
-    const lines = (t) => this.spanners.lines.get(t) || [];
     const top = s === this.shown()[0];
     const rules = [...(top ? this.model.staves.flatMap(lines).filter((l) => l.system) : []), ...lines(s.staff).filter((l) => !l.system && (l.directive || (!l.level && !l.sign && !this.isPedal(s, l))))]
       .filter((l) => l.from < this.end - EPS && l.to > this.start + EPS).map((l) => this.ruleSpan(l));
     // Words about the pedal, with their dashes, wait for its row.
-    const staves = this.pedalStaves(s);
-    const lowest = staves.length > 1 && staves.filter((t) => !t.hidden).pop() === s;
+    const lowest = staves.length > 1 && last === s;
     const pedalled = (t) => {
       const m = t.item ? t.m : t.l.head.word;
       return lowest && m && !t.above && PEDALLING.test(wordsOf(m.el));
@@ -5237,7 +5249,7 @@ export class SystemDrawer {
 
   /** A bracket with both hooks up, under a keyboard instrument, is a line of pedalling. */
   isPedal(s, l) {
-    return !l.above && !l.system && l.dash === 'solid' && l.begin === 'up' && l.end === 'up' && this.pedalStaves(s).length > 1;
+    return isBracket({ l }) && !l.system && this.pedalStaves(s).length > 1;
   }
 
   /**
@@ -5301,7 +5313,7 @@ export class SystemDrawer {
     spans.forEach((span, i) => {
       // Level with the dynamics beside its signs and brackets, or lower.
       const beside = s.levelMarks.filter((it) => span.marks.some((q) => !q.row && q.x0 < it.x1 + DYN_GESTURE && q.x1 > it.x0 - DYN_GESTURE));
-      span.own = Math.max(88 + DYN_LINE, ...beside.map((it) => it.mid + 8), ...span.marks.map((q) => (q.row ? this.placeRow(s, q.row, ROW_GAP) : s.sky.bottomIn(q.x0, q.x1) + ROW_GAP + q.h)));
+      span.own = Math.max(PEDAL_LINE, ...beside.map((it) => it.mid + 8), ...span.marks.map((q) => (q.row ? this.placeRow(s, q.row, ROW_GAP) : s.sky.bottomIn(q.x0, q.x1) + ROW_GAP + q.h)));
       span.want = span.own;
       span.need = span.own;
       if (i) span.bound = this.besideGesture(spans[i - 1], span);

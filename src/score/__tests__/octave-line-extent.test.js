@@ -67,6 +67,12 @@ describe('an octave line runs', () => {
     expect(o.y).toBeLessThan(next.y - 0.9 * SP);
   });
 
+  test.each(WIDTHS)('0.8 of a space clear of its notes, figure and all, at %i px', (width) => {
+    const o = only(draw(score([`${shift('down')}${four('C7')}${shift('stop')}`]), width));
+    const foot = o.y + 24; // of the figure
+    expect(Math.min(...o.heads.map((h) => h.y)) + box('noteheadBlack').y0 - foot).toBeGreaterThan(0.79 * SP);
+  });
+
   test.each(WIDTHS)('for a dash and a hook at least, over one short note, at %i px', (width) => {
     const eighths = ['C5', 'C5', 'C5', 'C5', 'C5', 'C5'].map((p) => note(p, 1)).join('');
     const o = only(draw(score([`${note('C5', 1)}${shift('down')}${note('C6', 1)}${shift('stop')}${eighths}`]), width));
@@ -146,6 +152,20 @@ describe('an octave sign written as text', () => {
     const line = only(draw(score([`${shift('down')}${four('C6')}${shift('stop')}`]), 1000)).signs[0];
     const use = show(`${sign}${four('C6')}`).querySelector('.text use');
     expect(Number(use.getAttribute('transform').match(/scale\((-?[\d.]+)/)[1])).toBeCloseTo(line.k, 3);
+  });
+
+  test.each([['over its staff', 'above', 2], ['under the staff over it', 'below', 1]])('has loose dashes after it at the height of a line, also those stored %s', (where, place, on) => {
+    const dashes = (type) => direction(`<dashes type="${type}" number="1"/>`, place, on);
+    const run = (between) => `${note('B4')}${between('start')}${note('B4')}${note('B4')}${between('stop')}${note('B4')}`;
+    const bar = `${run(dashes)}${back}${direction('<symbol>ottavaAlta</symbol>', 'above', 2)}${note('C4', 8, 2)}`;
+    const div = document.createElement('div');
+    div.innerHTML = new ScoreRenderer().toSvg(score([bar], 2), 1000);
+    const lower = div.querySelectorAll('.staff')[1];
+    const line = lower.querySelector(':scope > line[stroke-dasharray]');
+    const b = box('ottavaAlta');
+    const figure = baseline([...lower.querySelectorAll('.text')].find((t) => t.querySelector('use')));
+    expect(num(line, 'y1')).toBeLessThan(figure + (b.y0 + b.y1) * 0.4);
+    expect(num(line, 'y1')).toBeGreaterThan(figure + b.y0 * 0.8);
   });
 
   test('stands nearer its note than other words there', () => {

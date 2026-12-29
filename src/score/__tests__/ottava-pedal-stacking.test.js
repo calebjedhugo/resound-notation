@@ -198,4 +198,24 @@ describe('the row of pedalling', () => {
     const [s] = draw(score([`${words('hold pedal', 1)}${right}<backup><duration>256</duration></backup>${ped('start')}${note('C3').repeat(4)}`], 2), 1000);
     expect(s.texts.filter((t) => t.text === 'hold pedal').map((t) => t.staff)).toEqual([0]);
   });
+
+  test.each(WIDTHS)('but takes them in where a dynamic or hairpin stands there, at %i px', (width) => {
+    const upper = (el) => el.replace('<staff>2', '<staff>1');
+    for (const [mark, end] of [[dyn('mp', 1), ''], [upper(wedge('crescendo')), upper(wedge('stop'))]]) {
+      const [s] = draw(score([`${mark}${words('hold pedal', 1)}${right}${end}<backup><duration>256</duration></backup>${note('C3').repeat(4)}`], 2), width);
+      expect(s.texts.filter((t) => t.text === 'hold pedal').map((t) => t.staff)).toEqual([1]);
+    }
+  });
+});
+
+describe('a bracket for the pedal of one staff', () => {
+  const bar = (...pitches) => `${bracket('start')}${pitches.map((p) => note(p)).join('')}${bracket('stop')}`.replace(/<staff>2/g, '<staff>1');
+
+  test.each(WIDTHS)('stands as far below it as under a piano, level with the next one, at %i px', (width) => {
+    for (const s of draw(score([bar('A4', 'A4', 'A4', 'A4'), bar('C4', 'A4', 'A4', 'C4')], 1), width)) {
+      expect(s.rules.length).toBeGreaterThan(0);
+      s.rules.forEach((r) => expect(r.y0).toBeGreaterThan(80 + 2.4 * SP));
+      same(s.rules.map((r) => r.y0));
+    }
+  });
 });

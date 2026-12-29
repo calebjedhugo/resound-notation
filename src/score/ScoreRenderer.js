@@ -12,7 +12,7 @@ import {
   SystemDrawer, SAME_BEAT, COPY_APART, LINE_LEAST, SNAP, HAIRPIN_LEAST, hairpinFor, pedalWidth, PEDAL_GAP,
 } from './drawSystem.js';
 import {
-  LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds,
+  LAYER, layerOf, overTime, CHANGE, PEDALLING, PLAYING, LEADING, SUDDEN, DEGREE, LASTING, WITH_PEDAL, wordsOf, wordsAbove, levelWord, plainWords, isHeading, isSeconds, isOctave,
 } from './texts.js';
 import {
   placeSigns, groupSpans, pedalStaves, LABEL_GAP, LABEL_SIZE,
@@ -378,6 +378,13 @@ export class ScoreRenderer {
       l.next = after.find(change) || after[0];
       if (l.next) nexts.add(l.next);
     });
+    // Loose dashes after an octave sign that is written as text are its line, also if they are stored under the staff over it.
+    for (const l of joined.filter((q) => q.dash === 'dashed' && !q.head.word && !q.next)) {
+      const staff = l.above ? l.staff : staves[l.staff.index + 1];
+      const bar = staff && staff.bars[bars.findLastIndex((b) => b.start < l.from + EPS)];
+      const octave = bar && bar.markers.findLast((m) => isOctave(m.el) && wordsAbove(m.el) && m.at < l.from + EPS);
+      if (octave) Object.assign(l, { octave, staff, above: true });
+    }
     // Dashes that run along with those of the system belong to the same word, also where the file leaves it out.
     const leads = joined.filter((l) => l.staff.index === 0 && l.head === l && l.word && l.word.el.system && change(l.word));
     for (const l of joined.filter((q) => q.staff.index && q.above && q.head === q && !(q.word && (change(q.word) || playing(q.word))))) {
@@ -521,8 +528,9 @@ export class ScoreRenderer {
   /**
    * "Ped. sempre": a word that says how long the pedal lasts is one mark with the
    * sign before it (`sign.word`), and so are dashes (`line.sign`), unless a dynamic
-   * stands nearer. A sign that both staves have at one beat is printed once. Runs
-   * before the bars are measured, because the word needs room up to the next sign.
+   * stands nearer or a whole bar lies between. A sign that both staves have at one
+   * beat is printed once. Runs before the bars are measured, because the word needs
+   * room up to the next sign.
    */
   pairPedals() {
     const { staves } = this.model;
@@ -541,6 +549,7 @@ export class ScoreRenderer {
       signs.sort((a, b) => a.at - b.at || (b.el.pedal === 'stop') - (a.el.pedal === 'stop'));
       const signBefore = (at, on, reach) => {
         const sign = signs.findLast((q) => q.at < at + EPS && q.at > at - reach - EPS);
+        if (sign && this.model.bars.some((b) => b.start > sign.at + EPS && b.start + b.beats < at + EPS)) return undefined;
         return sign && !sign.word && !dynamicsBeside({ staff: on, above: false }).some((d) => d.at > sign.at + EPS && d.at < at + EPS) ? sign : undefined;
       };
       for (const m of mine.flatMap((s) => s.bars.flatMap((b) => b.markers))) {
