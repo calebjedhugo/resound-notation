@@ -38,6 +38,8 @@ const BASE_SCALE = (1.75 * 96) / 25.4 / 20;
 const VOICE_FEE = 4;
 const STAFF_FEE = 8;
 
+const shown = new WeakMap(); // the renderer of each container: it lives as long as its score is in the page, though nothing else may hold it
+
 const LARGE = 4000; // notes and rests; see `virtualize`
 
 const DASHES_AFTER = 1.5; // dashes without a word that start within so many beats after a dynamic prolong it
@@ -997,6 +999,7 @@ export class ScoreRenderer {
       container.firstElementChild.style.cssText = 'display:block;width:100%;height:auto';
     }
     this.svg = container.firstElementChild;
+    shown.set(container, this);
     this.cost = performance.now() - began;
     const { defaultView } = container.ownerDocument;
     if (defaultView && !this.unlisten) {
@@ -1072,6 +1075,7 @@ export class ScoreRenderer {
     this.frame = null;
     this.view = null;
     this.unlisten = null;
+    if (shown.get(this.container) === this) shown.delete(this.container);
     if (this.rejoin) this.rejoin();
     this.rejoin = null;
     this.svg = null;

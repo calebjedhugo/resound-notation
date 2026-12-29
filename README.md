@@ -62,7 +62,7 @@ score.render(song); // follows the container's width from here on
 score.destroy(); // when the score is taken out of the page
 ```
 
-When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit. Rules of your page such as `#score > svg` hold for these too, unless the container is a flex box; an `id` that you gave the SVG is not repeated on them.
+When the page prints, no line of music is cut in two by the end of a page: `render()` gives each line an SVG of its own from `beforeprint` to `afterprint`, and a line higher than the page is made smaller to fit. They stand in a `div.score-lines` beside the hidden SVG and take their color and font from it; other rules of your page for the SVG itself, such as `#score > svg`, do not reach them.
 
 `report.gaps` lists anything the file has that the format cannot hold. Options: `width`, `scale`, `multiMeasureRests` (parts), `hideEmptyStaves` (scores), `measureNumbers`, `title`, `minScale`, `lineBreaks` (fixed line starts). `toSvg(song, width)` needs no DOM. Format: `SPEC-score-format.md`.
 

@@ -6,32 +6,43 @@
 import { sizeAttributes } from './svgText.js';
 
 // A line that is higher than the page gets smaller. Some room is left for the margin above the first one, or a blank page would come before it.
-const FIT = '@media print { .score-line { max-height: 97vh } }';
+const FIT = '@media print { .score-lines > svg { max-height: 97vh } }';
 const INK = 4; // units that ink may reach past the extent of a line, which the end of a page would cut off
+const LOOK = ['color', 'fill', 'font-family', 'font-style', 'font-weight', 'letter-spacing']; // what the drawing takes from its SVG; `color` first, as `fill` follows it
 
 /** Puts the rule in force, also where the page allows no <style> (Content-Security-Policy). Returns what ends that. */
-function addRule(svg) {
-  const root = svg.getRootNode();
-  const { CSSStyleSheet: Sheet } = svg.ownerDocument.defaultView || {};
+function addRule(box, root, view) {
+  const { CSSStyleSheet: Sheet } = view || {};
   if (root.adoptedStyleSheets && Sheet && Sheet.prototype.replaceSync) {
     const sheet = new Sheet();
     sheet.replaceSync(FIT);
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
     return () => { root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter((other) => other !== sheet); };
   }
-  const style = svg.ownerDocument.createElement('style');
+  const style = box.ownerDocument.createElement('style');
   style.textContent = FIT;
-  svg.after(style);
-  return () => style.remove();
+  box.prepend(style);
+  return () => {};
 }
 
-/** What holds the lines in a flex container, which would set them side by side. Elsewhere they stand beside the SVG, where the page's own `> svg` rules find them. */
-function boxFor(svg) {
-  const { defaultView } = svg.ownerDocument;
-  if (!defaultView || !/flex/.test(defaultView.getComputedStyle(svg.parentNode).display)) return null;
-  const box = svg.ownerDocument.createElement('div');
-  box.style.width = '100%';
-  return box;
+/**
+ * The lines look as the page's rules for the SVG itself (`#score > svg`) make it look, on paper too. Only what
+ * differs is set, so that everything else goes on following the page. Returns what ends that.
+ */
+function followLook(svg, own, view) {
+  if (!view) return () => {};
+  const follow = () => {
+    for (const name of LOOK) {
+      own.forEach((one) => one.style.removeProperty(name));
+      const value = view.getComputedStyle(svg).getPropertyValue(name);
+      if (value !== view.getComputedStyle(own[0]).getPropertyValue(name)) own.forEach((one) => one.style.setProperty(name, value));
+    }
+  };
+  follow();
+  const paper = view.matchMedia && view.matchMedia('print');
+  if (!paper) return () => {};
+  paper.addEventListener('change', follow); // comes after `beforeprint`
+  return () => paper.removeEventListener('change', follow);
 }
 
 /**
@@ -52,7 +63,6 @@ export function splitLines(svg, lines) {
     const foot = last ? height : line.foot + INK;
     const one = svg.cloneNode(false);
     one.removeAttribute('id');
-    one.classList.add('score-line');
     const size = { width: right * k, height: (foot - top) * k, viewBox: `0 ${top} ${right} ${foot - top}` };
     for (const [name, value] of Object.entries(sizeAttributes(size))) one.setAttribute(name, value);
     Object.assign(one.style, { overflow: 'visible', breakInside: 'avoid', marginBottom: last ? 0 : `${((topOf(i + 1) - foot) / right) * 100}%` });
@@ -61,15 +71,19 @@ export function splitLines(svg, lines) {
   });
   const { display } = svg.style;
   svg.style.setProperty('display', 'none', 'important');
-  const box = boxFor(svg);
-  if (box) box.append(...own);
-  const added = box ? [box] : own;
-  svg.after(...added);
-  const dropRule = addRule(svg);
+  const { defaultView } = svg.ownerDocument;
+  const box = svg.ownerDocument.createElement('div'); // the page may set the SVG in a grid or a flex box, or on top of what is there
+  box.className = 'score-lines';
+  box.style.width = '100%';
+  box.append(...own);
+  svg.after(box);
+  const dropRule = addRule(box, svg.getRootNode(), defaultView);
+  const endLook = followLook(svg, own, defaultView);
   return () => {
     svg.append(...nodes);
     svg.style.display = display;
-    added.forEach((element) => element.remove());
+    box.remove();
     dropRule();
+    endLook();
   };
 }

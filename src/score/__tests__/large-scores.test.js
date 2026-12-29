@@ -42,7 +42,7 @@ const whole = (theSong, width, options) => {
 };
 const texts = (svg) => [...svg.children].slice(1).map((e) => e.outerHTML);
 /** What the printer gets: the title and the lines, each line in an SVG of its own. */
-const pieces = (container) => [...container.querySelectorAll('svg.score-line')];
+const pieces = (container) => [...container.querySelectorAll('.score-lines > svg')];
 const onPaper = (container) => pieces(container).flatMap((svg) => [...svg.children].map((e) => e.outerHTML));
 const glyphs = (svg) => [...svg.querySelectorAll('defs path')].map((p) => p.id).sort();
 
@@ -427,26 +427,43 @@ describe('while the page prints, the page itself', () => {
     renderer.destroy();
   });
 
-  test('has its rules for the SVG in the container hold, and no id twice', () => {
+  test('may place and decorate the SVG as it likes: the lines stay in one box, look alike and repeat no id', () => {
+    const rules = document.head.appendChild(document.createElement('style'));
+    rules.textContent = '#here { display: grid } #here > svg { position: absolute; padding: 9px; color: rgb(255, 0, 0); font-weight: 700 }';
     const { renderer, container } = mount({ virtualize: false });
+    container.id = 'here';
     renderer.render(song(30)).id = 'mine';
     print();
+    expect(container.children).toHaveLength(2);
     expect(pieces(container).length).toBeGreaterThan(1);
-    expect(pieces(container).every((piece) => piece.parentNode === container)).toBe(true);
+    for (const piece of pieces(container)) {
+      expect(piece.parentNode === container.lastElementChild).toBe(true);
+      const { position, padding, color, fontWeight } = getComputedStyle(piece);
+      expect([position, padding]).not.toEqual(['absolute', '9px']);
+      expect([color, fontWeight]).toEqual(['rgb(255, 0, 0)', '700']);
+    }
     expect(document.querySelectorAll('#mine')).toHaveLength(1);
-    renderer.destroy();
-  });
-
-  test('may be a flex box: the lines do not get side by side', () => {
-    const { renderer, container } = mount({ virtualize: false });
-    container.style.display = 'flex';
-    renderer.render(song(30));
-    print();
-    expect([...container.children].filter((e) => e.matches('svg'))).toHaveLength(1);
-    expect(pieces(container).length).toBeGreaterThan(1);
     printed();
     expect(container.children).toHaveLength(1);
     renderer.destroy();
+    rules.remove();
+  });
+
+  test('may have another color on paper than on the screen', () => {
+    const paper = new EventTarget();
+    window.matchMedia = () => paper;
+    const rules = document.head.appendChild(document.createElement('style'));
+    rules.textContent = '#here > svg { color: rgb(255, 255, 255) }';
+    const { renderer, container } = mount({ virtualize: false });
+    container.id = 'here';
+    renderer.render(song(30));
+    print();
+    rules.textContent = '#here > svg { color: rgb(0, 0, 0) }'; // as from @media print
+    paper.dispatchEvent(new Event('change'));
+    expect(getComputedStyle(pieces(container)[1]).color).toBe('rgb(0, 0, 0)');
+    renderer.destroy();
+    rules.remove();
+    delete window.matchMedia;
   });
 
   test('may allow no <style>, where the browser has style sheets without one', () => {
@@ -481,10 +498,25 @@ describe('a renderer', () => {
       return new WeakRef(renderer);
     };
     const dropped = [true, false, true, false].map(make);
+    make(false); // jsdom keeps the last element in which it looked for something
     rects.mockClear(); // it remembers the elements
     await new Promise((resolve) => { setTimeout(resolve, 100); });
     collect();
     expect(dropped.map((ref) => ref.deref() === undefined)).toEqual([true, true, true, true]);
+  });
+
+  test('that nothing holds still prints line by line while its score is in the page', async () => {
+    jest.useRealTimers();
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc');
+    const container = document.body.appendChild(document.createElement('div'));
+    (() => { new ScoreRenderer({ container, virtualize: false, width: 500 }).render(song(30)); })();
+    rects.mockClear();
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    collect();
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(pieces(container).length).toBeGreaterThan(1);
+    window.dispatchEvent(new Event('afterprint'));
   });
 
   test('draws in a document that has no window, or one that is not global', () => {
